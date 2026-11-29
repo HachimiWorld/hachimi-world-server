@@ -28,7 +28,7 @@
       {
         "ordinal": 2,
         "name": "token_id",
-        "type_info": "Varchar",
+        "type_info": "Text",
         "origin": {
           "Table": {
             "table": "refresh_tokens",
@@ -39,7 +39,7 @@
       {
         "ordinal": 3,
         "name": "token_value",
-        "type_info": "Varchar",
+        "type_info": "Text",
         "origin": {
           "Table": {
             "table": "refresh_tokens",
@@ -83,7 +83,7 @@
       {
         "ordinal": 7,
         "name": "device_info",
-        "type_info": "Varchar",
+        "type_info": "Text",
         "origin": {
           "Table": {
             "table": "refresh_tokens",
@@ -94,7 +94,7 @@
       {
         "ordinal": 8,
         "name": "ip_address",
-        "type_info": "Varchar",
+        "type_info": "Text",
         "origin": {
           "Table": {
             "table": "refresh_tokens",

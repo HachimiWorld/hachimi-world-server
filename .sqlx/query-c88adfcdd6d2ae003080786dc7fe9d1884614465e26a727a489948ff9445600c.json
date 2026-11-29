@@ -17,7 +17,7 @@
       {
         "ordinal": 1,
         "name": "version_name",
-        "type_info": "Varchar",
+        "type_info": "Text",
         "origin": {
           "Table": {
             "table": "version",
@@ -50,7 +50,7 @@
       {
         "ordinal": 4,
         "name": "variant",
-        "type_info": "Varchar",
+        "type_info": "Text",
         "origin": {
           "Table": {
             "table": "version",

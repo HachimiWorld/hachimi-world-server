@@ -264,7 +264,7 @@ pub async fn get_documents_batch(
         .map(|x| (x.id, x))
         .collect();
     let mut crews: HashMap<SongId, _> = query!(
-            r#"SELECT song_id AS "song_id!: SongId", u.username internal_username, c.uid, c.person_name external_username, c.role FROM song_production_crew c
+            r#"SELECT song_id AS "song_id!: SongId", u.username AS "internal_username?", c.uid, c.person_name external_username, c.role FROM song_production_crew c
                LEFT JOIN users u ON u.id = c.uid
                WHERE song_id = ANY($1)"#, song_ids as &[SongId])
         .fetch_all(pool).await?

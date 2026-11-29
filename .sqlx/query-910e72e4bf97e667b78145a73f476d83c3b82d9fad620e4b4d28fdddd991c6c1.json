@@ -50,7 +50,7 @@
       {
         "ordinal": 4,
         "name": "origin_title",
-        "type_info": "Varchar",
+        "type_info": "Text",
         "origin": {
           "Table": {
             "table": "song_origin_info",
@@ -61,7 +61,7 @@
       {
         "ordinal": 5,
         "name": "origin_artist",
-        "type_info": "Varchar",
+        "type_info": "Text",
         "origin": {
           "Table": {
             "table": "song_origin_info",
@@ -72,7 +72,7 @@
       {
         "ordinal": 6,
         "name": "origin_url",
-        "type_info": "Varchar",
+        "type_info": "Text",
         "origin": {
           "Table": {
             "table": "song_origin_info",

@@ -18,13 +18,13 @@
     "parameters": {
       "Left": [
         "Int8",
-        "Varchar",
-        "Varchar",
+        "Text",
+        "Text",
         "Timestamptz",
         "Timestamptz",
         "Timestamptz",
-        "Varchar",
-        "Varchar",
+        "Text",
+        "Text",
         "Bool",
         "Text"
       ]

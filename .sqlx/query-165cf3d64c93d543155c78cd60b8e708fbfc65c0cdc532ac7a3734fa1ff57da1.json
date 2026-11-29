@@ -5,10 +5,10 @@
     "columns": [],
     "parameters": {
       "Left": [
-        "Varchar",
-        "Varchar",
-        "Varchar",
-        "Varchar",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
         "Text",
         "Int4",
         "Bool",
