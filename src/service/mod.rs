@@ -26,3 +26,4 @@ pub mod comment;
 pub mod content_review;
 pub mod moment;
 pub mod feed;
+pub mod origin;

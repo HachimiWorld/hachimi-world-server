@@ -23,7 +23,7 @@ use image::{ImageFormat, Rgb, RgbImage};
 use reqwest::multipart::{Form, Part};
 use serde_json::json;
 
-const CHECKS_ON: TestOptions = TestOptions { content_check: true };
+const CHECKS_ON: TestOptions = TestOptions { content_check: true, origin_override: None };
 
 const GREY: [u8; 3] = [128, 128, 128];
 /// Blocked as `sexual` by the mock

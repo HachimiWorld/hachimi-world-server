@@ -4,6 +4,7 @@ pub mod jmid;
 use crate::audio::ParseError;
 use crate::config::Config;
 use crate::db::creator::{Creator, CreatorDao};
+use crate::db::origin::OriginWorkId;
 use crate::db::song::{ISongDao, Song, SongDao, SongExternalLink, SongId, SongOriginInfo, SongProductionCrew};
 use crate::db::song_publishing_review::{ISongPublishingReviewDao, SongPublishingReview, SongPublishingReviewDao};
 use crate::db::song_publishing_review_history::{self, SongPublishingReviewHistory, SongPublishingReviewHistoryDao};
@@ -90,8 +91,11 @@ pub struct PublishReq {
 pub struct CreationInfo {
     /// 0: original, 1: derivative work, 2: tertiary work
     pub creation_type: i32,
-    // TODO: A derivation song can be inspired by many origin songs
     pub origin_info: Option<CreationTypeInfo>,
+    /// Multi-origin list; when non-empty, supersedes `origin_info`.
+    /// @since 261128
+    #[serde(default)]
+    pub origin_infos: Option<Vec<CreationTypeInfo>>,
     pub derivative_info: Option<CreationTypeInfo>,
 }
 
@@ -194,6 +198,7 @@ pub async fn publish(
         &req.creation_info,
         &req.production_crew,
         &req.external_links,
+        None,
     ).await?;
 
     let submit_comment = req.comment.clone();
@@ -272,11 +277,63 @@ async fn build_internal_review_data(
     creation_info: &CreationInfo,
     production_crew_req: &[ProductionItem],
     external_links_req: &[ExternalLink],
+    existing_origins: Option<&[SongOriginInfo]>,
 ) -> Result<InternalSongPublishReviewData, WebError<CommonError>> {
+    let normalize_opt = |s: Option<&str>| -> Option<String> {
+        s.map(str::trim).filter(|x| !x.is_empty()).map(str::to_string)
+    };
+
+    // Determine origin_type == 0 entries while preserving legacy client multi-origin / origin_work_id bindings
+    let (origin_entries, preserved_type0): (Vec<CreationTypeInfo>, Vec<SongOriginInfo>) =
+        if let Some(ref explicit_list) = creation_info.origin_infos
+            && !explicit_list.is_empty()
+        {
+            (explicit_list.clone(), Vec::new())
+        } else if let Some(prev_all) = existing_origins {
+            let prev_type0: Vec<&SongOriginInfo> = prev_all
+                .iter()
+                .filter(|o| o.origin_type == 0)
+                .collect();
+            if creation_info.creation_type == 0 && creation_info.origin_info.is_none() {
+                (Vec::new(), Vec::new())
+            } else if let Some(ref single) = creation_info.origin_info {
+                if single.origin_work_id.is_none() && !prev_type0.is_empty() {
+                    let first = prev_type0[0];
+                    let prev_first_display_id = if let Some(sid) = first.origin_song_id {
+                        SongDao::get_by_id(sql_pool, sid)
+                            .await?
+                            .map(|s| s.display_id)
+                    } else {
+                        None
+                    };
+                    let matches_first = normalize_opt(single.song_display_id.as_deref()) == prev_first_display_id
+                        && normalize_opt(single.title.as_deref()) == normalize_opt(first.origin_title.as_deref())
+                        && normalize_opt(single.artist.as_deref()) == normalize_opt(first.origin_artist.as_deref())
+                        && normalize_opt(single.url.as_deref()) == normalize_opt(first.origin_url.as_deref());
+                    if matches_first {
+                        (Vec::new(), prev_type0.into_iter().cloned().collect())
+                    } else {
+                        (vec![single.clone()], prev_type0.into_iter().skip(1).cloned().collect())
+                    }
+                } else {
+                    (vec![single.clone()], Vec::new())
+                }
+            } else {
+                if creation_info.creation_type == 1 {
+                    err!("missing_origin_info", "Missing origin info for derivative song");
+                }
+                (Vec::new(), Vec::new())
+            }
+        } else if let Some(ref single) = creation_info.origin_info {
+            (vec![single.clone()], Vec::new())
+        } else {
+            if creation_info.creation_type == 1 {
+                err!("missing_origin_info", "Missing origin info for derivative song");
+            }
+            (Vec::new(), Vec::new())
+        };
+
     // Validate creation_type
-    if creation_info.creation_type == 1 && creation_info.origin_info.is_none() {
-        err!("missing_origin_info", "Missing origin info for derivative song");
-    }
     if creation_info.creation_type == 2 && creation_info.derivative_info.is_none() {
         err!("missing_origin_info", "Missing derivative info for derivative song");
     }
@@ -287,43 +344,109 @@ async fn build_internal_review_data(
         err!("tag_not_found", "Some tags not found");
     }
 
-    // Origin infos
-    let mut song_origin_infos = Vec::new();
-    for x in [
-        &creation_info.origin_info,
-        &creation_info.derivative_info,
-    ] {
-        if let Some(item) = x {
-            // Validate, must set one of the id or title
-            if item.song_display_id.is_none() && item.title.is_none() {
-                err!("title_missed", "Origin info title must not be empty")
-            }
-            // Parse internal song id
-            let song_ref = if let Some(ref display_id) = item.song_display_id {
-                let song = SongDao::get_by_display_id(sql_pool, display_id)
-                    .await?
-                    .ok_or_else(|| {
-                        common!(
-                                "song_not_found",
-                                "The song (ID={}) specified in origin info was not found",
-                                display_id
-                            )
-                    })?;
-                Some(song)
-            } else {
-                None
-            };
-            // Add to batch
-            song_origin_infos.push(SongOriginInfo {
-                id: 0,
-                song_id: SongId(0),
-                origin_type: item.origin_type,
-                origin_song_id: song_ref.map(|x| x.id),
-                origin_title: item.title.clone(),
-                origin_artist: item.artist.clone(),
-                origin_url: item.url.clone(),
-            });
+    // Origin infos (new/edited origins + optional derivative_info)
+    let mut all_origin_items: Vec<CreationTypeInfo> = origin_entries;
+    if let Some(ref derivative) = creation_info.derivative_info {
+        all_origin_items.push(derivative.clone());
+    }
+
+    // Read-only legacy match at submit/modify time (never creates DB records before approval)
+    for item in &mut all_origin_items {
+        if item.origin_type == 0
+            && item.song_display_id.is_none()
+            && item.origin_work_id.is_none()
+            && item.title.as_deref().is_some_and(|t| !t.trim().is_empty())
+        {
+            item.origin_work_id = service::origin::match_legacy_origin_readonly(
+                sql_pool,
+                item.title.as_deref(),
+                item.artist.as_deref(),
+                item.url.as_deref(),
+            )
+            .await?;
         }
+    }
+
+    let mut canonical_work_ids: Vec<OriginWorkId> = Vec::new();
+    let mut resolved_work_id_map: std::collections::HashMap<OriginWorkId, OriginWorkId> = std::collections::HashMap::new();
+    for item in &all_origin_items {
+        if let Some(raw_wid) = item.origin_work_id {
+            let canonical_wid = service::origin::resolve_canonical_work_id(sql_pool, raw_wid)
+                .await?
+                .ok_or_else(|| {
+                    common!(
+                        "origin_work_not_found",
+                        "The origin work (ID={}) specified in origin info was not found",
+                        raw_wid
+                    )
+                })?;
+            canonical_work_ids.push(canonical_wid);
+            resolved_work_id_map.insert(raw_wid, canonical_wid);
+        }
+    }
+    let work_brief_map = service::origin::build_work_briefs(sql_pool, &canonical_work_ids).await?;
+
+    let mut song_origin_infos = preserved_type0;
+    for item in all_origin_items {
+        // Validate, must set one of the id, origin_work_id, or title
+        if item.song_display_id.is_none() && item.origin_work_id.is_none() && item.title.is_none() {
+            err!("title_missed", "Origin info title must not be empty")
+        }
+        // Parse internal song id
+        let song_ref = if let Some(ref display_id) = item.song_display_id {
+            let song = SongDao::get_by_display_id(sql_pool, display_id)
+                .await?
+                .ok_or_else(|| {
+                    common!(
+                            "song_not_found",
+                            "The song (ID={}) specified in origin info was not found",
+                            display_id
+                        )
+                })?;
+            Some(song)
+        } else {
+            None
+        };
+        let resolved_work_id = item
+            .origin_work_id
+            .and_then(|wid| resolved_work_id_map.get(&wid).copied());
+        let work_brief = resolved_work_id.and_then(|wid| work_brief_map.get(&wid));
+
+        let origin_title = item
+            .title
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| work_brief.map(|w| w.display_title.clone()))
+            .map(|s| service::origin::truncate_chars(&s, 255));
+        let origin_artist = item
+            .artist
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                work_brief.and_then(|w| {
+                    let joined = w.artists.iter().map(|a| a.display_name.as_str()).join(", ");
+                    (!joined.is_empty()).then_some(joined)
+                })
+            })
+            .map(|s| service::origin::truncate_chars(&s, 255));
+        let origin_url = item
+            .url
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| work_brief.and_then(|w| w.reference_url.clone()))
+            .map(|s| service::origin::truncate_chars(&s, 500));
+
+        // Add to batch
+        song_origin_infos.push(SongOriginInfo {
+            id: 0,
+            song_id: SongId(0),
+            origin_type: item.origin_type,
+            origin_song_id: song_ref.map(|x| x.id),
+            origin_work_id: resolved_work_id,
+            origin_title,
+            origin_artist,
+            origin_url,
+        });
     }
 
     // Production crew
@@ -539,6 +662,7 @@ pub async fn modify(
     };
 
     // Reuse the same validation and data-building logic as `publish`
+    let existing_origins = SongDao::list_origin_info_by_song_id(&state.sql_pool, orig_song.id).await?;
     let data = build_internal_review_data(
         &state.sql_pool,
         song,
@@ -546,6 +670,7 @@ pub async fn modify(
         &req.creation_info,
         &req.production_crew,
         &req.external_links,
+        Some(&existing_origins),
     )
         .await?;
 
@@ -854,6 +979,13 @@ async fn change_jmid(
 pub(crate) async fn refresh_song_search_and_caches(state: &AppState, song_id: SongId) {
     if let Err(e) = search::song::add_or_replace_document(&state.meilisearch, &state.sql_pool, &[song_id]).await {
         error!(song_id = song_id.0, "Failed to update the song search index: {e:?}");
+    }
+    if let Ok(Some(song)) = SongDao::get_by_id(&state.sql_pool, song_id).await {
+        let mut redis = state.redis_conn.clone();
+        let keys = [format!("song:detail:{}", song.id), format!("song:detail:{}", song.display_id)];
+        if let Err(e) = redis.del(&keys).await {
+            error!(song_id = song_id.0, "Failed to clear song detail caches: {e:?}");
+        }
     }
     if let Err(e) = service::recommend_v2::notify_update(song_id, state.redis_conn.clone()).await {
         error!(song_id = song_id.0, "Failed to clear song caches: {e:?}");

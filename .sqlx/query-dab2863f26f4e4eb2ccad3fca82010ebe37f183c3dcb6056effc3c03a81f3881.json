@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE origin_works SET\n                canonical_title = $1,\n                normalized_title = $2,\n                default_locale = $3,\n                release_year = $4,\n                reference_url = $5,\n                status = $6,\n                merged_into_id = $7,\n                song_count = $8,\n                update_time = $9\n            WHERE id = $10",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Int2",
+        "Text",
+        "Int2",
+        "Int8",
+        "Int8",
+        "Timestamptz",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "dab2863f26f4e4eb2ccad3fca82010ebe37f183c3dcb6056effc3c03a81f3881"
+}

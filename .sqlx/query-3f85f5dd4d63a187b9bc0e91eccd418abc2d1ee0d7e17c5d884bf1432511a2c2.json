@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT DISTINCT s.id as \"id: SongId\"\n            FROM song_origin_info o\n            JOIN songs s ON s.id = o.song_id\n            WHERE o.origin_work_id = $1\n              AND NOT s.is_hidden\n              AND NOT s.is_private\n              AND ($2::bigint IS NULL OR s.id < $2)\n            ORDER BY s.id DESC\n            LIMIT $3",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id: SongId",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "songs",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "3f85f5dd4d63a187b9bc0e91eccd418abc2d1ee0d7e17c5d884bf1432511a2c2"
+}

@@ -1,3 +1,4 @@
+use crate::db::origin::{OriginArtistDao, OriginArtistId, OriginWorkDao, OriginWorkId, STATUS_MERGED};
 use crate::db::song::{ISongDao, SongDao, SongId};
 use crate::db::CrudDao;
 use crate::db::user::UserId;
@@ -30,6 +31,10 @@ pub struct SongDocument {
     pub tags: Vec<String>,
     pub origins: Vec<String>,
     pub origin_artists: Vec<String>,
+    #[serde(default)]
+    pub origin_work_ids: Vec<OriginWorkId>,
+    #[serde(default)]
+    pub origin_artist_ids: Vec<OriginArtistId>,
     pub crew: Vec<String>,
     pub release_time: i64,
 }
@@ -169,6 +174,8 @@ pub async fn setup_search_index(client: &SearchClient, pg_pool: &PgPool, fill: b
                 }.instrument(info_span!("full_index_songs"))
             });
         }
+    } else {
+        setup_search_index_with_name(client, &client.index_name("songs")).await?;
     }
 
     Ok(())
@@ -193,7 +200,9 @@ async fn setup_search_index_with_name(client: &SearchClient, index_name: &str) -
         "tags",
         "creation_type",
         "uploader_uid",
-        "release_time"
+        "release_time",
+        "origin_work_ids",
+        "origin_artist_ids",
     ]).await?;
 
     // Set sortable attributes
@@ -279,12 +288,51 @@ pub async fn get_documents_batch(
                 o.origin_song_id,
                 o.origin_title,
                 o.origin_artist,
-                o.origin_url
+                o.origin_url,
+                o.origin_work_id
             FROM song_origin_info o
                  LEFT JOIN songs s ON s.id = o.origin_song_id
             WHERE o.song_id = ANY($1)"#, song_ids as &[SongId])
         .fetch_all(pool).await?
         .into_iter().into_group_map_by(|x| x.song_id);
+
+    let origin_work_ids: Vec<OriginWorkId> = origin_infos
+        .values()
+        .flatten()
+        .filter_map(|x| x.origin_work_id.map(OriginWorkId))
+        .unique()
+        .collect();
+    let origin_works_map: HashMap<OriginWorkId, _> = OriginWorkDao::list_by_ids(pool, &origin_work_ids)
+        .await?
+        .into_iter()
+        .filter(|w| w.status != STATUS_MERGED)
+        .map(|w| (w.id, w))
+        .collect();
+    let active_work_ids: Vec<OriginWorkId> = origin_works_map.keys().copied().collect();
+    let origin_work_names_map = OriginWorkDao::list_names_by_work_ids(pool, &active_work_ids)
+        .await?
+        .into_iter()
+        .into_group_map_by(|n| n.work_id);
+    let origin_work_artists_map = OriginWorkDao::list_artists_by_work_ids(pool, &active_work_ids)
+        .await?
+        .into_iter()
+        .into_group_map_by(|a| a.work_id);
+    let origin_artist_ids_all: Vec<OriginArtistId> = origin_work_artists_map
+        .values()
+        .flatten()
+        .map(|a| a.artist_id)
+        .unique()
+        .collect();
+    let origin_artists_map: HashMap<OriginArtistId, _> = OriginArtistDao::list_by_ids(pool, &origin_artist_ids_all)
+        .await?
+        .into_iter()
+        .filter(|a| a.status != STATUS_MERGED)
+        .map(|a| (a.id, a))
+        .collect();
+    let origin_artist_names_map = OriginArtistDao::list_names_by_artist_ids(pool, &origin_artist_ids_all)
+        .await?
+        .into_iter()
+        .into_group_map_by(|n| n.artist_id);
 
     let mut tags: HashMap<SongId, _> = query!(
             // FIXME: Nullability inference bug workaround for sqlx
@@ -303,15 +351,62 @@ pub async fn get_documents_batch(
             continue;
         };
 
-        let origin_titles = origin_infos.get_mut(&id).unwrap_or(&mut vec![])
-            .into_iter()
-            .map(|x| x.internal_title.take().or(x.origin_title.take()).unwrap_or("Unknown".to_string()))
-            .collect();
+        let mut origin_titles = Vec::new();
+        let mut origin_artists = Vec::new();
+        let mut song_origin_work_ids = Vec::new();
+        let mut song_origin_artist_ids = Vec::new();
 
-        let origin_artists = origin_infos.get_mut(&id).unwrap_or(&mut vec![])
-            .into_iter()
-            .map(|x| x.internal_artist.take().or(x.origin_artist.take()).unwrap_or("Unknown".to_string()))
-            .collect();
+        if let Some(infos) = origin_infos.get_mut(&id) {
+            for x in infos.iter_mut() {
+                let mut added_title = false;
+                if let Some(t) = x.internal_title.take().or(x.origin_title.take()) {
+                    origin_titles.push(t);
+                    added_title = true;
+                }
+                let mut added_artist = false;
+                if let Some(a) = x.internal_artist.take().or(x.origin_artist.take()) {
+                    origin_artists.push(a);
+                    added_artist = true;
+                }
+                if let Some(work_id) = x.origin_work_id.map(OriginWorkId) {
+                    if let Some(work) = origin_works_map.get(&work_id) {
+                        song_origin_work_ids.push(work.id);
+                        origin_titles.push(work.canonical_title.clone());
+                        added_title = true;
+                        if let Some(names) = origin_work_names_map.get(&work.id) {
+                            for n in names {
+                                origin_titles.push(n.name.clone());
+                            }
+                        }
+                        if let Some(links) = origin_work_artists_map.get(&work.id) {
+                            for link in links {
+                                if let Some(artist) = origin_artists_map.get(&link.artist_id) {
+                                    song_origin_artist_ids.push(artist.id);
+                                    origin_artists.push(artist.canonical_name.clone());
+                                    added_artist = true;
+                                    if let Some(anames) = origin_artist_names_map.get(&artist.id) {
+                                        for n in anames {
+                                            origin_artists.push(n.name.clone());
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if !added_title {
+                    origin_titles.push("Unknown".to_string());
+                }
+                if !added_artist {
+                    origin_artists.push("Unknown".to_string());
+                }
+            }
+        }
+
+        let origin_titles = origin_titles.into_iter().unique().collect();
+        let origin_artists = origin_artists.into_iter().unique().collect();
+        let song_origin_work_ids = song_origin_work_ids.into_iter().unique().collect();
+        let song_origin_artist_ids = song_origin_artist_ids.into_iter().unique().collect();
 
         let crew_names = crews.get_mut(&id).unwrap_or(&mut vec![])
             .into_iter()
@@ -342,6 +437,8 @@ pub async fn get_documents_batch(
             tags: tag_names,
             origins: origin_titles, // Will be populated from origin_info if needed
             origin_artists: origin_artists,
+            origin_work_ids: song_origin_work_ids,
+            origin_artist_ids: song_origin_artist_ids,
             crew: crew_names,
             release_time: song_info.release_time.timestamp(),
         };

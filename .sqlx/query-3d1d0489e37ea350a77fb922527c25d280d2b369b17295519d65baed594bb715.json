@@ -1,0 +1,38 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO origin_artists (\n                canonical_name,\n                normalized_name,\n                default_locale,\n                avatar_url,\n                avatar_license,\n                avatar_attribution,\n                status,\n                merged_into_id,\n                song_count,\n                create_time,\n                update_time\n            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)\n            RETURNING id as \"id: OriginArtistId\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id: OriginArtistId",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "origin_artists",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Int2",
+        "Int8",
+        "Int8",
+        "Timestamptz",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "3d1d0489e37ea350a77fb922527c25d280d2b369b17295519d65baed594bb715"
+}

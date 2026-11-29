@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM origin_work_artists w_src\n            WHERE w_src.work_id = $1\n              AND EXISTS (\n                  SELECT 1 FROM origin_work_artists w_dst\n                  WHERE w_dst.work_id = $2\n                    AND w_dst.artist_id = w_src.artist_id\n              )",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "523a5a9b5a57d164e258bd21b475ad5b71f32f75ad91ee8146fa35108dda9fe3"
+}

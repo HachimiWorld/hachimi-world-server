@@ -8,6 +8,8 @@ use tracing::info;
 pub mod song;
 pub mod user;
 pub mod playlist;
+pub mod origin_work;
+pub mod origin_artist;
 
 /// A Meilisearch client whose index names start with `prefix`, so several environments can share
 /// one server. Integration tests give each test its own prefix; the server uses none.
@@ -41,13 +43,17 @@ impl SearchClient {
 /// as a fill finishing late would swap out the documents the test has added.
 pub async fn setup_meilisearch_indexes(client: &SearchClient, pool: &PgPool, fill: bool) -> anyhow::Result<()> {
     info!("Setting up search index");
-    let (a, b, c) = join!(
+    let (a, b, c, d, e) = join!(
         song::setup_search_index(&client, pool, fill),
         user::setup_search_index(&client, pool, fill),
-        playlist::setup_search_index(&client, pool, fill)
+        playlist::setup_search_index(&client, pool, fill),
+        origin_work::setup_search_index(&client, pool, fill),
+        origin_artist::setup_search_index(&client, pool, fill),
     );
     a.context("Failed to setup song search index")?;
     b.context("Failed to setup user search index")?;
     c.context("Failed to setup playlist search index")?;
+    d.context("Failed to setup origin_work search index")?;
+    e.context("Failed to setup origin_artist search index")?;
     Ok(())
 }

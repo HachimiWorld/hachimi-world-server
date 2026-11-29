@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO origin_work_external_ids (work_id, provider, external_id)\n                VALUES ($1, $2, $3)\n                ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "9b8dcf8d0a47bbc411e8680bcb28136e3ef5b57cb8f487ce56c1f382eb09fe46"
+}

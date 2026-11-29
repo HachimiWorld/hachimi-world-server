@@ -1,0 +1,2134 @@
+pub mod avatar;
+pub mod backfill;
+pub mod config;
+pub mod external;
+
+use crate::db::origin::{
+    OriginArtist, OriginArtistDao, OriginArtistExternalId, OriginArtistId, OriginArtistName,
+    OriginWork, OriginWorkArtist, OriginWorkDao, OriginWorkExternalId, OriginWorkId,
+    OriginWorkName, SongOriginQueryDao, STATUS_MERGED, STATUS_UNVERIFIED, STATUS_VERIFIED,
+};
+use crate::db::song::{ISongDao, SongId, SongOriginInfo};
+use crate::search;
+use crate::search::origin_artist::OriginArtistSearchQuery;
+use crate::search::origin_work::OriginWorkSearchQuery;
+use crate::service::errors::{ServiceError, ServiceResult};
+use crate::service::origin::avatar::spawn_artist_enrichment;
+use crate::service::origin::external::adapter::{ExternalFetchError, ExternalImportBundle};
+use crate::service::song::{self as song_service, PublicSongDetail};
+use crate::util::IsBlank;
+use crate::web::result::{CommonError, WebError};
+use crate::web::state::AppState;
+use chrono::Utc;
+use itertools::Itertools;
+use redis::AsyncTypedCommands;
+use serde::{Deserialize, Serialize};
+use sqlx::{PgConnection, PgPool, PgTransaction};
+use std::collections::HashMap;
+use tracing::{info, warn};
+
+const PRIORITY_WORK_PROVIDERS: &[&str] = &[
+    "mb_work",
+    "vocadb_song",
+    "iswc",
+    "isrc",
+    "niconico_smid",
+    "bilibili_bvid",
+    "mb_recording",
+];
+
+const PRIORITY_ARTIST_PROVIDERS: &[&str] = &["mb_artist", "vocadb_artist", "wikidata"];
+
+pub const ORIGIN_MERGE_LOCK_KEY: i64 = 0x4857_4F52_4947_494Eu64 as i64;
+
+fn ext_id_advisory_key(scope: &str, provider: &str, external_id: &str) -> i64 {
+    let digest = openssl::sha::sha1(format!("origin_lock:{scope}:{provider}:{external_id}").as_bytes());
+    let key = i64::from_be_bytes(digest[..8].try_into().unwrap());
+    if key == ORIGIN_MERGE_LOCK_KEY {
+        key ^ 1
+    } else {
+        key
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum OriginError {
+    #[error("origin entity not found")]
+    NotFound,
+    #[error("artist not found")]
+    ArtistNotFound,
+    #[error("{0}")]
+    InvalidInput(String),
+    #[error("invalid cursor")]
+    InvalidCursor,
+    #[error("external provider not found or disabled")]
+    ProviderNotFound,
+    #[error("cannot merge entity into itself")]
+    CannotMergeSelf,
+    #[error("already merged")]
+    AlreadyMerged,
+    #[error("operation in progress")]
+    OperationInProgress,
+    #[error("{0}")]
+    MultipleWorks(String),
+    #[error("external IDs conflict across multiple existing entries: {0:?}")]
+    ExternalIdConflict(Vec<i64>),
+}
+
+fn map_fetch_error(err: ExternalFetchError) -> ServiceError<OriginError> {
+    match err {
+        ExternalFetchError::NotFound(_) => ServiceError::BusinessError(OriginError::NotFound),
+        ExternalFetchError::MultipleWorks(m) => {
+            ServiceError::BusinessError(OriginError::MultipleWorks(m))
+        }
+        ExternalFetchError::InvalidInput(m) => {
+            ServiceError::BusinessError(OriginError::InvalidInput(m))
+        }
+        ExternalFetchError::Other(e) => ServiceError::Other(e),
+    }
+}
+
+impl From<ServiceError<OriginError>> for WebError<CommonError> {
+    fn from(err: ServiceError<OriginError>) -> Self {
+        match err {
+            ServiceError::BusinessError(e) => {
+                let (code, msg) = match e {
+                    OriginError::NotFound => ("not_found", "Origin work or artist not found".to_string()),
+                    OriginError::ArtistNotFound => ("artist_not_found", "Origin artist not found".to_string()),
+                    OriginError::InvalidInput(m) => ("invalid_input", m),
+                    OriginError::InvalidCursor => ("invalid_cursor", "Invalid cursor".to_string()),
+                    OriginError::ProviderNotFound => ("provider_not_found", "External origin provider not found".to_string()),
+                    OriginError::CannotMergeSelf => ("invalid_merge", "Cannot merge an entry into itself".to_string()),
+                    OriginError::AlreadyMerged => ("already_merged", "Source entry has already been merged".to_string()),
+                    OriginError::OperationInProgress => ("operation_in_progress", "Operation in progress".to_string()),
+                    OriginError::MultipleWorks(m) => ("multiple_works_found", m),
+                    OriginError::ExternalIdConflict(ids) => (
+                        "external_id_conflict",
+                        format!("External IDs conflict across multiple existing entries: {ids:?}"),
+                    ),
+                };
+                WebError::common(code, &msg)
+            }
+            ServiceError::Other(e) => WebError::Internal(e),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct OriginArtistBrief {
+    pub id: OriginArtistId,
+    pub display_name: String,
+    pub canonical_name: String,
+    pub avatar_url: Option<String>,
+    pub status: i16,
+    pub song_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct OriginWorkBrief {
+    pub id: OriginWorkId,
+    pub display_title: String,
+    pub canonical_title: String,
+    pub release_year: Option<i16>,
+    pub reference_url: Option<String>,
+    pub artists: Vec<OriginArtistBrief>,
+    pub status: i16,
+    pub song_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct OriginNameItem {
+    pub locale: Option<String>,
+    pub name: String,
+    pub is_primary: bool,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct OriginWorkDetail {
+    pub work: OriginWorkBrief,
+    pub names: Vec<OriginNameItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct OriginArtistDetail {
+    pub artist: OriginArtistBrief,
+    pub avatar_license: Option<String>,
+    pub avatar_attribution: Option<String>,
+    pub names: Vec<OriginNameItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ExternalSearchCandidate {
+    pub provider: String,
+    pub external_id: String,
+    pub title: String,
+    pub artist_names: Vec<String>,
+    pub release_year: Option<i16>,
+    pub reference_url: Option<String>,
+    pub local_work_id: Option<OriginWorkId>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct NameInput {
+    pub locale: Option<String>,
+    pub name: String,
+    #[serde(default)]
+    pub is_primary: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct CreateArtistInput {
+    pub canonical_name: String,
+    pub default_locale: Option<String>,
+    pub names: Vec<NameInput>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CreateWorkInput {
+    pub canonical_title: String,
+    pub default_locale: Option<String>,
+    pub release_year: Option<i16>,
+    pub reference_url: Option<String>,
+    pub names: Vec<NameInput>,
+    pub artist_ids: Vec<OriginArtistId>,
+    pub inline_artist_names: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct UpdateWorkInput {
+    pub id: OriginWorkId,
+    pub canonical_title: String,
+    pub default_locale: Option<String>,
+    pub release_year: Option<i16>,
+    pub reference_url: Option<String>,
+    pub names: Option<Vec<NameInput>>,
+    pub artist_ids: Option<Vec<OriginArtistId>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct UpdateArtistInput {
+    pub id: OriginArtistId,
+    pub canonical_name: String,
+    pub default_locale: Option<String>,
+    pub names: Option<Vec<NameInput>>,
+    pub clear_avatar: bool,
+}
+
+/// Normalizes an origin name/title for deterministic matching (full-width ASCII to ASCII,
+/// collapsed whitespace, lowercased).
+pub fn normalize_origin_key(raw: &str) -> String {
+    let folded: String = raw
+        .chars()
+        .map(|c| match c {
+            '\u{3000}' => ' ',
+            '\u{FF01}'..='\u{FF5E}' => char::from_u32(c as u32 - 0xFEE0).unwrap_or(c),
+            _ => c,
+        })
+        .collect();
+    folded
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+pub fn truncate_chars(raw: &str, max_chars: usize) -> String {
+    if raw.chars().count() <= max_chars {
+        raw.to_string()
+    } else {
+        raw.chars().take(max_chars).collect()
+    }
+}
+
+fn validate_reference_url(raw: Option<String>) -> ServiceResult<Option<String>, OriginError> {
+    let Some(trimmed) = raw.map(|u| u.trim().to_string()).filter(|u| !u.is_empty()) else {
+        return Ok(None);
+    };
+    if !trimmed.starts_with("https://") {
+        return Err(ServiceError::BusinessError(OriginError::InvalidInput(
+            "reference_url must start with https://".to_string(),
+        )));
+    }
+    if trimmed.chars().count() > 500 {
+        return Err(ServiceError::BusinessError(OriginError::InvalidInput(
+            "reference_url must be at most 500 characters".to_string(),
+        )));
+    }
+    Ok(Some(trimmed))
+}
+
+fn validate_name_inputs(names: &[NameInput]) -> ServiceResult<(), OriginError> {
+    for n in names {
+        let trimmed = n.name.trim();
+        if !trimmed.is_empty() && trimmed.chars().count() > 255 {
+            return Err(ServiceError::BusinessError(OriginError::InvalidInput(
+                "name must be at most 255 characters".to_string(),
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn pick_unique_artist_id(candidates: &[OriginArtist]) -> Option<OriginArtistId> {
+    if candidates.len() == 1 {
+        return Some(candidates[0].id);
+    }
+    let mut verified = candidates.iter().filter(|a| a.status == STATUS_VERIFIED);
+    match (verified.next(), verified.next()) {
+        (Some(only), None) => Some(only.id),
+        _ => None,
+    }
+}
+
+fn pick_unique_work_id(candidates: &[OriginWork]) -> Option<OriginWorkId> {
+    if candidates.len() == 1 {
+        return Some(candidates[0].id);
+    }
+    let mut verified = candidates.iter().filter(|w| w.status == STATUS_VERIFIED);
+    match (verified.next(), verified.next()) {
+        (Some(only), None) => Some(only.id),
+        _ => None,
+    }
+}
+
+/// Resolves default display text (`zh-CN` first, falling back to `zh-Hans`, `zh`, then `canonical`).
+pub fn resolve_display_name(canonical: &str, names: &[(Option<&str>, &str, bool)]) -> String {
+    const LOCALE_ORDER: &[&str] = &["zh-cn", "zh-hans", "zh"];
+    let matches_target = |loc: Option<&str>, target: &str| -> bool {
+        loc.is_some_and(|l| l.trim().replace('_', "-").eq_ignore_ascii_case(target))
+    };
+
+    for target in LOCALE_ORDER {
+        if let Some((_, name, _)) = names
+            .iter()
+            .find(|(loc, _, is_primary)| *is_primary && matches_target(*loc, target))
+        {
+            return (*name).to_string();
+        }
+    }
+    for target in LOCALE_ORDER {
+        if let Some((_, name, _)) = names.iter().find(|(loc, _, _)| matches_target(*loc, target)) {
+            return (*name).to_string();
+        }
+    }
+    canonical.to_string()
+}
+
+pub async fn resolve_canonical_work_id_conn(
+    conn: &mut PgConnection,
+    id: OriginWorkId,
+) -> anyhow::Result<Option<OriginWorkId>> {
+    let mut current = id;
+    for _ in 0..10 {
+        let Some(work) = OriginWorkDao::get_by_id(&mut *conn, current).await? else {
+            return Ok(None);
+        };
+        if work.status == STATUS_MERGED {
+            let Some(next) = work.merged_into_id else {
+                return Ok(None);
+            };
+            if next == current {
+                return Ok(None);
+            }
+            current = next;
+        } else {
+            return Ok(Some(work.id));
+        }
+    }
+    Ok(None)
+}
+
+pub async fn resolve_canonical_work_id(
+    pool: &PgPool,
+    id: OriginWorkId,
+) -> anyhow::Result<Option<OriginWorkId>> {
+    let mut conn = pool.acquire().await?;
+    resolve_canonical_work_id_conn(&mut conn, id).await
+}
+
+pub async fn resolve_canonical_artist_id_conn(
+    conn: &mut PgConnection,
+    id: OriginArtistId,
+) -> anyhow::Result<Option<OriginArtistId>> {
+    let mut current = id;
+    for _ in 0..10 {
+        let Some(artist) = OriginArtistDao::get_by_id(&mut *conn, current).await? else {
+            return Ok(None);
+        };
+        if artist.status == STATUS_MERGED {
+            let Some(next) = artist.merged_into_id else {
+                return Ok(None);
+            };
+            if next == current {
+                return Ok(None);
+            }
+            current = next;
+        } else {
+            return Ok(Some(artist.id));
+        }
+    }
+    Ok(None)
+}
+
+pub async fn resolve_canonical_artist_id(
+    pool: &PgPool,
+    id: OriginArtistId,
+) -> anyhow::Result<Option<OriginArtistId>> {
+    let mut conn = pool.acquire().await?;
+    resolve_canonical_artist_id_conn(&mut conn, id).await
+}
+
+pub async fn build_artist_briefs(
+    pool: &PgPool,
+    artist_ids: &[OriginArtistId],
+) -> anyhow::Result<HashMap<OriginArtistId, OriginArtistBrief>> {
+    if artist_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let unique_ids: Vec<OriginArtistId> = artist_ids.iter().copied().unique().collect();
+    let artists = OriginArtistDao::list_by_ids(pool, &unique_ids).await?;
+    let names_map = OriginArtistDao::list_names_by_artist_ids(pool, &unique_ids)
+        .await?
+        .into_iter()
+        .into_group_map_by(|n| n.artist_id);
+
+    let mut result = HashMap::with_capacity(artists.len());
+    for artist in artists {
+        let names = names_map.get(&artist.id).map(Vec::as_slice).unwrap_or(&[]);
+        let name_refs: Vec<(Option<&str>, &str, bool)> = names
+            .iter()
+            .map(|n| (n.locale.as_deref(), n.name.as_str(), n.is_primary))
+            .collect();
+        let display_name = resolve_display_name(&artist.canonical_name, &name_refs);
+        result.insert(
+            artist.id,
+            OriginArtistBrief {
+                id: artist.id,
+                display_name,
+                canonical_name: artist.canonical_name,
+                avatar_url: artist.avatar_url,
+                status: artist.status,
+                song_count: artist.song_count,
+            },
+        );
+    }
+    Ok(result)
+}
+
+pub async fn build_work_briefs(
+    pool: &PgPool,
+    work_ids: &[OriginWorkId],
+) -> anyhow::Result<HashMap<OriginWorkId, OriginWorkBrief>> {
+    if work_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let unique_ids: Vec<OriginWorkId> = work_ids.iter().copied().unique().collect();
+    let works = OriginWorkDao::list_by_ids(pool, &unique_ids).await?;
+    let names_map = OriginWorkDao::list_names_by_work_ids(pool, &unique_ids)
+        .await?
+        .into_iter()
+        .into_group_map_by(|n| n.work_id);
+    let links_map = OriginWorkDao::list_artists_by_work_ids(pool, &unique_ids)
+        .await?
+        .into_iter()
+        .into_group_map_by(|l| l.work_id);
+
+    let all_artist_ids: Vec<OriginArtistId> = links_map
+        .values()
+        .flatten()
+        .map(|l| l.artist_id)
+        .unique()
+        .collect();
+    let artist_briefs = build_artist_briefs(pool, &all_artist_ids).await?;
+
+    let mut result = HashMap::with_capacity(works.len());
+    for work in works {
+        let names = names_map.get(&work.id).map(Vec::as_slice).unwrap_or(&[]);
+        let name_refs: Vec<(Option<&str>, &str, bool)> = names
+            .iter()
+            .map(|n| (n.locale.as_deref(), n.name.as_str(), n.is_primary))
+            .collect();
+        let display_title = resolve_display_name(&work.canonical_title, &name_refs);
+        let artists = links_map
+            .get(&work.id)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+            .iter()
+            .filter_map(|l| artist_briefs.get(&l.artist_id).cloned())
+            .collect();
+        result.insert(
+            work.id,
+            OriginWorkBrief {
+                id: work.id,
+                display_title,
+                canonical_title: work.canonical_title,
+                release_year: work.release_year,
+                reference_url: work.reference_url,
+                artists,
+                status: work.status,
+                song_count: work.song_count,
+            },
+        );
+    }
+    Ok(result)
+}
+
+pub async fn get_work_detail(
+    pool: &PgPool,
+    id: OriginWorkId,
+) -> ServiceResult<OriginWorkDetail, OriginError> {
+    let canonical_id = resolve_canonical_work_id(pool, id)
+        .await?
+        .ok_or(ServiceError::BusinessError(OriginError::NotFound))?;
+    let mut briefs = build_work_briefs(pool, &[canonical_id]).await?;
+    let work = briefs
+        .remove(&canonical_id)
+        .ok_or(ServiceError::BusinessError(OriginError::NotFound))?;
+    let names = OriginWorkDao::list_names_by_work_ids(pool, &[canonical_id])
+        .await?
+        .into_iter()
+        .map(|n| OriginNameItem {
+            locale: n.locale,
+            name: n.name,
+            is_primary: n.is_primary,
+            source: n.source,
+        })
+        .collect();
+    Ok(OriginWorkDetail { work, names })
+}
+
+pub async fn get_artist_detail(
+    pool: &PgPool,
+    id: OriginArtistId,
+) -> ServiceResult<OriginArtistDetail, OriginError> {
+    let canonical_id = resolve_canonical_artist_id(pool, id)
+        .await?
+        .ok_or(ServiceError::BusinessError(OriginError::NotFound))?;
+    let artist_row = OriginArtistDao::get_by_id(pool, canonical_id)
+        .await?
+        .ok_or(ServiceError::BusinessError(OriginError::NotFound))?;
+    let mut briefs = build_artist_briefs(pool, &[canonical_id]).await?;
+    let artist = briefs
+        .remove(&canonical_id)
+        .ok_or(ServiceError::BusinessError(OriginError::NotFound))?;
+    let names = OriginArtistDao::list_names_by_artist_ids(pool, &[canonical_id])
+        .await?
+        .into_iter()
+        .map(|n| OriginNameItem {
+            locale: n.locale,
+            name: n.name,
+            is_primary: n.is_primary,
+            source: n.source,
+        })
+        .collect();
+    Ok(OriginArtistDetail {
+        artist,
+        avatar_license: artist_row.avatar_license,
+        avatar_attribution: artist_row.avatar_attribution,
+        names,
+    })
+}
+
+pub async fn search_works(
+    state: &AppState,
+    q: &str,
+    limit: usize,
+    offset: usize,
+) -> ServiceResult<(Vec<OriginWorkBrief>, Option<usize>, u64), OriginError> {
+    if q.is_blank() {
+        return Err(ServiceError::BusinessError(OriginError::InvalidInput(
+            "Query must not be blank".to_string(),
+        )));
+    }
+    let res = search::origin_work::search_origin_works(
+        &state.meilisearch,
+        &OriginWorkSearchQuery {
+            q: q.to_string(),
+            limit: Some(limit.clamp(1, 50)),
+            offset: Some(offset),
+            filter: None,
+        },
+    )
+    .await
+    .map_err(anyhow::Error::from)?;
+    let ids: Vec<OriginWorkId> = res.hits.iter().map(|h| h.id).collect();
+    let mut briefs = build_work_briefs(&state.sql_pool, &ids).await?;
+    let items = ids
+        .into_iter()
+        .filter_map(|id| briefs.remove(&id))
+        .collect();
+    Ok((items, res.hits_info.total_hits, res.processing_time_ms))
+}
+
+pub async fn search_artists(
+    state: &AppState,
+    q: &str,
+    limit: usize,
+    offset: usize,
+) -> ServiceResult<(Vec<OriginArtistBrief>, Option<usize>, u64), OriginError> {
+    if q.is_blank() {
+        return Err(ServiceError::BusinessError(OriginError::InvalidInput(
+            "Query must not be blank".to_string(),
+        )));
+    }
+    let res = search::origin_artist::search_origin_artists(
+        &state.meilisearch,
+        &OriginArtistSearchQuery {
+            q: q.to_string(),
+            limit: Some(limit.clamp(1, 50)),
+            offset: Some(offset),
+            filter: None,
+        },
+    )
+    .await
+    .map_err(anyhow::Error::from)?;
+    let ids: Vec<OriginArtistId> = res.hits.iter().map(|h| h.id).collect();
+    let mut briefs = build_artist_briefs(&state.sql_pool, &ids).await?;
+    let items = ids
+        .into_iter()
+        .filter_map(|id| briefs.remove(&id))
+        .collect();
+    Ok((items, res.hits_info.total_hits, res.processing_time_ms))
+}
+
+pub async fn search_external(
+    state: &AppState,
+    provider_id: &str,
+    q: &str,
+    limit: usize,
+) -> ServiceResult<Vec<ExternalSearchCandidate>, OriginError> {
+    if q.is_blank() {
+        return Err(ServiceError::BusinessError(OriginError::InvalidInput(
+            "Query must not be blank".to_string(),
+        )));
+    }
+    let provider = state
+        .origin_external
+        .get_provider(provider_id)
+        .ok_or(ServiceError::BusinessError(OriginError::ProviderNotFound))?;
+
+    let raw_items = provider.search(q, limit.clamp(1, 25)).await?;
+    let mut all_pairs: Vec<(String, String)> = Vec::new();
+    for item in &raw_items {
+        all_pairs.extend(item.candidate_external_ids.iter().cloned());
+    }
+    let providers: Vec<String> = all_pairs.iter().map(|(p, _)| p.clone()).collect();
+    let ext_ids: Vec<String> = all_pairs.iter().map(|(_, e)| e.clone()).collect();
+    let existing = OriginWorkDao::find_external_ids_by_pairs(&state.sql_pool, &providers, &ext_ids).await?;
+
+    let mut pair_to_work: HashMap<(String, String), OriginWorkId> = HashMap::new();
+    for row in existing {
+        if let Some(canonical_id) = resolve_canonical_work_id(&state.sql_pool, row.work_id).await? {
+            pair_to_work.insert((row.provider, row.external_id), canonical_id);
+        }
+    }
+
+    let candidates = raw_items
+        .into_iter()
+        .map(|item| {
+            let local_work_id = item
+                .candidate_external_ids
+                .iter()
+                .find_map(|pair| pair_to_work.get(pair).copied());
+            ExternalSearchCandidate {
+                provider: item.provider,
+                external_id: item.external_id,
+                title: item.title,
+                artist_names: item.artist_names,
+                release_year: item.release_year,
+                reference_url: item.reference_url,
+                local_work_id,
+            }
+        })
+        .collect();
+    Ok(candidates)
+}
+
+async fn find_all_existing_works_by_external_ids_conn(
+    conn: &mut PgConnection,
+    pairs: &[(String, String)],
+) -> anyhow::Result<Vec<OriginWorkId>> {
+    if pairs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let providers: Vec<String> = pairs.iter().map(|(p, _)| p.clone()).collect();
+    let ext_ids: Vec<String> = pairs.iter().map(|(_, e)| e.clone()).collect();
+    let matched = OriginWorkDao::find_external_ids_by_pairs(&mut *conn, &providers, &ext_ids).await?;
+    if matched.is_empty() {
+        return Ok(Vec::new());
+    }
+    let map: HashMap<(String, String), OriginWorkId> = matched
+        .into_iter()
+        .map(|m| ((m.provider, m.external_id), m.work_id))
+        .collect();
+
+    let mut ordered = Vec::new();
+    for priority in PRIORITY_WORK_PROVIDERS {
+        for pair in pairs.iter().filter(|(p, _)| p == priority) {
+            if let Some(&id) = map.get(pair)
+                && let Some(canonical) = resolve_canonical_work_id_conn(&mut *conn, id).await?
+                && !ordered.contains(&canonical)
+            {
+                ordered.push(canonical);
+            }
+        }
+    }
+    for pair in pairs {
+        if let Some(&id) = map.get(pair)
+            && let Some(canonical) = resolve_canonical_work_id_conn(&mut *conn, id).await?
+            && !ordered.contains(&canonical)
+        {
+            ordered.push(canonical);
+        }
+    }
+    Ok(ordered)
+}
+
+async fn find_all_existing_artists_by_external_ids_conn(
+    conn: &mut PgConnection,
+    pairs: &[(String, String)],
+) -> anyhow::Result<Vec<OriginArtistId>> {
+    if pairs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let providers: Vec<String> = pairs.iter().map(|(p, _)| p.clone()).collect();
+    let ext_ids: Vec<String> = pairs.iter().map(|(_, e)| e.clone()).collect();
+    let matched = OriginArtistDao::find_external_ids_by_pairs(&mut *conn, &providers, &ext_ids).await?;
+    if matched.is_empty() {
+        return Ok(Vec::new());
+    }
+    let map: HashMap<(String, String), OriginArtistId> = matched
+        .into_iter()
+        .map(|m| ((m.provider, m.external_id), m.artist_id))
+        .collect();
+
+    let mut ordered = Vec::new();
+    for priority in PRIORITY_ARTIST_PROVIDERS {
+        for pair in pairs.iter().filter(|(p, _)| p == priority) {
+            if let Some(&id) = map.get(pair)
+                && let Some(canonical) = resolve_canonical_artist_id_conn(&mut *conn, id).await?
+                && !ordered.contains(&canonical)
+            {
+                ordered.push(canonical);
+            }
+        }
+    }
+    for pair in pairs {
+        if let Some(&id) = map.get(pair)
+            && let Some(canonical) = resolve_canonical_artist_id_conn(&mut *conn, id).await?
+            && !ordered.contains(&canonical)
+        {
+            ordered.push(canonical);
+        }
+    }
+    Ok(ordered)
+}
+
+async fn merge_bundle_into_existing_work_tx(
+    tx: &mut PgTransaction<'_>,
+    work_id: OriginWorkId,
+    bundle: &ExternalImportBundle,
+    artist_ids: &[OriginArtistId],
+    source_label: &str,
+    now: chrono::DateTime<Utc>,
+) -> anyhow::Result<()> {
+    let ext_rows: Vec<OriginWorkExternalId> = bundle
+        .external_ids
+        .iter()
+        .map(|(provider, external_id)| OriginWorkExternalId {
+            work_id,
+            provider: provider.clone(),
+            external_id: external_id.clone(),
+        })
+        .collect();
+    OriginWorkDao::insert_external_ids_ignore(tx, &ext_rows).await?;
+
+    let name_rows: Vec<OriginWorkName> = bundle
+        .names
+        .iter()
+        .map(|(locale, name, is_primary)| OriginWorkName {
+            id: 0,
+            work_id,
+            locale: locale.clone(),
+            name: name.clone(),
+            normalized_name: normalize_origin_key(name),
+            is_primary: *is_primary,
+            source: source_label.to_string(),
+        })
+        .collect();
+    OriginWorkDao::insert_names_ignore(tx, &name_rows).await?;
+
+    if !artist_ids.is_empty() {
+        let work_artist_rows: Vec<OriginWorkArtist> = artist_ids
+            .iter()
+            .copied()
+            .unique()
+            .enumerate()
+            .map(|(idx, artist_id)| OriginWorkArtist {
+                work_id,
+                artist_id,
+                sort_order: idx as i32,
+            })
+            .collect();
+        OriginWorkDao::insert_artists_ignore(tx, &work_artist_rows).await?;
+    }
+
+    if let Some(mut work) = OriginWorkDao::get_by_id(&mut **tx, work_id).await? {
+        let mut changed = false;
+        if work.reference_url.is_none() && bundle.reference_url.is_some() {
+            work.reference_url = bundle.reference_url.clone();
+            changed = true;
+        }
+        if let Some(new_year) = bundle.release_year
+            && work.release_year.is_none_or(|existing| new_year < existing)
+        {
+            work.release_year = Some(new_year);
+            changed = true;
+        }
+        if changed {
+            work.update_time = now;
+            OriginWorkDao::update_by_id(&mut **tx, &work).await?;
+        }
+    }
+
+    Ok(())
+}
+
+pub async fn import_work(
+    state: &AppState,
+    provider_id: &str,
+    external_id: &str,
+) -> ServiceResult<OriginWorkDetail, OriginError> {
+    if external_id.is_blank() {
+        return Err(ServiceError::BusinessError(OriginError::InvalidInput(
+            "external_id must not be blank".to_string(),
+        )));
+    }
+    let provider = state
+        .origin_external
+        .get_provider(provider_id)
+        .ok_or(ServiceError::BusinessError(OriginError::ProviderNotFound))?;
+
+    let bundle = provider
+        .fetch_import_bundle(external_id)
+        .await
+        .map_err(map_fetch_error)?;
+
+    let mut lock_keys: Vec<i64> = bundle
+        .external_ids
+        .iter()
+        .map(|(p, e)| ext_id_advisory_key("work", p, e))
+        .chain(
+            bundle
+                .artists
+                .iter()
+                .flat_map(|a| a.external_ids.iter().map(|(p, e)| ext_id_advisory_key("artist", p, e))),
+        )
+        .collect();
+    lock_keys.sort_unstable();
+    lock_keys.dedup();
+
+    let now = Utc::now();
+    let mut tx = state.sql_pool.begin().await?;
+    SongOriginQueryDao::advisory_xact_lock_shared(&mut tx, ORIGIN_MERGE_LOCK_KEY).await?;
+    for key in lock_keys {
+        SongOriginQueryDao::advisory_xact_lock(&mut tx, key).await?;
+    }
+
+    let matched_works =
+        find_all_existing_works_by_external_ids_conn(&mut *tx, &bundle.external_ids).await?;
+    if matched_works.len() > 1 {
+        return Err(ServiceError::BusinessError(OriginError::ExternalIdConflict(
+            matched_works.into_iter().map(|id| id.0).collect(),
+        )));
+    }
+
+    let mut artist_ids = Vec::new();
+    let mut enrich_targets: Vec<(OriginArtistId, String)> = Vec::new();
+
+    for artist_bundle in &bundle.artists {
+        let matched_artists =
+            find_all_existing_artists_by_external_ids_conn(&mut *tx, &artist_bundle.external_ids)
+                .await?;
+        if matched_artists.len() > 1 {
+            return Err(ServiceError::BusinessError(OriginError::ExternalIdConflict(
+                matched_artists.into_iter().map(|id| id.0).collect(),
+            )));
+        }
+
+        let artist_id = if let Some(&existing_aid) = matched_artists.first() {
+            let ext_rows: Vec<OriginArtistExternalId> = artist_bundle
+                .external_ids
+                .iter()
+                .map(|(p, e)| OriginArtistExternalId {
+                    artist_id: existing_aid,
+                    provider: p.clone(),
+                    external_id: e.clone(),
+                })
+                .collect();
+            OriginArtistDao::insert_external_ids_ignore(&mut tx, &ext_rows).await?;
+
+            let name_rows: Vec<OriginArtistName> = artist_bundle
+                .names
+                .iter()
+                .map(|(locale, name, is_primary)| OriginArtistName {
+                    id: 0,
+                    artist_id: existing_aid,
+                    locale: locale.clone(),
+                    name: name.clone(),
+                    normalized_name: normalize_origin_key(name),
+                    is_primary: *is_primary,
+                    source: provider_id.to_string(),
+                })
+                .collect();
+            OriginArtistDao::insert_names_ignore(&mut tx, &name_rows).await?;
+            existing_aid
+        } else {
+            let new_artist = OriginArtist {
+                id: OriginArtistId(0),
+                canonical_name: artist_bundle.canonical_name.clone(),
+                normalized_name: normalize_origin_key(&artist_bundle.canonical_name),
+                default_locale: artist_bundle.default_locale.clone(),
+                avatar_url: None,
+                avatar_license: None,
+                avatar_attribution: None,
+                status: STATUS_VERIFIED,
+                merged_into_id: None,
+                song_count: 0,
+                create_time: now,
+                update_time: now,
+            };
+            let aid = OriginArtistDao::insert(&mut *tx, &new_artist).await?;
+            let ext_rows: Vec<OriginArtistExternalId> = artist_bundle
+                .external_ids
+                .iter()
+                .map(|(p, e)| OriginArtistExternalId {
+                    artist_id: aid,
+                    provider: p.clone(),
+                    external_id: e.clone(),
+                })
+                .collect();
+            OriginArtistDao::insert_external_ids_ignore(&mut tx, &ext_rows).await?;
+
+            let name_rows: Vec<OriginArtistName> = artist_bundle
+                .names
+                .iter()
+                .map(|(locale, name, is_primary)| OriginArtistName {
+                    id: 0,
+                    artist_id: aid,
+                    locale: locale.clone(),
+                    name: name.clone(),
+                    normalized_name: normalize_origin_key(name),
+                    is_primary: *is_primary,
+                    source: provider_id.to_string(),
+                })
+                .collect();
+            OriginArtistDao::insert_names_ignore(&mut tx, &name_rows).await?;
+            aid
+        };
+        artist_ids.push(artist_id);
+        if let Some(ref qid) = artist_bundle.wikidata_qid {
+            enrich_targets.push((artist_id, qid.clone()));
+        }
+    }
+
+    let (work_id, updated_existing) = if let Some(&existing_id) = matched_works.first() {
+        merge_bundle_into_existing_work_tx(
+            &mut tx,
+            existing_id,
+            &bundle,
+            &artist_ids,
+            provider_id,
+            now,
+        )
+        .await?;
+        (existing_id, true)
+    } else {
+        let new_wid = OriginWorkDao::insert(
+            &mut *tx,
+            &OriginWork {
+                id: OriginWorkId(0),
+                canonical_title: bundle.canonical_title.clone(),
+                normalized_title: normalize_origin_key(&bundle.canonical_title),
+                default_locale: bundle.default_locale.clone(),
+                release_year: bundle.release_year,
+                reference_url: bundle.reference_url.clone(),
+                status: STATUS_VERIFIED,
+                merged_into_id: None,
+                song_count: 0,
+                create_time: now,
+                update_time: now,
+            },
+        )
+        .await?;
+
+        let work_ext_rows: Vec<OriginWorkExternalId> = bundle
+            .external_ids
+            .iter()
+            .map(|(p, e)| OriginWorkExternalId {
+                work_id: new_wid,
+                provider: p.clone(),
+                external_id: e.clone(),
+            })
+            .collect();
+        OriginWorkDao::insert_external_ids_ignore(&mut tx, &work_ext_rows).await?;
+
+        let work_name_rows: Vec<OriginWorkName> = bundle
+            .names
+            .iter()
+            .map(|(locale, name, is_primary)| OriginWorkName {
+                id: 0,
+                work_id: new_wid,
+                locale: locale.clone(),
+                name: name.clone(),
+                normalized_name: normalize_origin_key(name),
+                is_primary: *is_primary,
+                source: provider_id.to_string(),
+            })
+            .collect();
+        OriginWorkDao::insert_names_ignore(&mut tx, &work_name_rows).await?;
+
+        let work_artist_rows: Vec<OriginWorkArtist> = artist_ids
+            .iter()
+            .copied()
+            .unique()
+            .enumerate()
+            .map(|(idx, artist_id)| OriginWorkArtist {
+                work_id: new_wid,
+                artist_id,
+                sort_order: idx as i32,
+            })
+            .collect();
+        OriginWorkDao::insert_artists_ignore(&mut tx, &work_artist_rows).await?;
+        (new_wid, false)
+    };
+
+    tx.commit().await?;
+
+    let unique_artist_ids: Vec<OriginArtistId> = artist_ids.into_iter().unique().collect();
+    if let Err(e) =
+        search::origin_artist::add_or_replace_documents(&state.meilisearch, &state.sql_pool, &unique_artist_ids).await
+    {
+        warn!(work_id = work_id.0, "Failed to index imported origin artists: {e:?}");
+    }
+    if let Err(e) =
+        search::origin_work::add_or_replace_documents(&state.meilisearch, &state.sql_pool, &[work_id]).await
+    {
+        warn!(work_id = work_id.0, "Failed to index imported origin work: {e:?}");
+    }
+    if updated_existing {
+        refresh_songs_for_work_ids(state, &[work_id]).await;
+    }
+
+    for (aid, qid) in enrich_targets {
+        spawn_artist_enrichment(state.clone(), aid, qid);
+    }
+
+    info!(work_id = work_id.0, provider = provider_id, external_id, "Imported origin work");
+    get_work_detail(&state.sql_pool, work_id).await
+}
+
+pub async fn create_artist(
+    state: &AppState,
+    input: CreateArtistInput,
+) -> ServiceResult<OriginArtistDetail, OriginError> {
+    let canonical = input.canonical_name.trim().to_string();
+    if canonical.is_empty() || canonical.chars().count() > 255 {
+        return Err(ServiceError::BusinessError(OriginError::InvalidInput(
+            "canonical_name must be 1..=255 characters".to_string(),
+        )));
+    }
+    validate_name_inputs(&input.names)?;
+    let now = Utc::now();
+    let mut tx = state.sql_pool.begin().await?;
+    let artist_id = OriginArtistDao::insert(
+        &mut *tx,
+        &OriginArtist {
+            id: OriginArtistId(0),
+            canonical_name: canonical.clone(),
+            normalized_name: normalize_origin_key(&canonical),
+            default_locale: input.default_locale,
+            avatar_url: None,
+            avatar_license: None,
+            avatar_attribution: None,
+            status: STATUS_UNVERIFIED,
+            merged_into_id: None,
+            song_count: 0,
+            create_time: now,
+            update_time: now,
+        },
+    )
+    .await?;
+
+    let names: Vec<OriginArtistName> = input
+        .names
+        .into_iter()
+        .filter(|n| !n.name.is_blank())
+        .map(|n| {
+            let trimmed = n.name.trim().to_string();
+            OriginArtistName {
+                id: 0,
+                artist_id,
+                locale: n.locale.filter(|l| !l.is_blank()),
+                normalized_name: normalize_origin_key(&trimmed),
+                name: trimmed,
+                is_primary: n.is_primary,
+                source: "manual".to_string(),
+            }
+        })
+        .collect();
+    OriginArtistDao::insert_names_ignore(&mut tx, &names).await?;
+    tx.commit().await?;
+
+    if let Err(e) =
+        search::origin_artist::add_or_replace_documents(&state.meilisearch, &state.sql_pool, &[artist_id]).await
+    {
+        warn!(artist_id = artist_id.0, "Failed to index origin artist: {e:?}");
+    }
+    get_artist_detail(&state.sql_pool, artist_id).await
+}
+
+pub async fn create_work(
+    state: &AppState,
+    input: CreateWorkInput,
+) -> ServiceResult<OriginWorkDetail, OriginError> {
+    let canonical = input.canonical_title.trim().to_string();
+    if canonical.is_empty() || canonical.chars().count() > 255 {
+        return Err(ServiceError::BusinessError(OriginError::InvalidInput(
+            "canonical_title must be 1..=255 characters".to_string(),
+        )));
+    }
+    let reference_url = validate_reference_url(input.reference_url)?;
+    validate_name_inputs(&input.names)?;
+    for raw_name in &input.inline_artist_names {
+        let trimmed = raw_name.trim();
+        if !trimmed.is_empty() && trimmed.chars().count() > 255 {
+            return Err(ServiceError::BusinessError(OriginError::InvalidInput(
+                "artist_name must be at most 255 characters".to_string(),
+            )));
+        }
+    }
+
+    let now = Utc::now();
+    let mut tx = state.sql_pool.begin().await?;
+    SongOriginQueryDao::advisory_xact_lock_shared(&mut tx, ORIGIN_MERGE_LOCK_KEY).await?;
+    let mut resolved_artists = Vec::new();
+    for raw_id in input.artist_ids {
+        let canonical_aid = resolve_canonical_artist_id_conn(&mut *tx, raw_id)
+            .await?
+            .ok_or(ServiceError::BusinessError(OriginError::ArtistNotFound))?;
+        resolved_artists.push(canonical_aid);
+    }
+
+    let mut newly_created_artists = Vec::new();
+    for raw_name in input.inline_artist_names {
+        let trimmed = raw_name.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let normalized_artist = normalize_origin_key(trimmed);
+        let existing_candidates = OriginArtistDao::find_active_by_normalized_name(&mut *tx, &normalized_artist).await?;
+        if let Some(existing_aid) = pick_unique_artist_id(&existing_candidates) {
+            resolved_artists.push(existing_aid);
+            continue;
+        }
+        let aid = OriginArtistDao::insert(
+            &mut *tx,
+            &OriginArtist {
+                id: OriginArtistId(0),
+                canonical_name: trimmed.to_string(),
+                normalized_name: normalized_artist.clone(),
+                default_locale: None,
+                avatar_url: None,
+                avatar_license: None,
+                avatar_attribution: None,
+                status: STATUS_UNVERIFIED,
+                merged_into_id: None,
+                song_count: 0,
+                create_time: now,
+                update_time: now,
+            },
+        )
+        .await?;
+        OriginArtistDao::insert_names_ignore(
+            &mut tx,
+            &[OriginArtistName {
+                id: 0,
+                artist_id: aid,
+                locale: None,
+                name: trimmed.to_string(),
+                normalized_name: normalized_artist,
+                is_primary: true,
+                source: "manual".to_string(),
+            }],
+        )
+        .await?;
+        resolved_artists.push(aid);
+        newly_created_artists.push(aid);
+    }
+
+    let work_id = OriginWorkDao::insert(
+        &mut *tx,
+        &OriginWork {
+            id: OriginWorkId(0),
+            canonical_title: canonical.clone(),
+            normalized_title: normalize_origin_key(&canonical),
+            default_locale: input.default_locale,
+            release_year: input.release_year,
+            reference_url,
+            status: STATUS_UNVERIFIED,
+            merged_into_id: None,
+            song_count: 0,
+            create_time: now,
+            update_time: now,
+        },
+    )
+    .await?;
+
+    let names: Vec<OriginWorkName> = input
+        .names
+        .into_iter()
+        .filter(|n| !n.name.is_blank())
+        .map(|n| {
+            let trimmed = n.name.trim().to_string();
+            OriginWorkName {
+                id: 0,
+                work_id,
+                locale: n.locale.filter(|l| !l.is_blank()),
+                normalized_name: normalize_origin_key(&trimmed),
+                name: trimmed,
+                is_primary: n.is_primary,
+                source: "manual".to_string(),
+            }
+        })
+        .collect();
+    OriginWorkDao::insert_names_ignore(&mut tx, &names).await?;
+
+    let links: Vec<OriginWorkArtist> = resolved_artists
+        .into_iter()
+        .unique()
+        .enumerate()
+        .map(|(idx, artist_id)| OriginWorkArtist {
+            work_id,
+            artist_id,
+            sort_order: idx as i32,
+        })
+        .collect();
+    OriginWorkDao::insert_artists_ignore(&mut tx, &links).await?;
+
+    tx.commit().await?;
+
+    if !newly_created_artists.is_empty()
+        && let Err(e) = search::origin_artist::add_or_replace_documents(
+            &state.meilisearch,
+            &state.sql_pool,
+            &newly_created_artists,
+        )
+        .await
+    {
+        warn!(work_id = work_id.0, "Failed to index inline origin artists: {e:?}");
+    }
+    if let Err(e) =
+        search::origin_work::add_or_replace_documents(&state.meilisearch, &state.sql_pool, &[work_id]).await
+    {
+        warn!(work_id = work_id.0, "Failed to index origin work: {e:?}");
+    }
+
+    get_work_detail(&state.sql_pool, work_id).await
+}
+
+pub async fn list_songs_by_work(
+    state: &AppState,
+    work_id: OriginWorkId,
+    cursor: Option<&str>,
+    limit: i64,
+) -> ServiceResult<(Vec<PublicSongDetail>, Option<String>), OriginError> {
+    let canonical_id = resolve_canonical_work_id(&state.sql_pool, work_id)
+        .await?
+        .ok_or(ServiceError::BusinessError(OriginError::NotFound))?;
+    let before_id = parse_cursor_id(cursor)?.map(SongId);
+    let limit = limit.clamp(1, 50);
+    let mut song_ids = SongOriginQueryDao::list_public_song_ids_by_work_cursor(
+        &state.sql_pool,
+        canonical_id,
+        before_id,
+        limit + 1,
+    )
+    .await?;
+    let has_more = song_ids.len() as i64 > limit;
+    if has_more {
+        song_ids.truncate(limit as usize);
+    }
+    let next_cursor = if has_more {
+        song_ids.last().map(|id| id.0.to_string())
+    } else {
+        None
+    };
+
+    let mut details = song_service::get_public_detail_with_cache(
+        state.redis_conn.clone(),
+        &state.sql_pool,
+        &song_ids,
+    )
+    .await?;
+    let items = song_ids
+        .into_iter()
+        .filter_map(|id| details.remove(&id))
+        .collect();
+    Ok((items, next_cursor))
+}
+
+pub async fn list_works_by_artist(
+    pool: &PgPool,
+    artist_id: OriginArtistId,
+    cursor: Option<&str>,
+    limit: i64,
+) -> ServiceResult<(Vec<OriginWorkBrief>, Option<String>), OriginError> {
+    let canonical_id = resolve_canonical_artist_id(pool, artist_id)
+        .await?
+        .ok_or(ServiceError::BusinessError(OriginError::NotFound))?;
+    let before_id = parse_cursor_id(cursor)?.map(OriginWorkId);
+    let limit = limit.clamp(1, 50);
+    let mut works = OriginWorkDao::list_by_artist_cursor(pool, canonical_id, before_id, limit + 1).await?;
+    let has_more = works.len() as i64 > limit;
+    if has_more {
+        works.truncate(limit as usize);
+    }
+    let next_cursor = if has_more {
+        works.last().map(|w| w.id.0.to_string())
+    } else {
+        None
+    };
+
+    let ids: Vec<OriginWorkId> = works.iter().map(|w| w.id).collect();
+    let mut briefs = build_work_briefs(pool, &ids).await?;
+    let items = ids.into_iter().filter_map(|id| briefs.remove(&id)).collect();
+    Ok((items, next_cursor))
+}
+
+pub async fn list_songs_by_artist(
+    state: &AppState,
+    artist_id: OriginArtistId,
+    cursor: Option<&str>,
+    limit: i64,
+) -> ServiceResult<(Vec<PublicSongDetail>, Option<String>), OriginError> {
+    let canonical_id = resolve_canonical_artist_id(&state.sql_pool, artist_id)
+        .await?
+        .ok_or(ServiceError::BusinessError(OriginError::NotFound))?;
+    let before_id = parse_cursor_id(cursor)?.map(SongId);
+    let limit = limit.clamp(1, 50);
+    let mut song_ids = SongOriginQueryDao::list_public_song_ids_by_artist_cursor(
+        &state.sql_pool,
+        canonical_id,
+        before_id,
+        limit + 1,
+    )
+    .await?;
+    let has_more = song_ids.len() as i64 > limit;
+    if has_more {
+        song_ids.truncate(limit as usize);
+    }
+    let next_cursor = if has_more {
+        song_ids.last().map(|id| id.0.to_string())
+    } else {
+        None
+    };
+
+    let mut details = song_service::get_public_detail_with_cache(
+        state.redis_conn.clone(),
+        &state.sql_pool,
+        &song_ids,
+    )
+    .await?;
+    let items = song_ids
+        .into_iter()
+        .filter_map(|id| details.remove(&id))
+        .collect();
+    Ok((items, next_cursor))
+}
+
+pub async fn verify_work(state: &AppState, work_id: OriginWorkId) -> ServiceResult<OriginWorkDetail, OriginError> {
+    let now = Utc::now();
+    let mut tx = state.sql_pool.begin().await?;
+    SongOriginQueryDao::advisory_xact_lock_shared(&mut tx, ORIGIN_MERGE_LOCK_KEY).await?;
+    let canonical_id = resolve_canonical_work_id_conn(&mut *tx, work_id)
+        .await?
+        .ok_or(ServiceError::BusinessError(OriginError::NotFound))?;
+    OriginWorkDao::update_status_batch(&mut *tx, &[canonical_id], STATUS_UNVERIFIED, STATUS_VERIFIED, now).await?;
+    let links = OriginWorkDao::list_artists_by_work_ids(&mut *tx, &[canonical_id]).await?;
+    let artist_ids: Vec<OriginArtistId> = links.into_iter().map(|l| l.artist_id).unique().collect();
+    OriginArtistDao::update_status_batch(&mut *tx, &artist_ids, STATUS_UNVERIFIED, STATUS_VERIFIED, now).await?;
+    tx.commit().await?;
+
+    refresh_origin_search(state, &[canonical_id], &artist_ids).await;
+    refresh_songs_for_work_ids(state, &[canonical_id]).await;
+    get_work_detail(&state.sql_pool, canonical_id).await
+}
+
+pub async fn verify_artist(
+    state: &AppState,
+    artist_id: OriginArtistId,
+) -> ServiceResult<OriginArtistDetail, OriginError> {
+    let now = Utc::now();
+    let mut tx = state.sql_pool.begin().await?;
+    SongOriginQueryDao::advisory_xact_lock_shared(&mut tx, ORIGIN_MERGE_LOCK_KEY).await?;
+    let canonical_id = resolve_canonical_artist_id_conn(&mut *tx, artist_id)
+        .await?
+        .ok_or(ServiceError::BusinessError(OriginError::NotFound))?;
+    OriginArtistDao::update_status_batch(
+        &mut *tx,
+        &[canonical_id],
+        STATUS_UNVERIFIED,
+        STATUS_VERIFIED,
+        now,
+    )
+    .await?;
+    let work_ids = OriginWorkDao::list_work_ids_by_artist_id(&mut *tx, canonical_id).await?;
+    tx.commit().await?;
+
+    refresh_origin_search(state, &work_ids, &[canonical_id]).await;
+    refresh_songs_for_artist_id(state, canonical_id).await;
+    get_artist_detail(&state.sql_pool, canonical_id).await
+}
+
+pub async fn update_work(state: &AppState, input: UpdateWorkInput) -> ServiceResult<OriginWorkDetail, OriginError> {
+    let canonical_title = input.canonical_title.trim().to_string();
+    if canonical_title.is_empty() || canonical_title.chars().count() > 255 {
+        return Err(ServiceError::BusinessError(OriginError::InvalidInput(
+            "canonical_title must be 1..=255 characters".to_string(),
+        )));
+    }
+    let reference_url = validate_reference_url(input.reference_url)?;
+    if let Some(ref names) = input.names {
+        validate_name_inputs(names)?;
+    }
+
+    let now = Utc::now();
+    let mut tx = state.sql_pool.begin().await?;
+    SongOriginQueryDao::advisory_xact_lock_shared(&mut tx, ORIGIN_MERGE_LOCK_KEY).await?;
+    let canonical_id = resolve_canonical_work_id_conn(&mut *tx, input.id)
+        .await?
+        .ok_or(ServiceError::BusinessError(OriginError::NotFound))?;
+    OriginWorkDao::lock_by_ids(&mut tx, &[canonical_id]).await?;
+    let work = OriginWorkDao::get_by_id(&mut *tx, canonical_id)
+        .await?
+        .ok_or(ServiceError::BusinessError(OriginError::NotFound))?;
+    if work.status == STATUS_MERGED {
+        return Err(ServiceError::BusinessError(OriginError::AlreadyMerged));
+    }
+
+    let normalized_title = normalize_origin_key(&canonical_title);
+    OriginWorkDao::update_metadata_by_id(
+        &mut *tx,
+        canonical_id,
+        &canonical_title,
+        &normalized_title,
+        input.default_locale.as_deref(),
+        input.release_year,
+        reference_url.as_deref(),
+        now,
+    )
+    .await?;
+
+    if let Some(raw_names) = input.names {
+        let names: Vec<OriginWorkName> = raw_names
+            .into_iter()
+            .filter(|n| !n.name.is_blank())
+            .map(|n| {
+                let trimmed = n.name.trim().to_string();
+                OriginWorkName {
+                    id: 0,
+                    work_id: canonical_id,
+                    locale: n.locale.filter(|l| !l.is_blank()),
+                    normalized_name: normalize_origin_key(&trimmed),
+                    name: trimmed,
+                    is_primary: n.is_primary,
+                    source: "contributor".to_string(),
+                }
+            })
+            .collect();
+        OriginWorkDao::replace_names(&mut tx, canonical_id, &names).await?;
+    }
+
+    let old_links = OriginWorkDao::list_artists_by_work_ids(&mut *tx, &[canonical_id]).await?;
+    let mut affected_artists: Vec<OriginArtistId> = old_links.into_iter().map(|l| l.artist_id).collect();
+    if let Some(raw_artist_ids) = input.artist_ids {
+        let mut new_artist_ids = Vec::new();
+        for aid in raw_artist_ids {
+            let resolved = resolve_canonical_artist_id_conn(&mut *tx, aid)
+                .await?
+                .ok_or(ServiceError::BusinessError(OriginError::ArtistNotFound))?;
+            new_artist_ids.push(resolved);
+            affected_artists.push(resolved);
+        }
+        let links: Vec<OriginWorkArtist> = new_artist_ids
+            .into_iter()
+            .unique()
+            .enumerate()
+            .map(|(idx, artist_id)| OriginWorkArtist {
+                work_id: canonical_id,
+                artist_id,
+                sort_order: idx as i32,
+            })
+            .collect();
+        OriginWorkDao::replace_artists(&mut tx, canonical_id, &links).await?;
+    }
+
+    let affected_artists: Vec<OriginArtistId> = affected_artists.into_iter().unique().collect();
+    recount_works_and_artists(&mut tx, &[canonical_id], &affected_artists, now).await?;
+    let song_ids = SongOriginQueryDao::list_song_ids_by_work_id(&mut *tx, canonical_id).await?;
+    tx.commit().await?;
+
+    refresh_origin_search(state, &[canonical_id], &affected_artists).await;
+    refresh_affected_songs(state, &song_ids).await;
+    get_work_detail(&state.sql_pool, canonical_id).await
+}
+
+pub async fn update_artist(
+    state: &AppState,
+    input: UpdateArtistInput,
+) -> ServiceResult<OriginArtistDetail, OriginError> {
+    let canonical_name = input.canonical_name.trim().to_string();
+    if canonical_name.is_empty() || canonical_name.chars().count() > 255 {
+        return Err(ServiceError::BusinessError(OriginError::InvalidInput(
+            "canonical_name must be 1..=255 characters".to_string(),
+        )));
+    }
+    if let Some(ref names) = input.names {
+        validate_name_inputs(names)?;
+    }
+
+    let now = Utc::now();
+    let mut tx = state.sql_pool.begin().await?;
+    SongOriginQueryDao::advisory_xact_lock_shared(&mut tx, ORIGIN_MERGE_LOCK_KEY).await?;
+    let canonical_id = resolve_canonical_artist_id_conn(&mut *tx, input.id)
+        .await?
+        .ok_or(ServiceError::BusinessError(OriginError::NotFound))?;
+    OriginArtistDao::lock_by_ids(&mut tx, &[canonical_id]).await?;
+    let artist = OriginArtistDao::get_by_id(&mut *tx, canonical_id)
+        .await?
+        .ok_or(ServiceError::BusinessError(OriginError::NotFound))?;
+    if artist.status == STATUS_MERGED {
+        return Err(ServiceError::BusinessError(OriginError::AlreadyMerged));
+    }
+
+    let normalized_name = normalize_origin_key(&canonical_name);
+    OriginArtistDao::update_metadata_by_id(
+        &mut *tx,
+        canonical_id,
+        &canonical_name,
+        &normalized_name,
+        input.default_locale.as_deref(),
+        input.clear_avatar,
+        now,
+    )
+    .await?;
+
+    if let Some(raw_names) = input.names {
+        let names: Vec<OriginArtistName> = raw_names
+            .into_iter()
+            .filter(|n| !n.name.is_blank())
+            .map(|n| {
+                let trimmed = n.name.trim().to_string();
+                OriginArtistName {
+                    id: 0,
+                    artist_id: canonical_id,
+                    locale: n.locale.filter(|l| !l.is_blank()),
+                    normalized_name: normalize_origin_key(&trimmed),
+                    name: trimmed,
+                    is_primary: n.is_primary,
+                    source: "contributor".to_string(),
+                }
+            })
+            .collect();
+        OriginArtistDao::replace_names(&mut tx, canonical_id, &names).await?;
+    }
+
+    let work_ids = OriginWorkDao::list_work_ids_by_artist_id(&mut *tx, canonical_id).await?;
+    let song_ids = SongOriginQueryDao::list_song_ids_by_artist_id(&mut *tx, canonical_id).await?;
+    tx.commit().await?;
+
+    refresh_origin_search(state, &work_ids, &[canonical_id]).await;
+    refresh_affected_songs(state, &song_ids).await;
+    get_artist_detail(&state.sql_pool, canonical_id).await
+}
+
+pub async fn merge_works(
+    state: &AppState,
+    source_id: OriginWorkId,
+    target_id: OriginWorkId,
+) -> ServiceResult<OriginWorkDetail, OriginError> {
+    let now = Utc::now();
+    let mut tx = state.sql_pool.begin().await?;
+    SongOriginQueryDao::advisory_xact_lock(&mut tx, ORIGIN_MERGE_LOCK_KEY).await?;
+
+    let source = OriginWorkDao::get_by_id(&mut *tx, source_id)
+        .await?
+        .ok_or(ServiceError::BusinessError(OriginError::NotFound))?;
+    if source.status == STATUS_MERGED {
+        return Err(ServiceError::BusinessError(OriginError::AlreadyMerged));
+    }
+    let canonical_target = resolve_canonical_work_id_conn(&mut *tx, target_id)
+        .await?
+        .ok_or(ServiceError::BusinessError(OriginError::NotFound))?;
+    if source_id == canonical_target {
+        return Err(ServiceError::BusinessError(OriginError::CannotMergeSelf));
+    }
+
+    let source_links = OriginWorkDao::list_artists_by_work_ids(&mut *tx, &[source_id, canonical_target]).await?;
+    let affected_artists: Vec<OriginArtistId> = source_links.into_iter().map(|l| l.artist_id).unique().collect();
+
+    SongOriginQueryDao::repoint_song_origin_work(&mut tx, source_id, canonical_target).await?;
+    OriginWorkDao::migrate_artists(&mut tx, source_id, canonical_target).await?;
+    OriginWorkDao::migrate_external_ids(&mut tx, source_id, canonical_target).await?;
+    OriginWorkDao::migrate_names_as_aliases(&mut tx, source_id, canonical_target).await?;
+    OriginWorkDao::insert_names_ignore(
+        &mut tx,
+        &[OriginWorkName {
+            id: 0,
+            work_id: canonical_target,
+            locale: source.default_locale.clone(),
+            name: source.canonical_title.clone(),
+            normalized_name: source.normalized_title.clone(),
+            is_primary: false,
+            source: "merge".to_string(),
+        }],
+    )
+    .await?;
+    OriginWorkDao::mark_merged(&mut *tx, source_id, canonical_target, now).await?;
+
+    recount_works_and_artists(&mut tx, &[canonical_target], &affected_artists, now).await?;
+    let affected_songs = SongOriginQueryDao::list_song_ids_by_work_id(&mut *tx, canonical_target).await?;
+    tx.commit().await?;
+
+    if let Err(e) = search::origin_work::delete_documents(&state.meilisearch, &[source_id]).await {
+        warn!(source_id = source_id.0, "Failed to delete merged work from index: {e:?}");
+    }
+    refresh_origin_search(state, &[canonical_target], &affected_artists).await;
+    refresh_affected_songs(state, &affected_songs).await;
+
+    get_work_detail(&state.sql_pool, canonical_target).await
+}
+
+pub async fn merge_artists(
+    state: &AppState,
+    source_id: OriginArtistId,
+    target_id: OriginArtistId,
+) -> ServiceResult<OriginArtistDetail, OriginError> {
+    let now = Utc::now();
+    let mut tx = state.sql_pool.begin().await?;
+    SongOriginQueryDao::advisory_xact_lock(&mut tx, ORIGIN_MERGE_LOCK_KEY).await?;
+
+    let source = OriginArtistDao::get_by_id(&mut *tx, source_id)
+        .await?
+        .ok_or(ServiceError::BusinessError(OriginError::NotFound))?;
+    if source.status == STATUS_MERGED {
+        return Err(ServiceError::BusinessError(OriginError::AlreadyMerged));
+    }
+    let canonical_target = resolve_canonical_artist_id_conn(&mut *tx, target_id)
+        .await?
+        .ok_or(ServiceError::BusinessError(OriginError::NotFound))?;
+    if source_id == canonical_target {
+        return Err(ServiceError::BusinessError(OriginError::CannotMergeSelf));
+    }
+
+    OriginWorkDao::repoint_artist(&mut tx, source_id, canonical_target).await?;
+    OriginArtistDao::migrate_external_ids(&mut tx, source_id, canonical_target).await?;
+    OriginArtistDao::migrate_names_as_aliases(&mut tx, source_id, canonical_target).await?;
+    OriginArtistDao::insert_names_ignore(
+        &mut tx,
+        &[OriginArtistName {
+            id: 0,
+            artist_id: canonical_target,
+            locale: source.default_locale.clone(),
+            name: source.canonical_name.clone(),
+            normalized_name: source.normalized_name.clone(),
+            is_primary: false,
+            source: "merge".to_string(),
+        }],
+    )
+    .await?;
+    OriginArtistDao::mark_merged(&mut *tx, source_id, canonical_target, now).await?;
+
+    recount_works_and_artists(&mut tx, &[], &[canonical_target], now).await?;
+    let affected_works = OriginWorkDao::list_work_ids_by_artist_id(&mut *tx, canonical_target).await?;
+    let affected_songs = SongOriginQueryDao::list_song_ids_by_artist_id(&mut *tx, canonical_target).await?;
+    tx.commit().await?;
+
+    if let Err(e) = search::origin_artist::delete_documents(&state.meilisearch, &[source_id]).await {
+        warn!(source_id = source_id.0, "Failed to delete merged artist from index: {e:?}");
+    }
+    refresh_origin_search(state, &affected_works, &[canonical_target]).await;
+    refresh_affected_songs(state, &affected_songs).await;
+
+    get_artist_detail(&state.sql_pool, canonical_target).await
+}
+
+/// Resolves merged origin work IDs inside the caller's transaction (coordinated via shared merge lock)
+/// and deduplicates entries sharing the same `(origin_type, origin_work_id)`.
+pub async fn canonicalize_song_origin_infos_tx(
+    tx: &mut PgTransaction<'_>,
+    origins: &mut Vec<SongOriginInfo>,
+) -> anyhow::Result<()> {
+    SongOriginQueryDao::advisory_xact_lock_shared(tx, ORIGIN_MERGE_LOCK_KEY).await?;
+    for origin in origins.iter_mut() {
+        if let Some(wid) = origin.origin_work_id {
+            origin.origin_work_id = resolve_canonical_work_id_conn(&mut **tx, wid).await?;
+        }
+    }
+    let mut seen_work_pairs = std::collections::HashSet::new();
+    origins.retain(|o| match o.origin_work_id {
+        Some(wid) => seen_work_pairs.insert((o.origin_type, wid)),
+        None => true,
+    });
+    Ok(())
+}
+
+/// Auto-verifies referenced unverified origin works and their artists when a song passes review,
+/// and recalculates derived `song_count` values inside the caller's transaction.
+pub async fn on_song_origins_changed_tx(
+    tx: &mut PgTransaction<'_>,
+    affected_work_ids: &[OriginWorkId],
+    verify_work_ids: &[OriginWorkId],
+) -> anyhow::Result<(Vec<OriginWorkId>, Vec<OriginArtistId>)> {
+    let now = Utc::now();
+    let verify_ids: Vec<OriginWorkId> = verify_work_ids.iter().copied().unique().collect();
+    if !verify_ids.is_empty() {
+        OriginWorkDao::update_status_batch(&mut **tx, &verify_ids, STATUS_UNVERIFIED, STATUS_VERIFIED, now).await?;
+        let verify_links = OriginWorkDao::list_artists_by_work_ids(&mut **tx, &verify_ids).await?;
+        let verify_artist_ids: Vec<OriginArtistId> = verify_links.into_iter().map(|l| l.artist_id).unique().collect();
+        OriginArtistDao::update_status_batch(&mut **tx, &verify_artist_ids, STATUS_UNVERIFIED, STATUS_VERIFIED, now)
+            .await?;
+    }
+
+    let all_works: Vec<OriginWorkId> = affected_work_ids.iter().copied().unique().collect();
+    let all_links = OriginWorkDao::list_artists_by_work_ids(&mut **tx, &all_works).await?;
+    let all_artists: Vec<OriginArtistId> = all_links.into_iter().map(|l| l.artist_id).unique().collect();
+    recount_works_and_artists(tx, &all_works, &all_artists, now).await?;
+    Ok((all_works, all_artists))
+}
+
+pub async fn recount_works_and_artists(
+    tx: &mut PgTransaction<'_>,
+    work_ids: &[OriginWorkId],
+    artist_ids: &[OriginArtistId],
+    now: chrono::DateTime<Utc>,
+) -> anyhow::Result<()> {
+    let mut sorted_works: Vec<OriginWorkId> = work_ids.iter().copied().collect();
+    sorted_works.sort_by_key(|id| id.0);
+    sorted_works.dedup();
+    OriginWorkDao::lock_by_ids(tx, &sorted_works).await?;
+
+    let mut sorted_artists: Vec<OriginArtistId> = artist_ids.iter().copied().collect();
+    sorted_artists.sort_by_key(|id| id.0);
+    sorted_artists.dedup();
+    OriginArtistDao::lock_by_ids(tx, &sorted_artists).await?;
+
+    for work_id in sorted_works {
+        let count = SongOriginQueryDao::count_public_songs_by_work_id(&mut **tx, work_id).await?;
+        OriginWorkDao::update_song_count(&mut **tx, work_id, count, now).await?;
+    }
+    for artist_id in sorted_artists {
+        let count = SongOriginQueryDao::count_public_songs_by_artist_id(&mut **tx, artist_id).await?;
+        OriginArtistDao::update_song_count(&mut **tx, artist_id, count, now).await?;
+    }
+    Ok(())
+}
+
+pub async fn refresh_origin_search(
+    state: &AppState,
+    work_ids: &[OriginWorkId],
+    artist_ids: &[OriginArtistId],
+) {
+    let unique_artists: Vec<OriginArtistId> = artist_ids.iter().copied().unique().collect();
+    let unique_works: Vec<OriginWorkId> = work_ids.iter().copied().unique().collect();
+    if !unique_artists.is_empty()
+        && let Err(e) =
+            search::origin_artist::add_or_replace_documents(&state.meilisearch, &state.sql_pool, &unique_artists).await
+    {
+        warn!("Failed to refresh origin_artists Meilisearch index: {e:?}");
+    }
+    if !unique_works.is_empty()
+        && let Err(e) =
+            search::origin_work::add_or_replace_documents(&state.meilisearch, &state.sql_pool, &unique_works).await
+    {
+        warn!("Failed to refresh origin_works Meilisearch index: {e:?}");
+    }
+}
+
+async fn refresh_affected_songs(state: &AppState, song_ids: &[SongId]) {
+    let unique_songs: Vec<SongId> = song_ids.iter().copied().unique().collect();
+    if unique_songs.is_empty() {
+        return;
+    }
+    if let Err(e) =
+        search::song::add_or_replace_document(&state.meilisearch, &state.sql_pool, &unique_songs).await
+    {
+        warn!("Failed to re-index songs after origin change: {e:?}");
+    }
+    if let Ok(songs) = crate::db::song::SongDao::list_by_ids(&state.sql_pool, &unique_songs).await {
+        let mut redis = state.redis_conn.clone();
+        let keys: Vec<String> = songs
+            .into_iter()
+            .flat_map(|s| [format!("song:detail:{}", s.id), format!("song:detail:{}", s.display_id)])
+            .collect();
+        if !keys.is_empty() {
+            let _ = redis.del(&keys).await;
+        }
+    }
+}
+
+pub async fn refresh_songs_for_work_ids(state: &AppState, work_ids: &[OriginWorkId]) {
+    let mut song_ids = Vec::new();
+    for &wid in work_ids {
+        if let Ok(ids) = SongOriginQueryDao::list_song_ids_by_work_id(&state.sql_pool, wid).await {
+            song_ids.extend(ids);
+        }
+    }
+    refresh_affected_songs(state, &song_ids).await;
+}
+
+pub async fn refresh_songs_for_artist_id(state: &AppState, artist_id: OriginArtistId) {
+    if let Ok(song_ids) = SongOriginQueryDao::list_song_ids_by_artist_id(&state.sql_pool, artist_id).await {
+        refresh_affected_songs(state, &song_ids).await;
+    }
+}
+
+pub async fn list_works_for_contributor(
+    pool: &PgPool,
+    status: Option<i16>,
+    cursor: Option<&str>,
+    limit: i64,
+) -> ServiceResult<(Vec<OriginWorkBrief>, Option<String>), OriginError> {
+    if let Some(s) = status
+        && !(0..=2).contains(&s)
+    {
+        return Err(ServiceError::BusinessError(OriginError::InvalidInput(
+            "status must be 0, 1, or 2".to_string(),
+        )));
+    }
+    let before_id = parse_cursor_id(cursor)?.map(OriginWorkId);
+    let limit = limit.clamp(1, 50);
+    let mut works = OriginWorkDao::list_cursor(pool, status, before_id, limit + 1).await?;
+    let has_more = works.len() as i64 > limit;
+    if has_more {
+        works.truncate(limit as usize);
+    }
+    let next_cursor = if has_more {
+        works.last().map(|w| w.id.0.to_string())
+    } else {
+        None
+    };
+
+    let ids: Vec<OriginWorkId> = works.iter().map(|w| w.id).collect();
+    let mut briefs = build_work_briefs(pool, &ids).await?;
+    let items = ids.into_iter().filter_map(|id| briefs.remove(&id)).collect();
+    Ok((items, next_cursor))
+}
+
+pub async fn list_artists_for_contributor(
+    pool: &PgPool,
+    status: Option<i16>,
+    cursor: Option<&str>,
+    limit: i64,
+) -> ServiceResult<(Vec<OriginArtistBrief>, Option<String>), OriginError> {
+    if let Some(s) = status
+        && !(0..=2).contains(&s)
+    {
+        return Err(ServiceError::BusinessError(OriginError::InvalidInput(
+            "status must be 0, 1, or 2".to_string(),
+        )));
+    }
+    let before_id = parse_cursor_id(cursor)?.map(OriginArtistId);
+    let limit = limit.clamp(1, 50);
+    let mut artists = OriginArtistDao::list_cursor(pool, status, before_id, limit + 1).await?;
+    let has_more = artists.len() as i64 > limit;
+    if has_more {
+        artists.truncate(limit as usize);
+    }
+    let next_cursor = if has_more {
+        artists.last().map(|a| a.id.0.to_string())
+    } else {
+        None
+    };
+
+    let ids: Vec<OriginArtistId> = artists.iter().map(|a| a.id).collect();
+    let mut briefs = build_artist_briefs(pool, &ids).await?;
+    let items = ids.into_iter().filter_map(|id| briefs.remove(&id)).collect();
+    Ok((items, next_cursor))
+}
+
+pub async fn match_legacy_origin_readonly(
+    pool: &PgPool,
+    title: Option<&str>,
+    artist: Option<&str>,
+    url: Option<&str>,
+) -> anyhow::Result<Option<OriginWorkId>> {
+    if let Some(raw_url) = url.map(str::trim).filter(|u| !u.is_empty()) {
+        let ext_ids = crate::service::origin::external::client::crosslink::extract_work_external_ids_from_urls([raw_url]);
+        if !ext_ids.is_empty() {
+            let mut conn = pool.acquire().await?;
+            let matched = find_all_existing_works_by_external_ids_conn(&mut *conn, &ext_ids).await?;
+            if matched.len() == 1 {
+                return Ok(Some(matched[0]));
+            }
+        }
+    }
+
+    let Some(raw_title) = title.map(str::trim).filter(|t| !t.is_empty()) else {
+        return Ok(None);
+    };
+    let normalized_title = normalize_origin_key(raw_title);
+
+    if let Some(raw_artist) = artist.map(str::trim).filter(|a| !a.is_empty()) {
+        let normalized_artist = normalize_origin_key(raw_artist);
+        let artists = OriginArtistDao::find_active_by_normalized_name(pool, &normalized_artist).await?;
+        let Some(artist_id) = pick_unique_artist_id(&artists) else {
+            return Ok(None);
+        };
+        let works = OriginWorkDao::find_active_by_artist_and_normalized_title(pool, artist_id, &normalized_title).await?;
+        return Ok(pick_unique_work_id(&works));
+    }
+
+    let works = OriginWorkDao::find_active_artistless_by_normalized_title(pool, &normalized_title).await?;
+    Ok(pick_unique_work_id(&works))
+}
+
+#[derive(Debug, Default)]
+pub struct LegacyFallbackOutcome {
+    pub fallback_created_work_ids: Vec<OriginWorkId>,
+    pub fallback_created_artist_ids: Vec<OriginArtistId>,
+    pub matched_existing_work_ids: Vec<OriginWorkId>,
+}
+
+pub async fn resolve_or_create_legacy_origins_tx(
+    tx: &mut PgTransaction<'_>,
+    origins: &mut [SongOriginInfo],
+) -> anyhow::Result<LegacyFallbackOutcome> {
+    let mut outcome = LegacyFallbackOutcome::default();
+    let eligible_indices: Vec<usize> = origins
+        .iter()
+        .enumerate()
+        .filter(|(_, o)| {
+            o.origin_type == 0
+                && o.origin_song_id.is_none()
+                && o.origin_work_id.is_none()
+                && o.origin_title.as_deref().is_some_and(|t| !t.trim().is_empty())
+        })
+        .map(|(i, _)| i)
+        .collect();
+    if eligible_indices.is_empty() {
+        return Ok(outcome);
+    }
+
+    SongOriginQueryDao::advisory_xact_lock_shared(tx, ORIGIN_MERGE_LOCK_KEY).await?;
+    let mut lock_keys = Vec::new();
+    for &idx in &eligible_indices {
+        let o = &origins[idx];
+        let title_key = normalize_origin_key(o.origin_title.as_deref().unwrap_or_default());
+        let artist_key = o
+            .origin_artist
+            .as_deref()
+            .map(str::trim)
+            .filter(|a| !a.is_empty())
+            .map(normalize_origin_key)
+            .unwrap_or_default();
+        if !artist_key.is_empty() {
+            lock_keys.push(ext_id_advisory_key("legacy_artist", "name", &artist_key));
+        }
+        lock_keys.push(ext_id_advisory_key(
+            "legacy_work",
+            &artist_key,
+            &title_key,
+        ));
+    }
+    lock_keys.sort_unstable();
+    lock_keys.dedup();
+    for key in lock_keys {
+        SongOriginQueryDao::advisory_xact_lock(tx, key).await?;
+    }
+
+    let now = Utc::now();
+    for idx in eligible_indices {
+        let raw_url = origins[idx].origin_url.as_deref().map(str::trim).filter(|u| !u.is_empty()).map(str::to_string);
+        if let Some(ref u) = raw_url {
+            let ext_ids = crate::service::origin::external::client::crosslink::extract_work_external_ids_from_urls([u.as_str()]);
+            if !ext_ids.is_empty() {
+                let matched = find_all_existing_works_by_external_ids_conn(&mut **tx, &ext_ids).await?;
+                if matched.len() == 1 {
+                    let wid = matched[0];
+                    origins[idx].origin_work_id = Some(wid);
+                    outcome.matched_existing_work_ids.push(wid);
+                    continue;
+                }
+            }
+        }
+
+        let title = origins[idx]
+            .origin_title
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or_default()
+            .to_string();
+        let artist_opt = origins[idx]
+            .origin_artist
+            .as_deref()
+            .map(str::trim)
+            .filter(|a| !a.is_empty())
+            .map(str::to_string);
+        let safe_ref_url = raw_url.filter(|u| u.starts_with("https://") && u.chars().count() <= 500);
+
+        let normalized_title = normalize_origin_key(&title);
+        if let Some(artist_name) = artist_opt {
+            let normalized_artist = normalize_origin_key(&artist_name);
+            let matched_artists = OriginArtistDao::find_active_by_normalized_name(&mut **tx, &normalized_artist).await?;
+            let artist_id = if let Some(existing_aid) = pick_unique_artist_id(&matched_artists) {
+                let matched_works =
+                    OriginWorkDao::find_active_by_artist_and_normalized_title(&mut **tx, existing_aid, &normalized_title).await?;
+                if let Some(existing_wid) = pick_unique_work_id(&matched_works) {
+                    origins[idx].origin_work_id = Some(existing_wid);
+                    outcome.matched_existing_work_ids.push(existing_wid);
+                    continue;
+                }
+                existing_aid
+            } else {
+                let canonical_artist = truncate_chars(&artist_name, 255);
+                let aid = OriginArtistDao::insert(
+                    &mut **tx,
+                    &OriginArtist {
+                        id: OriginArtistId(0),
+                        canonical_name: canonical_artist.clone(),
+                        normalized_name: normalized_artist.clone(),
+                        default_locale: None,
+                        avatar_url: None,
+                        avatar_license: None,
+                        avatar_attribution: None,
+                        status: STATUS_UNVERIFIED,
+                        merged_into_id: None,
+                        song_count: 0,
+                        create_time: now,
+                        update_time: now,
+                    },
+                )
+                .await?;
+                OriginArtistDao::insert_names_ignore(
+                    tx,
+                    &[OriginArtistName {
+                        id: 0,
+                        artist_id: aid,
+                        locale: None,
+                        name: canonical_artist,
+                        normalized_name: normalized_artist,
+                        is_primary: true,
+                        source: "legacy_fallback".to_string(),
+                    }],
+                )
+                .await?;
+                outcome.fallback_created_artist_ids.push(aid);
+                aid
+            };
+
+            let canonical_title = truncate_chars(&title, 255);
+            let wid = OriginWorkDao::insert(
+                &mut **tx,
+                &OriginWork {
+                    id: OriginWorkId(0),
+                    canonical_title: canonical_title.clone(),
+                    normalized_title: normalized_title.clone(),
+                    default_locale: None,
+                    release_year: None,
+                    reference_url: safe_ref_url,
+                    status: STATUS_UNVERIFIED,
+                    merged_into_id: None,
+                    song_count: 0,
+                    create_time: now,
+                    update_time: now,
+                },
+            )
+            .await?;
+            OriginWorkDao::insert_names_ignore(
+                tx,
+                &[OriginWorkName {
+                    id: 0,
+                    work_id: wid,
+                    locale: None,
+                    name: canonical_title,
+                    normalized_name: normalized_title,
+                    is_primary: true,
+                    source: "legacy_fallback".to_string(),
+                }],
+            )
+            .await?;
+            OriginWorkDao::insert_artists_ignore(
+                tx,
+                &[OriginWorkArtist {
+                    work_id: wid,
+                    artist_id,
+                    sort_order: 0,
+                }],
+            )
+            .await?;
+            origins[idx].origin_work_id = Some(wid);
+            outcome.fallback_created_work_ids.push(wid);
+        } else {
+            let matched_works =
+                OriginWorkDao::find_active_artistless_by_normalized_title(&mut **tx, &normalized_title).await?;
+            if let Some(existing_wid) = pick_unique_work_id(&matched_works) {
+                origins[idx].origin_work_id = Some(existing_wid);
+                outcome.matched_existing_work_ids.push(existing_wid);
+                continue;
+            }
+            let canonical_title = truncate_chars(&title, 255);
+            let wid = OriginWorkDao::insert(
+                &mut **tx,
+                &OriginWork {
+                    id: OriginWorkId(0),
+                    canonical_title: canonical_title.clone(),
+                    normalized_title: normalized_title.clone(),
+                    default_locale: None,
+                    release_year: None,
+                    reference_url: safe_ref_url,
+                    status: STATUS_UNVERIFIED,
+                    merged_into_id: None,
+                    song_count: 0,
+                    create_time: now,
+                    update_time: now,
+                },
+            )
+            .await?;
+            OriginWorkDao::insert_names_ignore(
+                tx,
+                &[OriginWorkName {
+                    id: 0,
+                    work_id: wid,
+                    locale: None,
+                    name: canonical_title,
+                    normalized_name: normalized_title,
+                    is_primary: true,
+                    source: "legacy_fallback".to_string(),
+                }],
+            )
+            .await?;
+            origins[idx].origin_work_id = Some(wid);
+            outcome.fallback_created_work_ids.push(wid);
+        }
+    }
+
+    Ok(outcome)
+}
+
+fn parse_cursor_id(cursor: Option<&str>) -> ServiceResult<Option<i64>, OriginError> {
+    match cursor {
+        None => Ok(None),
+        Some(raw) => {
+            let id = raw
+                .parse::<i64>()
+                .map_err(|_| ServiceError::BusinessError(OriginError::InvalidCursor))?;
+            if id <= 0 {
+                return Err(ServiceError::BusinessError(OriginError::InvalidCursor));
+            }
+            Ok(Some(id))
+        }
+    }
+}

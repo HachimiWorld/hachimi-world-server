@@ -33,7 +33,7 @@ impl TestMeilisearch {
     /// other tests' tasks. Wait until the indexes exist so the first search doesn't miss them.
     pub async fn wait_for_indexes(client: &SearchClient) {
         let deadline = Instant::now() + Duration::from_secs(30);
-        for name in ["songs", "users", "playlists"] {
+        for name in ["songs", "users", "playlists", "origin_works", "origin_artists"] {
             while client.client().get_index(client.index_name(name)).await.is_err() {
                 assert!(Instant::now() < deadline, "Index {name} was not created in time");
                 tokio::time::sleep(Duration::from_millis(50)).await;

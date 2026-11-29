@@ -1,0 +1,465 @@
+use crate::db::origin::{OriginArtistId, OriginWorkId};
+use crate::ok;
+use crate::service::contributor::ensure_contributor;
+use crate::service::origin::{
+    self, CreateArtistInput, CreateWorkInput, ExternalSearchCandidate, NameInput,
+    OriginArtistBrief, OriginArtistDetail, OriginWorkBrief, OriginWorkDetail, UpdateArtistInput,
+    UpdateWorkInput,
+};
+use crate::service::song::PublicSongDetail;
+use crate::web::jwt::{Claims, OptionalClaims};
+use crate::web::result::WebResult;
+use crate::web::routes::since;
+use crate::web::state::AppState;
+use aide::axum::routing::{get_with, post_with};
+use aide::axum::ApiRouter;
+use axum::extract::{Query, State};
+use axum::Json;
+use serde::{Deserialize, Serialize};
+
+pub fn router() -> ApiRouter<AppState> {
+    ApiRouter::new()
+        .api_route("/work/search", get_with(work_search, since("261128")))
+        .api_route("/artist/search", get_with(artist_search, since("261128")))
+        .api_route("/external/providers", get_with(external_providers, since("261128")))
+        .api_route("/external/search", get_with(external_search, since("261128")))
+        .api_route("/work/import", post_with(work_import, since("261128")))
+        .api_route("/artist/create", post_with(artist_create, since("261128")))
+        .api_route("/work/create", post_with(work_create, since("261128")))
+        .api_route("/work/detail", get_with(work_detail, since("261128")))
+        .api_route("/work/list_songs", get_with(work_list_songs, since("261128")))
+        .api_route("/artist/detail", get_with(artist_detail, since("261128")))
+        .api_route("/artist/list_works", get_with(artist_list_works, since("261128")))
+        .api_route("/artist/list_songs", get_with(artist_list_songs, since("261128")))
+        .api_route("/work/verify", post_with(work_verify, since("261128")))
+        .api_route("/work/update", post_with(work_update, since("261128")))
+        .api_route("/work/merge", post_with(work_merge, since("261128")))
+        .api_route("/work/list", get_with(work_list, since("261129")))
+        .api_route("/artist/verify", post_with(artist_verify, since("261128")))
+        .api_route("/artist/update", post_with(artist_update, since("261128")))
+        .api_route("/artist/merge", post_with(artist_merge, since("261128")))
+        .api_route("/artist/list", get_with(artist_list, since("261129")))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct SearchReq {
+    pub q: String,
+    pub limit: Option<usize>,
+    pub offset: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct WorkSearchResp {
+    pub items: Vec<OriginWorkBrief>,
+    pub total_hits: Option<usize>,
+    pub processing_time_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ArtistSearchResp {
+    pub items: Vec<OriginArtistBrief>,
+    pub total_hits: Option<usize>,
+    pub processing_time_ms: u64,
+}
+
+async fn work_search(
+    _claims: OptionalClaims,
+    state: State<AppState>,
+    Query(req): Query<SearchReq>,
+) -> WebResult<WorkSearchResp> {
+    let (items, total_hits, processing_time_ms) = origin::search_works(
+        &state,
+        &req.q,
+        req.limit.unwrap_or(20),
+        req.offset.unwrap_or(0),
+    )
+    .await?;
+    ok!(WorkSearchResp {
+        items,
+        total_hits,
+        processing_time_ms,
+    })
+}
+
+async fn artist_search(
+    _claims: OptionalClaims,
+    state: State<AppState>,
+    Query(req): Query<SearchReq>,
+) -> WebResult<ArtistSearchResp> {
+    let (items, total_hits, processing_time_ms) = origin::search_artists(
+        &state,
+        &req.q,
+        req.limit.unwrap_or(20),
+        req.offset.unwrap_or(0),
+    )
+    .await?;
+    ok!(ArtistSearchResp {
+        items,
+        total_hits,
+        processing_time_ms,
+    })
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ExternalProvidersResp {
+    pub providers: Vec<String>,
+}
+
+async fn external_providers(
+    _claims: Claims,
+    state: State<AppState>,
+) -> WebResult<ExternalProvidersResp> {
+    let providers = state
+        .origin_external
+        .enabled_provider_ids()
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    ok!(ExternalProvidersResp { providers })
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ExternalSearchReq {
+    pub provider: String,
+    pub q: String,
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ExternalSearchResp {
+    pub items: Vec<ExternalSearchCandidate>,
+}
+
+async fn external_search(
+    _claims: Claims,
+    state: State<AppState>,
+    Query(req): Query<ExternalSearchReq>,
+) -> WebResult<ExternalSearchResp> {
+    let items = origin::search_external(&state, &req.provider, &req.q, req.limit.unwrap_or(10)).await?;
+    ok!(ExternalSearchResp { items })
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct WorkImportReq {
+    pub provider: String,
+    pub external_id: String,
+}
+
+async fn work_import(
+    _claims: Claims,
+    state: State<AppState>,
+    Json(req): Json<WorkImportReq>,
+) -> WebResult<OriginWorkDetail> {
+    let detail = origin::import_work(&state, &req.provider, &req.external_id).await?;
+    ok!(detail)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ArtistCreateReq {
+    pub canonical_name: String,
+    pub default_locale: Option<String>,
+    #[serde(default)]
+    pub names: Vec<NameInput>,
+}
+
+async fn artist_create(
+    _claims: Claims,
+    state: State<AppState>,
+    Json(req): Json<ArtistCreateReq>,
+) -> WebResult<OriginArtistDetail> {
+    let detail = origin::create_artist(
+        &state,
+        CreateArtistInput {
+            canonical_name: req.canonical_name,
+            default_locale: req.default_locale,
+            names: req.names,
+        },
+    )
+    .await?;
+    ok!(detail)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct WorkCreateReq {
+    pub canonical_title: String,
+    pub default_locale: Option<String>,
+    pub release_year: Option<i16>,
+    pub reference_url: Option<String>,
+    #[serde(default)]
+    pub names: Vec<NameInput>,
+    #[serde(default)]
+    pub artist_ids: Vec<OriginArtistId>,
+    #[serde(default)]
+    pub artist_names: Vec<String>,
+}
+
+async fn work_create(
+    _claims: Claims,
+    state: State<AppState>,
+    Json(req): Json<WorkCreateReq>,
+) -> WebResult<OriginWorkDetail> {
+    let detail = origin::create_work(
+        &state,
+        CreateWorkInput {
+            canonical_title: req.canonical_title,
+            default_locale: req.default_locale,
+            release_year: req.release_year,
+            reference_url: req.reference_url,
+            names: req.names,
+            artist_ids: req.artist_ids,
+            inline_artist_names: req.artist_names,
+        },
+    )
+    .await?;
+    ok!(detail)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct IdQueryReq {
+    pub id: i64,
+}
+
+async fn work_detail(
+    _claims: OptionalClaims,
+    state: State<AppState>,
+    Query(req): Query<IdQueryReq>,
+) -> WebResult<OriginWorkDetail> {
+    let detail = origin::get_work_detail(&state.sql_pool, OriginWorkId(req.id)).await?;
+    ok!(detail)
+}
+
+async fn artist_detail(
+    _claims: OptionalClaims,
+    state: State<AppState>,
+    Query(req): Query<IdQueryReq>,
+) -> WebResult<OriginArtistDetail> {
+    let detail = origin::get_artist_detail(&state.sql_pool, OriginArtistId(req.id)).await?;
+    ok!(detail)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct CursorListReq {
+    pub id: i64,
+    pub cursor: Option<String>,
+    pub limit: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct SongCursorListResp {
+    pub items: Vec<PublicSongDetail>,
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct WorkCursorListResp {
+    pub items: Vec<OriginWorkBrief>,
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ArtistCursorListResp {
+    pub items: Vec<OriginArtistBrief>,
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ContributorListReq {
+    pub status: Option<i16>,
+    pub cursor: Option<String>,
+    pub limit: Option<i64>,
+}
+
+async fn work_list(
+    claims: Claims,
+    state: State<AppState>,
+    Query(req): Query<ContributorListReq>,
+) -> WebResult<WorkCursorListResp> {
+    ensure_contributor(&state, claims.uid()).await?;
+    let (items, next_cursor) = origin::list_works_for_contributor(
+        &state.sql_pool,
+        req.status,
+        req.cursor.as_deref(),
+        req.limit.unwrap_or(20),
+    )
+    .await?;
+    ok!(WorkCursorListResp { items, next_cursor })
+}
+
+async fn artist_list(
+    claims: Claims,
+    state: State<AppState>,
+    Query(req): Query<ContributorListReq>,
+) -> WebResult<ArtistCursorListResp> {
+    ensure_contributor(&state, claims.uid()).await?;
+    let (items, next_cursor) = origin::list_artists_for_contributor(
+        &state.sql_pool,
+        req.status,
+        req.cursor.as_deref(),
+        req.limit.unwrap_or(20),
+    )
+    .await?;
+    ok!(ArtistCursorListResp { items, next_cursor })
+}
+
+async fn work_list_songs(
+    _claims: OptionalClaims,
+    state: State<AppState>,
+    Query(req): Query<CursorListReq>,
+) -> WebResult<SongCursorListResp> {
+    let (items, next_cursor) = origin::list_songs_by_work(
+        &state,
+        OriginWorkId(req.id),
+        req.cursor.as_deref(),
+        req.limit.unwrap_or(20),
+    )
+    .await?;
+    ok!(SongCursorListResp { items, next_cursor })
+}
+
+async fn artist_list_works(
+    _claims: OptionalClaims,
+    state: State<AppState>,
+    Query(req): Query<CursorListReq>,
+) -> WebResult<WorkCursorListResp> {
+    let (items, next_cursor) = origin::list_works_by_artist(
+        &state.sql_pool,
+        OriginArtistId(req.id),
+        req.cursor.as_deref(),
+        req.limit.unwrap_or(20),
+    )
+    .await?;
+    ok!(WorkCursorListResp { items, next_cursor })
+}
+
+async fn artist_list_songs(
+    _claims: OptionalClaims,
+    state: State<AppState>,
+    Query(req): Query<CursorListReq>,
+) -> WebResult<SongCursorListResp> {
+    let (items, next_cursor) = origin::list_songs_by_artist(
+        &state,
+        OriginArtistId(req.id),
+        req.cursor.as_deref(),
+        req.limit.unwrap_or(20),
+    )
+    .await?;
+    ok!(SongCursorListResp { items, next_cursor })
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct IdBodyReq {
+    pub id: i64,
+}
+
+async fn work_verify(
+    claims: Claims,
+    state: State<AppState>,
+    Json(req): Json<IdBodyReq>,
+) -> WebResult<OriginWorkDetail> {
+    ensure_contributor(&state, claims.uid()).await?;
+    let detail = origin::verify_work(&state, OriginWorkId(req.id)).await?;
+    ok!(detail)
+}
+
+async fn artist_verify(
+    claims: Claims,
+    state: State<AppState>,
+    Json(req): Json<IdBodyReq>,
+) -> WebResult<OriginArtistDetail> {
+    ensure_contributor(&state, claims.uid()).await?;
+    let detail = origin::verify_artist(&state, OriginArtistId(req.id)).await?;
+    ok!(detail)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct WorkUpdateReq {
+    pub id: OriginWorkId,
+    pub canonical_title: String,
+    pub default_locale: Option<String>,
+    pub release_year: Option<i16>,
+    pub reference_url: Option<String>,
+    #[serde(default)]
+    pub names: Option<Vec<NameInput>>,
+    #[serde(default)]
+    pub artist_ids: Option<Vec<OriginArtistId>>,
+}
+
+async fn work_update(
+    claims: Claims,
+    state: State<AppState>,
+    Json(req): Json<WorkUpdateReq>,
+) -> WebResult<OriginWorkDetail> {
+    ensure_contributor(&state, claims.uid()).await?;
+    let detail = origin::update_work(
+        &state,
+        UpdateWorkInput {
+            id: req.id,
+            canonical_title: req.canonical_title,
+            default_locale: req.default_locale,
+            release_year: req.release_year,
+            reference_url: req.reference_url,
+            names: req.names,
+            artist_ids: req.artist_ids,
+        },
+    )
+    .await?;
+    ok!(detail)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ArtistUpdateReq {
+    pub id: OriginArtistId,
+    pub canonical_name: String,
+    pub default_locale: Option<String>,
+    #[serde(default)]
+    pub names: Option<Vec<NameInput>>,
+    #[serde(default)]
+    pub clear_avatar: bool,
+}
+
+async fn artist_update(
+    claims: Claims,
+    state: State<AppState>,
+    Json(req): Json<ArtistUpdateReq>,
+) -> WebResult<OriginArtistDetail> {
+    ensure_contributor(&state, claims.uid()).await?;
+    let detail = origin::update_artist(
+        &state,
+        UpdateArtistInput {
+            id: req.id,
+            canonical_name: req.canonical_name,
+            default_locale: req.default_locale,
+            names: req.names,
+            clear_avatar: req.clear_avatar,
+        },
+    )
+    .await?;
+    ok!(detail)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct MergeReq {
+    pub source_id: i64,
+    pub target_id: i64,
+}
+
+async fn work_merge(
+    claims: Claims,
+    state: State<AppState>,
+    Json(req): Json<MergeReq>,
+) -> WebResult<OriginWorkDetail> {
+    ensure_contributor(&state, claims.uid()).await?;
+    let detail = origin::merge_works(&state, OriginWorkId(req.source_id), OriginWorkId(req.target_id)).await?;
+    ok!(detail)
+}
+
+async fn artist_merge(
+    claims: Claims,
+    state: State<AppState>,
+    Json(req): Json<MergeReq>,
+) -> WebResult<OriginArtistDetail> {
+    ensure_contributor(&state, claims.uid()).await?;
+    let detail =
+        origin::merge_artists(&state, OriginArtistId(req.source_id), OriginArtistId(req.target_id)).await?;
+    ok!(detail)
+}

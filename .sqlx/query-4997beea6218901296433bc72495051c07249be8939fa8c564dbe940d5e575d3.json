@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE origin_artists SET avatar_url = $1, avatar_license = $2, avatar_attribution = $3, update_time = $4 WHERE id = $5",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Timestamptz",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4997beea6218901296433bc72495051c07249be8939fa8c564dbe940d5e575d3"
+}
