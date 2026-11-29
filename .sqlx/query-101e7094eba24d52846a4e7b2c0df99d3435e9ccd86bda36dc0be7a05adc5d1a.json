@@ -17,7 +17,7 @@
       {
         "ordinal": 1,
         "name": "display_id",
-        "type_info": "Varchar",
+        "type_info": "Text",
         "origin": {
           "Table": {
             "table": "songs",
@@ -28,7 +28,7 @@
       {
         "ordinal": 2,
         "name": "title",
-        "type_info": "Varchar",
+        "type_info": "Text",
         "origin": {
           "Table": {
             "table": "songs",
@@ -39,7 +39,7 @@
       {
         "ordinal": 3,
         "name": "subtitle",
-        "type_info": "Varchar",
+        "type_info": "Text",
         "origin": {
           "Table": {
             "table": "songs",
@@ -50,7 +50,7 @@
       {
         "ordinal": 4,
         "name": "description",
-        "type_info": "Varchar",
+        "type_info": "Text",
         "origin": {
           "Table": {
             "table": "songs",
@@ -61,7 +61,7 @@
       {
         "ordinal": 5,
         "name": "artist",
-        "type_info": "Varchar",
+        "type_info": "Text",
         "origin": {
           "Table": {
             "table": "songs",
@@ -72,7 +72,7 @@
       {
         "ordinal": 6,
         "name": "file_url",
-        "type_info": "Varchar",
+        "type_info": "Text",
         "origin": {
           "Table": {
             "table": "songs",
@@ -83,7 +83,7 @@
       {
         "ordinal": 7,
         "name": "cover_art_url",
-        "type_info": "Varchar",
+        "type_info": "Text",
         "origin": {
           "Table": {
             "table": "songs",

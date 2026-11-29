@@ -28,7 +28,7 @@
       {
         "ordinal": 2,
         "name": "default_cover",
-        "type_info": "Varchar",
+        "type_info": "Text",
         "origin": "Expression"
       }
     ],

@@ -6,9 +6,9 @@
     "parameters": {
       "Left": [
         "Int8",
-        "Varchar",
+        "Text",
         "Int8",
-        "Varchar"
+        "Text"
       ]
     },
     "nullable": []

@@ -28,7 +28,7 @@
       {
         "ordinal": 2,
         "name": "jmid_prefix",
-        "type_info": "Varchar",
+        "type_info": "Text",
         "origin": {
           "Table": {
             "table": "creators",

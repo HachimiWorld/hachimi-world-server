@@ -8,9 +8,9 @@
         "Int8",
         "Int4",
         "Int8",
-        "Varchar",
-        "Varchar",
-        "Varchar"
+        "Text",
+        "Text",
+        "Text"
       ]
     },
     "nullable": []

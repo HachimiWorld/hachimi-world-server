@@ -28,7 +28,7 @@
       {
         "ordinal": 2,
         "name": "platform",
-        "type_info": "Varchar",
+        "type_info": "Text",
         "origin": {
           "Table": {
             "table": "song_external_links",
@@ -39,7 +39,7 @@
       {
         "ordinal": 3,
         "name": "url",
-        "type_info": "Varchar",
+        "type_info": "Text",
         "origin": {
           "Table": {
             "table": "song_external_links",

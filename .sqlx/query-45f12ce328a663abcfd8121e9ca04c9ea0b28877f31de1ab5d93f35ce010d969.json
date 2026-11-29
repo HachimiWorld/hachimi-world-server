@@ -28,7 +28,7 @@
       {
         "ordinal": 2,
         "name": "song_display_id",
-        "type_info": "Varchar",
+        "type_info": "Text",
         "origin": {
           "Table": {
             "table": "song_publishing_review",

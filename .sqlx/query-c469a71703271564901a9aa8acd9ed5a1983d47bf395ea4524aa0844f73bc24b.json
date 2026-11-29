@@ -6,7 +6,7 @@
       {
         "ordinal": 0,
         "name": "display_id",
-        "type_info": "Varchar",
+        "type_info": "Text",
         "origin": {
           "Table": {
             "table": "songs",

@@ -28,7 +28,7 @@
       {
         "ordinal": 2,
         "name": "role",
-        "type_info": "Varchar",
+        "type_info": "Text",
         "origin": {
           "Table": {
             "table": "song_production_crew",
@@ -50,7 +50,7 @@
       {
         "ordinal": 4,
         "name": "person_name",
-        "type_info": "Varchar",
+        "type_info": "Text",
         "origin": {
           "Table": {
             "table": "song_production_crew",

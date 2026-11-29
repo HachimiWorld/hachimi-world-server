@@ -17,10 +17,10 @@
     ],
     "parameters": {
       "Left": [
-        "Varchar",
+        "Text",
         "Int4",
         "Text",
-        "Varchar",
+        "Text",
         "Text",
         "Int8",
         "Bpchar",
