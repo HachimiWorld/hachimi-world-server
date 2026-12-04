@@ -11044,6 +11044,74 @@
         }
       }
     },
+    "/origin/work/link_external": {
+      "post": {
+        "tags": [
+          "origin"
+        ],
+        "description": "@since 261204",
+        "requestBody": {
+          "description": "Links an external MusicBrainz / VocaDB entry to an existing origin work.\n @since 261204",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkLinkExternalReq"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/OriginWorkDetail"
+                        },
+                        "ok": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "ok",
+                        "data"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/CommonError"
+                        },
+                        "ok": {
+                          "const": false
+                        }
+                      },
+                      "required": [
+                        "ok",
+                        "data"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "text/plain; charset=utf-8": {}
+            }
+          }
+        }
+      }
+    },
     "/origin/work/list": {
       "get": {
         "tags": [
@@ -18048,6 +18116,30 @@
           }
         },
         "required": [
+          "provider",
+          "external_id"
+        ]
+      },
+      "WorkLinkExternalReq": {
+        "description": "Links an external MusicBrainz / VocaDB entry to an existing origin work.\n @since 261204",
+        "type": "object",
+        "properties": {
+          "external_id": {
+            "description": "Same values as `WorkImportReq.external_id`.",
+            "type": "string"
+          },
+          "provider": {
+            "description": "Same values as `WorkImportReq.provider`.",
+            "type": "string"
+          },
+          "work_id": {
+            "description": "The work that receives the external entry's IDs, names and artists.",
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "required": [
+          "work_id",
           "provider",
           "external_id"
         ]

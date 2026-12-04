@@ -34,6 +34,7 @@ pub fn router() -> ApiRouter<AppState> {
         .api_route("/work/verify", post_with(work_verify, since("261128")))
         .api_route("/work/update", post_with(work_update, since("261128")))
         .api_route("/work/merge", post_with(work_merge, since("261128")))
+        .api_route("/work/link_external", post_with(work_link_external, since("261204")))
         .api_route("/work/list", get_with(work_list, since("261129")))
         .api_route("/artist/verify", post_with(artist_verify, since("261128")))
         .api_route("/artist/update", post_with(artist_update, since("261128")))
@@ -151,6 +152,29 @@ async fn work_import(
     Json(req): Json<WorkImportReq>,
 ) -> WebResult<OriginWorkDetail> {
     let detail = origin::import_work(&state, &req.provider, &req.external_id).await?;
+    ok!(detail)
+}
+
+/// Links an external MusicBrainz / VocaDB entry to an existing origin work.
+/// @since 261204
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct WorkLinkExternalReq {
+    /// The work that receives the external entry's IDs, names and artists.
+    pub work_id: OriginWorkId,
+    /// Same values as `WorkImportReq.provider`.
+    pub provider: String,
+    /// Same values as `WorkImportReq.external_id`.
+    pub external_id: String,
+}
+
+/// Contributor only. Returns `external_id_conflict` when the external entry already belongs to another work.
+async fn work_link_external(
+    claims: Claims,
+    state: State<AppState>,
+    Json(req): Json<WorkLinkExternalReq>,
+) -> WebResult<OriginWorkDetail> {
+    ensure_contributor(&state, claims.uid()).await?;
+    let detail = origin::link_external_work(&state, req.work_id, &req.provider, &req.external_id).await?;
     ok!(detail)
 }
 

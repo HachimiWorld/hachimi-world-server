@@ -21,7 +21,7 @@ use hachimi_world_server::web::routes::origin::{
     ArtistCreateReq, ArtistCursorListResp, ArtistSearchResp, ArtistUpdateReq, ContributorListReq,
     CursorListReq, ExternalProvidersResp, ExternalSearchReq, ExternalSearchResp, IdBodyReq,
     IdQueryReq, MergeReq, SearchReq, SongCursorListResp, WorkCreateReq, WorkCursorListResp,
-    WorkImportReq, WorkSearchResp, WorkUpdateReq,
+    WorkImportReq, WorkLinkExternalReq, WorkSearchResp, WorkUpdateReq,
 };
 use hachimi_world_server::web::routes::publish::review::{
     ApproveReviewReq, DetailReq as ReviewDetailReq, DetailResp as ReviewDetailResp,
@@ -41,7 +41,32 @@ async fn spawn_mock_external_server() -> (String, tokio::task::JoinHandle<()>) {
         // MusicBrainz mock endpoints
         .route(
             "/mb/recording",
-            get(|| async {
+            get(|Query(q): Query<HashMap<String, String>>| async move {
+                // Browse by work (`?work=<mbid>&inc=url-rels`): recordings with their URL relations
+                if let Some(work) = q.get("work") {
+                    return Json(match work.as_str() {
+                        "work-reclinks" => json!({
+                            "recordings": [
+                                {
+                                    "id": "rec-rl-orig",
+                                    "title": "RecLinks Song",
+                                    "relations": [
+                                        { "target-type": "url", "url": { "resource": "https://vocadb.net/S/4001" } },
+                                        { "target-type": "url", "url": { "resource": "https://www.nicovideo.jp/watch/sm4001" } }
+                                    ]
+                                },
+                                {
+                                    "id": "rec-rl-cover",
+                                    "title": "RecLinks Song (Cover)",
+                                    "relations": [
+                                        { "target-type": "url", "url": { "resource": "https://vocadb.net/S/4002" } }
+                                    ]
+                                }
+                            ]
+                        }),
+                        _ => json!({ "recordings": [] }),
+                    });
+                }
                 Json(json!({
                     "recordings": [{
                         "id": "rec-mb-1",
@@ -297,6 +322,18 @@ async fn spawn_mock_external_server() -> (String, tokio::task::JoinHandle<()>) {
                             "relations": []
                         })),
                     ),
+                    "work-reclinks" => (
+                        StatusCode::OK,
+                        Json(json!({
+                            "id": "work-reclinks",
+                            "title": "RecLinks Song",
+                            "relations": [
+                                { "target-type": "artist", "type": "composer", "artist": { "id": "art-rl", "name": "RL Composer" } },
+                                { "target-type": "recording", "type": "performance", "attributes": [], "recording": { "id": "rec-rl-orig", "title": "RecLinks Song" } },
+                                { "target-type": "recording", "type": "performance", "attributes": ["cover"], "recording": { "id": "rec-rl-cover", "title": "RecLinks Song (Cover)" } }
+                            ]
+                        })),
+                    ),
                     "work-broken-500" => (
                         StatusCode::INTERNAL_SERVER_ERROR,
                         Json(json!({ "error": "upstream 500" })),
@@ -469,6 +506,44 @@ async fn spawn_mock_external_server() -> (String, tokio::task::JoinHandle<()>) {
                             "artists": [{ "categories": "Producer", "isSupport": false, "name": "Cross Artist 2", "artist": { "id": 2003, "name": "Cross Artist 2" } }],
                             "pvs": [],
                             "webLinks": [{ "url": "https://musicbrainz.org/work/22222222-2222-2222-2222-222222222222" }]
+                        })),
+                    ),
+                    // Original VocaDB entry linked only from the MusicBrainz recording (not the work);
+                    // its artist has no external-ID link to the MusicBrainz composer.
+                    4001 => (
+                        StatusCode::OK,
+                        Json(json!({
+                            "id": 4001,
+                            "name": "RecLinks Song",
+                            "songType": "Original",
+                            "artists": [{ "categories": "Producer", "isSupport": false, "name": "RL Composer", "artist": { "id": 2101, "name": "RL Composer" } }],
+                            "pvs": [],
+                            "webLinks": []
+                        })),
+                    ),
+                    // A cover's own VocaDB entry, linked from a cover recording: must stay a separate work
+                    4002 => (
+                        StatusCode::OK,
+                        Json(json!({
+                            "id": 4002,
+                            "name": "RecLinks Song (Cover)",
+                            "songType": "Cover",
+                            "artists": [],
+                            "pvs": [],
+                            "webLinks": []
+                        })),
+                    ),
+                    // Target of /origin/work/link_external
+                    4101 => (
+                        StatusCode::OK,
+                        Json(json!({
+                            "id": 4101,
+                            "name": "Link Target Song",
+                            "songType": "Original",
+                            "names": [{ "language": "English", "value": "Link Target Song (EN)" }],
+                            "artists": [{ "categories": "Producer", "isSupport": false, "name": "Link Artist", "artist": { "id": 2201, "name": "Link Artist" } }],
+                            "pvs": [],
+                            "webLinks": []
                         })),
                     ),
                     // #5 same-title without shared external ID -> must NOT merge with rec-collision-mb
@@ -3276,6 +3351,260 @@ async fn test_contributor_list_and_legacy_hybrid_matching_fallback() {
             .await
             .unwrap();
         assert!(artist_list.items.iter().any(|a| a.id == existing_artist.artist.id));
+    })
+    .await;
+}
+
+/// Publishes and approves a legacy free-text derivative song as a fresh user (each user owns one JMID prefix).
+async fn approve_legacy_song(env: &mut common::TestEnvironment, contrib_tok: &str, title: &str, artist: Option<&str>) -> SongId {
+    let user = with_new_random_test_user(env).await;
+    approve_free_text_song(env, &user.token.access_token, contrib_tok, 0, title, artist).await
+}
+
+async fn import_work_as(env: &common::TestEnvironment, provider: &str, external_id: &str) -> OriginWorkDetail {
+    env.api
+        .post(
+            "/origin/work/import",
+            &WorkImportReq {
+                provider: provider.to_string(),
+                external_id: external_id.to_string(),
+            },
+        )
+        .await
+        .parse_resp()
+        .await
+        .unwrap()
+}
+
+async fn get_work(env: &common::TestEnvironment, id: OriginWorkId) -> OriginWorkDetail {
+    env.api
+        .get_query("/origin/work/detail", &IdQueryReq { id: id.0 })
+        .await
+        .parse_resp()
+        .await
+        .unwrap()
+}
+
+async fn get_artist(env: &common::TestEnvironment, id: OriginArtistId) -> OriginArtistDetail {
+    env.api
+        .get_query("/origin/artist/detail", &IdQueryReq { id: id.0 })
+        .await
+        .parse_resp()
+        .await
+        .unwrap()
+}
+
+async fn song_origin_work_id(env: &common::TestEnvironment, song_id: SongId) -> Option<OriginWorkId> {
+    let origins = SongDao::list_origin_info_by_song_id(&env.pool, song_id).await.unwrap();
+    origins.into_iter().find(|o| o.origin_type == 0).and_then(|o| o.origin_work_id)
+}
+
+#[tokio::test]
+async fn test_mb_recording_links_dedup_with_vocadb_and_skip_covers() {
+    let (mock_base, _mock_handle) = spawn_mock_external_server().await;
+    with_test_environment_with(mock_test_options(&mock_base), |mut env| async move {
+        let user = with_new_random_test_user(&mut env).await;
+        env.api.set_token(user.token.access_token.clone());
+
+        // The MusicBrainz work itself has no VocaDB link; only its original recording does.
+        let mb = import_work_as(&env, "musicbrainz", "work:work-reclinks").await;
+        assert_eq!(mb.work.artists.len(), 1);
+
+        // VocaDB's original entry lands on the same work, and its artist (no external-ID link to the
+        // MusicBrainz composer) is attached to the work's same-named artist instead of a namesake.
+        let vdb = import_work_as(&env, "vocadb", "4001").await;
+        assert_eq!(vdb.work.id, mb.work.id);
+        assert_eq!(vdb.work.artists.len(), 1);
+        assert_eq!(vdb.work.artists[0].id, mb.work.artists[0].id);
+
+        // The cover recording's VocaDB link was not taken: the cover entry is its own work.
+        let cover = import_work_as(&env, "vocadb", "4002").await;
+        assert_ne!(cover.work.id, mb.work.id);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_link_external_binds_existing_work_and_rejects_conflict() {
+    let (mock_base, _mock_handle) = spawn_mock_external_server().await;
+    with_test_environment_with(mock_test_options(&mock_base), |mut env| async move {
+        let user = with_new_random_test_user(&mut env).await;
+        let contributor = with_test_contributor_user(&mut env).await;
+        let user_tok = user.token.access_token.clone();
+        let contrib_tok = contributor.token.access_token.clone();
+
+        // A legacy song creates an unverified fallback work + artist.
+        let song_id = approve_legacy_song(&mut env, &contrib_tok, "Link Target Song", Some("Link Artist")).await;
+        let wid = song_origin_work_id(&env, song_id).await.unwrap();
+        let before = get_work(&env, wid).await;
+        assert_eq!(before.work.status, STATUS_UNVERIFIED);
+        let fallback_artist = before.work.artists[0].id;
+
+        let link_req = WorkLinkExternalReq {
+            work_id: wid,
+            provider: "vocadb".to_string(),
+            external_id: "4101".to_string(),
+        };
+
+        // Contributor only
+        env.api.set_token(user_tok.clone());
+        assert_is_err(env.api.post("/origin/work/link_external", &link_req).await).await;
+
+        env.api.set_token(contrib_tok.clone());
+        let linked: OriginWorkDetail =
+            env.api.post("/origin/work/link_external", &link_req).await.parse_resp().await.unwrap();
+        assert_eq!(linked.work.id, wid);
+        // Status is left to /verify
+        assert_eq!(linked.work.status, STATUS_UNVERIFIED);
+        // The external artist joins the existing same-named artist
+        assert_eq!(linked.work.artists.len(), 1);
+        assert_eq!(linked.work.artists[0].id, fallback_artist);
+        assert!(linked.names.iter().any(|n| n.name == "Link Target Song (EN)"));
+
+        // The external ID now belongs to the work: importing it again returns the same work.
+        let reimported = import_work_as(&env, "vocadb", "4101").await;
+        assert_eq!(reimported.work.id, wid);
+
+        // An external entry that already belongs to another work is refused.
+        let other = import_work_as(&env, "vocadb", "3003").await;
+        assert_ne!(other.work.id, wid);
+        assert_is_err(
+            env.api
+                .post(
+                    "/origin/work/link_external",
+                    &WorkLinkExternalReq {
+                        work_id: wid,
+                        provider: "vocadb".to_string(),
+                        external_id: "3003".to_string(),
+                    },
+                )
+                .await,
+        )
+        .await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_legacy_fallback_leaves_ambiguous_names_unbound() {
+    with_test_environment(|mut env| async move {
+        let user = with_new_random_test_user(&mut env).await;
+        let contributor = with_test_contributor_user(&mut env).await;
+        let user_tok = user.token.access_token.clone();
+        let contrib_tok = contributor.token.access_token.clone();
+
+        // Two verified namesake artists
+        env.api.set_token(user_tok.clone());
+        let mut twins = Vec::new();
+        for _ in 0..2 {
+            let a: OriginArtistDetail = env
+                .api
+                .post(
+                    "/origin/artist/create",
+                    &ArtistCreateReq { canonical_name: "Twin Name".to_string(), default_locale: None, names: vec![] },
+                )
+                .await
+                .parse_resp()
+                .await
+                .unwrap();
+            twins.push(a.artist.id);
+        }
+        // One artist with two verified works of the same title
+        let artist: OriginArtistDetail = env
+            .api
+            .post(
+                "/origin/artist/create",
+                &ArtistCreateReq { canonical_name: "Ambi Artist".to_string(), default_locale: None, names: vec![] },
+            )
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+        let mut same_title = Vec::new();
+        for _ in 0..2 {
+            let w: OriginWorkDetail = env
+                .api
+                .post(
+                    "/origin/work/create",
+                    &WorkCreateReq {
+                        canonical_title: "Ambi Song".to_string(),
+                        default_locale: None,
+                        release_year: None,
+                        reference_url: None,
+                        names: vec![],
+                        artist_ids: vec![artist.artist.id],
+                        artist_names: vec![],
+                    },
+                )
+                .await
+                .parse_resp()
+                .await
+                .unwrap();
+            same_title.push(w.work.id);
+        }
+        env.api.set_token(contrib_tok.clone());
+        for id in &twins {
+            assert_is_ok(env.api.post("/origin/artist/verify", &IdBodyReq { id: id.0 }).await).await;
+        }
+        for id in &same_title {
+            assert_is_ok(env.api.post("/origin/work/verify", &IdBodyReq { id: id.0 }).await).await;
+        }
+
+        // Each approval keeps the free text unbound instead of adding another namesake.
+        for _ in 0..2 {
+            let s1 = approve_legacy_song(&mut env, &contrib_tok, "Ambi Song", Some("Ambi Artist")).await;
+            assert_eq!(song_origin_work_id(&env, s1).await, None);
+            let s2 = approve_legacy_song(&mut env, &contrib_tok, "Some Title", Some("Twin Name")).await;
+            assert_eq!(song_origin_work_id(&env, s2).await, None);
+        }
+        let works: WorkCursorListResp = env
+            .api
+            .get_query("/origin/artist/list_works", &CursorListReq { id: artist.artist.id.0, cursor: None, limit: Some(10) })
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+        assert_eq!(works.items.len(), 2);
+        let unverified: ArtistCursorListResp = env
+            .api
+            .get_query(
+                "/origin/artist/list",
+                &ContributorListReq { status: Some(STATUS_UNVERIFIED), cursor: None, limit: Some(50) },
+            )
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+        assert!(unverified.items.iter().all(|a| a.canonical_name != "Twin Name"));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_legacy_fallback_entries_are_not_verified_by_later_matches() {
+    with_test_environment(|mut env| async move {
+        let contributor = with_test_contributor_user(&mut env).await;
+        let contrib_tok = contributor.token.access_token.clone();
+
+        let first =
+            approve_legacy_song(&mut env, &contrib_tok, "Fallback Twice", Some("FT Artist")).await;
+        let wid = song_origin_work_id(&env, first).await.unwrap();
+
+        // The second song is matched to the fallback work at submit time and approved.
+        let second =
+            approve_legacy_song(&mut env, &contrib_tok, "Fallback Twice", Some("FT Artist")).await;
+        assert_eq!(song_origin_work_id(&env, second).await, Some(wid));
+
+        let work = get_work(&env, wid).await;
+        assert_eq!(work.work.status, STATUS_UNVERIFIED);
+        assert_eq!(work.work.song_count, 2);
+        let artist = get_artist(&env, work.work.artists[0].id).await;
+        assert_eq!(artist.artist.status, STATUS_UNVERIFIED);
+
+        // A contributor still can.
+        env.api.set_token(contrib_tok.clone());
+        assert_is_ok(env.api.post("/origin/work/verify", &IdBodyReq { id: wid.0 }).await).await;
+        assert_eq!(get_work(&env, wid).await.work.status, STATUS_VERIFIED);
     })
     .await;
 }

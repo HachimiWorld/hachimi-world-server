@@ -175,6 +175,19 @@ impl MusicBrainzClient {
         .await
     }
 
+    /// Lists the recordings of a work with their URL relations (one page, at most 100). The work lookup's
+    /// `recording-rels` carry no URLs, and on MusicBrainz the video and VocaDB links usually sit on recordings.
+    pub async fn browse_recordings_by_work(&self, work_mbid: &str) -> anyhow::Result<Vec<MbRecording>> {
+        let body: Option<MbRecordingSearchResp> = self
+            .get_optional(&format!(
+                "{}/recording?work={}&inc=url-rels&limit=100&fmt=json",
+                self.base_url,
+                urlencoding::encode(work_mbid)
+            ))
+            .await?;
+        Ok(body.map(|b| b.recordings).unwrap_or_default())
+    }
+
     pub async fn get_artist(&self, mbid: &str) -> anyhow::Result<Option<MbArtist>> {
         self.get_optional(&format!(
             "{}/artist/{}?inc=aliases+url-rels&fmt=json",

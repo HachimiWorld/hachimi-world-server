@@ -17,6 +17,12 @@ pub const STATUS_UNVERIFIED: i16 = 0;
 pub const STATUS_VERIFIED: i16 = 1;
 pub const STATUS_MERGED: i16 = 2;
 
+/// Values of `origin_works.created_via` / `origin_artists.created_via`.
+pub const CREATED_VIA_IMPORT: &str = "import";
+pub const CREATED_VIA_MANUAL: &str = "manual";
+pub const CREATED_VIA_LEGACY_FALLBACK: &str = "legacy_fallback";
+pub const CREATED_VIA_BACKFILL: &str = "backfill";
+
 macro_rules! query_origin_artists {
     () => {
         sqlx::query_as!(
@@ -32,6 +38,7 @@ macro_rules! query_origin_artists {
                 status,
                 merged_into_id as "merged_into_id: _",
                 song_count,
+                created_via,
                 create_time,
                 update_time
             FROM origin_artists
@@ -52,6 +59,7 @@ macro_rules! query_origin_artists {
                 status,
                 merged_into_id as "merged_into_id: _",
                 song_count,
+                created_via,
                 create_time,
                 update_time
             FROM origin_artists
@@ -135,6 +143,7 @@ macro_rules! query_origin_works {
                 status,
                 merged_into_id as "merged_into_id: _",
                 song_count,
+                created_via,
                 create_time,
                 update_time
             FROM origin_works
@@ -154,6 +163,7 @@ macro_rules! query_origin_works {
                 status,
                 merged_into_id as "merged_into_id: _",
                 song_count,
+                created_via,
                 create_time,
                 update_time
             FROM origin_works
@@ -262,6 +272,10 @@ pub struct OriginArtist {
     pub merged_into_id: Option<OriginArtistId>,
     /// Derived count of non-hidden, non-private published derivative songs.
     pub song_count: i64,
+    /// How the entry was first created (`CREATED_VIA_*`); `None` for rows older than the column.
+    /// Written once on insert.
+    /// @since 261204
+    pub created_via: Option<String>,
     pub create_time: DateTime<Utc>,
     pub update_time: DateTime<Utc>,
 }
@@ -296,6 +310,10 @@ pub struct OriginWork {
     pub merged_into_id: Option<OriginWorkId>,
     /// Derived count of non-hidden, non-private published derivative songs.
     pub song_count: i64,
+    /// How the entry was first created (`CREATED_VIA_*`); `None` for rows older than the column.
+    /// Written once on insert.
+    /// @since 261204
+    pub created_via: Option<String>,
     pub create_time: DateTime<Utc>,
     pub update_time: DateTime<Utc>,
 }
@@ -403,9 +421,10 @@ impl<'e> OriginArtistDao {
                 status,
                 merged_into_id,
                 song_count,
+                created_via,
                 create_time,
                 update_time
-            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
             RETURNING id as "id: OriginArtistId""#,
             artist.canonical_name,
             artist.normalized_name,
@@ -416,6 +435,7 @@ impl<'e> OriginArtistDao {
             artist.status,
             artist.merged_into_id as Option<OriginArtistId>,
             artist.song_count,
+            artist.created_via,
             artist.create_time,
             artist.update_time,
         )
@@ -844,9 +864,10 @@ impl<'e> OriginWorkDao {
                 status,
                 merged_into_id,
                 song_count,
+                created_via,
                 create_time,
                 update_time
-            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
             RETURNING id as "id: OriginWorkId""#,
             work.canonical_title,
             work.normalized_title,
@@ -856,6 +877,7 @@ impl<'e> OriginWorkDao {
             work.status,
             work.merged_into_id as Option<OriginWorkId>,
             work.song_count,
+            work.created_via,
             work.create_time,
             work.update_time,
         )

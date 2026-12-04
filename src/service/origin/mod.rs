@@ -6,7 +6,8 @@ pub mod external;
 use crate::db::origin::{
     OriginArtist, OriginArtistDao, OriginArtistExternalId, OriginArtistId, OriginArtistName,
     OriginWork, OriginWorkArtist, OriginWorkDao, OriginWorkExternalId, OriginWorkId,
-    OriginWorkName, SongOriginQueryDao, STATUS_MERGED, STATUS_UNVERIFIED, STATUS_VERIFIED,
+    OriginWorkName, SongOriginQueryDao, CREATED_VIA_IMPORT, CREATED_VIA_LEGACY_FALLBACK, CREATED_VIA_MANUAL,
+    STATUS_MERGED, STATUS_UNVERIFIED, STATUS_VERIFIED,
 };
 use crate::db::song::{ISongDao, SongId, SongOriginInfo};
 use crate::search;
@@ -787,8 +788,17 @@ async fn merge_bundle_into_existing_work_tx(
             changed = true;
         }
         if changed {
-            work.update_time = now;
-            OriginWorkDao::update_by_id(&mut **tx, &work).await?;
+            OriginWorkDao::update_metadata_by_id(
+                &mut **tx,
+                work.id,
+                &work.canonical_title,
+                &work.normalized_title,
+                work.default_locale.as_deref(),
+                work.release_year,
+                work.reference_url.as_deref(),
+                now,
+            )
+            .await?;
         }
     }
 
@@ -799,6 +809,55 @@ pub async fn import_work(
     state: &AppState,
     provider_id: &str,
     external_id: &str,
+) -> ServiceResult<OriginWorkDetail, OriginError> {
+    import_external_work(state, provider_id, external_id, None).await
+}
+
+/// Links an external entry to an existing origin work: its external IDs, names, year, link and artists are
+/// merged into `work_id` instead of creating a new work. Fails with `ExternalIdConflict` when any of those
+/// external IDs already belongs to another work (merge the two first). Status is not changed.
+pub async fn link_external_work(
+    state: &AppState,
+    work_id: OriginWorkId,
+    provider_id: &str,
+    external_id: &str,
+) -> ServiceResult<OriginWorkDetail, OriginError> {
+    import_external_work(state, provider_id, external_id, Some(work_id)).await
+}
+
+/// Builds `normalized name -> artist ids` for the artists currently on `work_id`, from their canonical
+/// names and all their names. Used to attach an external artist to an artist the work already has.
+async fn work_artist_names_index(
+    tx: &mut PgTransaction<'_>,
+    work_id: OriginWorkId,
+) -> anyhow::Result<HashMap<String, Vec<OriginArtistId>>> {
+    let artist_ids: Vec<OriginArtistId> = OriginWorkDao::list_artists_by_work_ids(&mut **tx, &[work_id])
+        .await?
+        .into_iter()
+        .map(|l| l.artist_id)
+        .unique()
+        .collect();
+    let mut index: HashMap<String, Vec<OriginArtistId>> = HashMap::new();
+    let mut add = |key: String, id: OriginArtistId| {
+        let ids = index.entry(key).or_default();
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    };
+    for artist in OriginArtistDao::list_by_ids(&mut **tx, &artist_ids).await? {
+        add(artist.normalized_name.clone(), artist.id);
+    }
+    for name in OriginArtistDao::list_names_by_artist_ids(&mut **tx, &artist_ids).await? {
+        add(name.normalized_name.clone(), name.artist_id);
+    }
+    Ok(index)
+}
+
+async fn import_external_work(
+    state: &AppState,
+    provider_id: &str,
+    external_id: &str,
+    target_work_id: Option<OriginWorkId>,
 ) -> ServiceResult<OriginWorkDetail, OriginError> {
     if external_id.is_blank() {
         return Err(ServiceError::BusinessError(OriginError::InvalidInput(
@@ -838,23 +897,56 @@ pub async fn import_work(
 
     let matched_works =
         find_all_existing_works_by_external_ids_conn(&mut *tx, &bundle.external_ids).await?;
-    if matched_works.len() > 1 {
-        return Err(ServiceError::BusinessError(OriginError::ExternalIdConflict(
-            matched_works.into_iter().map(|id| id.0).collect(),
-        )));
-    }
+    let existing_work_id = match target_work_id {
+        Some(raw_target) => {
+            let target = resolve_canonical_work_id_conn(&mut *tx, raw_target)
+                .await?
+                .ok_or(ServiceError::BusinessError(OriginError::NotFound))?;
+            let others: Vec<i64> = matched_works.iter().filter(|&&id| id != target).map(|id| id.0).collect();
+            if !others.is_empty() {
+                return Err(ServiceError::BusinessError(OriginError::ExternalIdConflict(others)));
+            }
+            Some(target)
+        }
+        None => {
+            if matched_works.len() > 1 {
+                return Err(ServiceError::BusinessError(OriginError::ExternalIdConflict(
+                    matched_works.into_iter().map(|id| id.0).collect(),
+                )));
+            }
+            matched_works.first().copied()
+        }
+    };
+    // When the bundle lands on an existing work, an external artist without an external-ID match is attached
+    // to the work's own artist of the same name (if exactly one) rather than created as a namesake.
+    let existing_work_artists = match existing_work_id {
+        Some(wid) => work_artist_names_index(&mut tx, wid).await?,
+        None => HashMap::new(),
+    };
 
     let mut artist_ids = Vec::new();
     let mut enrich_targets: Vec<(OriginArtistId, String)> = Vec::new();
 
     for artist_bundle in &bundle.artists {
-        let matched_artists =
+        let mut matched_artists =
             find_all_existing_artists_by_external_ids_conn(&mut *tx, &artist_bundle.external_ids)
                 .await?;
         if matched_artists.len() > 1 {
             return Err(ServiceError::BusinessError(OriginError::ExternalIdConflict(
                 matched_artists.into_iter().map(|id| id.0).collect(),
             )));
+        }
+        if matched_artists.is_empty() {
+            let mut by_name: Vec<OriginArtistId> = std::iter::once(artist_bundle.canonical_name.as_str())
+                .chain(artist_bundle.names.iter().map(|(_, n, _)| n.as_str()))
+                .filter_map(|n| existing_work_artists.get(&normalize_origin_key(n)))
+                .flatten()
+                .copied()
+                .unique()
+                .collect();
+            if by_name.len() == 1 {
+                matched_artists.append(&mut by_name);
+            }
         }
 
         let artist_id = if let Some(&existing_aid) = matched_artists.first() {
@@ -896,6 +988,7 @@ pub async fn import_work(
                 status: STATUS_VERIFIED,
                 merged_into_id: None,
                 song_count: 0,
+                created_via: Some(CREATED_VIA_IMPORT.to_string()),
                 create_time: now,
                 update_time: now,
             };
@@ -933,7 +1026,7 @@ pub async fn import_work(
         }
     }
 
-    let (work_id, updated_existing) = if let Some(&existing_id) = matched_works.first() {
+    let (work_id, updated_existing) = if let Some(existing_id) = existing_work_id {
         merge_bundle_into_existing_work_tx(
             &mut tx,
             existing_id,
@@ -957,6 +1050,7 @@ pub async fn import_work(
                 status: STATUS_VERIFIED,
                 merged_into_id: None,
                 song_count: 0,
+                created_via: Some(CREATED_VIA_IMPORT.to_string()),
                 create_time: now,
                 update_time: now,
             },
@@ -1025,7 +1119,7 @@ pub async fn import_work(
         spawn_artist_enrichment(state.clone(), aid, qid);
     }
 
-    info!(work_id = work_id.0, provider = provider_id, external_id, "Imported origin work");
+    info!(work_id = work_id.0, provider = provider_id, external_id, linked = target_work_id.is_some(), "Imported origin work");
     get_work_detail(&state.sql_pool, work_id).await
 }
 
@@ -1055,6 +1149,7 @@ pub async fn create_artist(
             status: STATUS_UNVERIFIED,
             merged_into_id: None,
             song_count: 0,
+            created_via: Some(CREATED_VIA_MANUAL.to_string()),
             create_time: now,
             update_time: now,
         },
@@ -1146,6 +1241,7 @@ pub async fn create_work(
                 status: STATUS_UNVERIFIED,
                 merged_into_id: None,
                 song_count: 0,
+                created_via: Some(CREATED_VIA_MANUAL.to_string()),
                 create_time: now,
                 update_time: now,
             },
@@ -1180,6 +1276,7 @@ pub async fn create_work(
             status: STATUS_UNVERIFIED,
             merged_into_id: None,
             song_count: 0,
+            created_via: Some(CREATED_VIA_MANUAL.to_string()),
             create_time: now,
             update_time: now,
         },
@@ -1685,19 +1782,38 @@ pub async fn canonicalize_song_origin_infos_tx(
     Ok(())
 }
 
+/// Whether a song approval may verify an origin entry on its own. Entries created by the legacy fallback
+/// were never seen as entries by anyone (only as free text), so only a contributor verifies them.
+fn approval_may_verify(created_via: Option<&str>) -> bool {
+    created_via != Some(CREATED_VIA_LEGACY_FALLBACK)
+}
+
 /// Auto-verifies referenced unverified origin works and their artists when a song passes review,
 /// and recalculates derived `song_count` values inside the caller's transaction.
+/// Entries created by the legacy fallback stay unverified (see [`approval_may_verify`]).
 pub async fn on_song_origins_changed_tx(
     tx: &mut PgTransaction<'_>,
     affected_work_ids: &[OriginWorkId],
     verify_work_ids: &[OriginWorkId],
 ) -> anyhow::Result<(Vec<OriginWorkId>, Vec<OriginArtistId>)> {
     let now = Utc::now();
-    let verify_ids: Vec<OriginWorkId> = verify_work_ids.iter().copied().unique().collect();
+    let verify_candidates: Vec<OriginWorkId> = verify_work_ids.iter().copied().unique().collect();
+    let verify_ids: Vec<OriginWorkId> = OriginWorkDao::list_by_ids(&mut **tx, &verify_candidates)
+        .await?
+        .into_iter()
+        .filter(|w| approval_may_verify(w.created_via.as_deref()))
+        .map(|w| w.id)
+        .collect();
     if !verify_ids.is_empty() {
         OriginWorkDao::update_status_batch(&mut **tx, &verify_ids, STATUS_UNVERIFIED, STATUS_VERIFIED, now).await?;
         let verify_links = OriginWorkDao::list_artists_by_work_ids(&mut **tx, &verify_ids).await?;
-        let verify_artist_ids: Vec<OriginArtistId> = verify_links.into_iter().map(|l| l.artist_id).unique().collect();
+        let artist_candidates: Vec<OriginArtistId> = verify_links.into_iter().map(|l| l.artist_id).unique().collect();
+        let verify_artist_ids: Vec<OriginArtistId> = OriginArtistDao::list_by_ids(&mut **tx, &artist_candidates)
+            .await?
+            .into_iter()
+            .filter(|a| approval_may_verify(a.created_via.as_deref()))
+            .map(|a| a.id)
+            .collect();
         OriginArtistDao::update_status_batch(&mut **tx, &verify_artist_ids, STATUS_UNVERIFIED, STATUS_VERIFIED, now)
             .await?;
     }
@@ -1983,12 +2099,19 @@ pub async fn resolve_or_create_legacy_origins_tx(
         if let Some(artist_name) = artist_opt {
             let normalized_artist = normalize_origin_key(&artist_name);
             let matched_artists = OriginArtistDao::find_active_by_normalized_name(&mut **tx, &normalized_artist).await?;
-            let artist_id = if let Some(existing_aid) = pick_unique_artist_id(&matched_artists) {
+            let artist_id = if !matched_artists.is_empty() {
+                // Several namesakes and no single verified one: leave the free text unbound. Creating another
+                // entry here would add one more namesake and make every later match ambiguous too.
+                let Some(existing_aid) = pick_unique_artist_id(&matched_artists) else {
+                    continue;
+                };
                 let matched_works =
                     OriginWorkDao::find_active_by_artist_and_normalized_title(&mut **tx, existing_aid, &normalized_title).await?;
-                if let Some(existing_wid) = pick_unique_work_id(&matched_works) {
-                    origins[idx].origin_work_id = Some(existing_wid);
-                    outcome.matched_existing_work_ids.push(existing_wid);
+                if !matched_works.is_empty() {
+                    if let Some(existing_wid) = pick_unique_work_id(&matched_works) {
+                        origins[idx].origin_work_id = Some(existing_wid);
+                        outcome.matched_existing_work_ids.push(existing_wid);
+                    }
                     continue;
                 }
                 existing_aid
@@ -2007,6 +2130,7 @@ pub async fn resolve_or_create_legacy_origins_tx(
                         status: STATUS_UNVERIFIED,
                         merged_into_id: None,
                         song_count: 0,
+                        created_via: Some(CREATED_VIA_LEGACY_FALLBACK.to_string()),
                         create_time: now,
                         update_time: now,
                     },
@@ -2042,6 +2166,7 @@ pub async fn resolve_or_create_legacy_origins_tx(
                     status: STATUS_UNVERIFIED,
                     merged_into_id: None,
                     song_count: 0,
+                    created_via: Some(CREATED_VIA_LEGACY_FALLBACK.to_string()),
                     create_time: now,
                     update_time: now,
                 },
@@ -2074,9 +2199,11 @@ pub async fn resolve_or_create_legacy_origins_tx(
         } else {
             let matched_works =
                 OriginWorkDao::find_active_artistless_by_normalized_title(&mut **tx, &normalized_title).await?;
-            if let Some(existing_wid) = pick_unique_work_id(&matched_works) {
-                origins[idx].origin_work_id = Some(existing_wid);
-                outcome.matched_existing_work_ids.push(existing_wid);
+            if !matched_works.is_empty() {
+                if let Some(existing_wid) = pick_unique_work_id(&matched_works) {
+                    origins[idx].origin_work_id = Some(existing_wid);
+                    outcome.matched_existing_work_ids.push(existing_wid);
+                }
                 continue;
             }
             let canonical_title = truncate_chars(&title, 255);
@@ -2092,6 +2219,7 @@ pub async fn resolve_or_create_legacy_origins_tx(
                     status: STATUS_UNVERIFIED,
                     merged_into_id: None,
                     song_count: 0,
+                    created_via: Some(CREATED_VIA_LEGACY_FALLBACK.to_string()),
                     create_time: now,
                     update_time: now,
                 },

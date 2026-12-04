@@ -162,6 +162,29 @@ impl MusicBrainzProvider {
             push_ext("wikidata".to_string(), qid);
         }
 
+        // Recording-level links of the work's non-cover recordings: this is where MusicBrainz usually keeps
+        // the VocaDB / niconico / bilibili links, which let a later VocaDB import find this work. Cover
+        // recordings are skipped: their links point at the cover's own VocaDB entry or upload.
+        let original_recording_ids: HashSet<&str> = work
+            .relations
+            .iter()
+            .filter(|rel| !is_cover_relation(rel))
+            .filter_map(|rel| rel.recording.as_ref().map(|r| r.id.as_str()))
+            .collect();
+        if !original_recording_ids.is_empty() {
+            match self.client.browse_recordings_by_work(&work.id).await {
+                Ok(recordings) => {
+                    for rec in recordings.iter().filter(|r| original_recording_ids.contains(r.id.as_str())) {
+                        push_ext("mb_recording".to_string(), rec.id.clone());
+                        for pair in extract_work_external_ids_from_urls(url_strs_from_relations(&rec.relations)) {
+                            push_ext(pair.0, pair.1);
+                        }
+                    }
+                }
+                Err(e) => warn!("Failed to browse MusicBrainz recordings of work {}: {e:?}", work.id),
+            }
+        }
+
         if let Some(ref rec) = rec_opt {
             push_ext("mb_recording".to_string(), rec.id.clone());
             for isrc in &rec.isrcs {

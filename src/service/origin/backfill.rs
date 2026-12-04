@@ -1,6 +1,6 @@
 use crate::db::origin::{
     OriginArtist, OriginArtistDao, OriginArtistId, OriginArtistName, OriginWork, OriginWorkArtist,
-    OriginWorkDao, OriginWorkId, OriginWorkName, SongOriginQueryDao, STATUS_VERIFIED,
+    OriginWorkDao, OriginWorkId, OriginWorkName, SongOriginQueryDao, CREATED_VIA_BACKFILL, STATUS_VERIFIED,
 };
 use crate::db::song::SongId;
 use crate::service::origin::{normalize_origin_key, recount_works_and_artists, ORIGIN_MERGE_LOCK_KEY};
@@ -200,6 +200,7 @@ pub async fn apply_backfill(pool: &PgPool, plan: &BackfillPlan) -> anyhow::Resul
                     status: STATUS_VERIFIED,
                     merged_into_id: None,
                     song_count: 0,
+                    created_via: Some(CREATED_VIA_BACKFILL.to_string()),
                     create_time: now,
                     update_time: now,
                 },
@@ -235,6 +236,7 @@ pub async fn apply_backfill(pool: &PgPool, plan: &BackfillPlan) -> anyhow::Resul
                 status: STATUS_VERIFIED,
                 merged_into_id: None,
                 song_count: 0,
+                created_via: Some(CREATED_VIA_BACKFILL.to_string()),
                 create_time: now,
                 update_time: now,
             },
