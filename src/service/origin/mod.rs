@@ -149,6 +149,11 @@ pub struct OriginNameItem {
 pub struct OriginWorkDetail {
     pub work: OriginWorkBrief,
     pub names: Vec<OriginNameItem>,
+    /// Sent back unchanged by an update that does not mean to change it. @since 261204
+    pub default_locale: Option<String>,
+    /// How the entry was first created: `import`, `manual`, `legacy_fallback` or `backfill`; null for entries
+    /// older than this field. @since 261204
+    pub created_via: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
@@ -157,6 +162,10 @@ pub struct OriginArtistDetail {
     pub avatar_license: Option<String>,
     pub avatar_attribution: Option<String>,
     pub names: Vec<OriginNameItem>,
+    /// Sent back unchanged by an update that does not mean to change it. @since 261204
+    pub default_locale: Option<String>,
+    /// Same values as `OriginWorkDetail.created_via`. @since 261204
+    pub created_via: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
@@ -482,6 +491,9 @@ pub async fn get_work_detail(
     let canonical_id = resolve_canonical_work_id(pool, id)
         .await?
         .ok_or(ServiceError::BusinessError(OriginError::NotFound))?;
+    let work_row = OriginWorkDao::get_by_id(pool, canonical_id)
+        .await?
+        .ok_or(ServiceError::BusinessError(OriginError::NotFound))?;
     let mut briefs = build_work_briefs(pool, &[canonical_id]).await?;
     let work = briefs
         .remove(&canonical_id)
@@ -496,7 +508,12 @@ pub async fn get_work_detail(
             source: n.source,
         })
         .collect();
-    Ok(OriginWorkDetail { work, names })
+    Ok(OriginWorkDetail {
+        work,
+        names,
+        default_locale: work_row.default_locale,
+        created_via: work_row.created_via,
+    })
 }
 
 pub async fn get_artist_detail(
@@ -528,6 +545,8 @@ pub async fn get_artist_detail(
         avatar_license: artist_row.avatar_license,
         avatar_attribution: artist_row.avatar_attribution,
         names,
+        default_locale: artist_row.default_locale,
+        created_via: artist_row.created_via,
     })
 }
 
