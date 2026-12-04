@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            SELECT\n                id as \"id: _\",\n                canonical_name,\n                normalized_name,\n                default_locale,\n                avatar_url,\n                avatar_license,\n                avatar_attribution,\n                status,\n                merged_into_id as \"merged_into_id: _\",\n                song_count,\n                created_via,\n                create_time,\n                update_time\n            FROM origin_artists\n            WHERE (($1::smallint IS NULL AND status != $2) OR status = $1)\n                AND ($3::bigint IS NULL OR id < $3)\n            ORDER BY id DESC\n            LIMIT $4",
+  "query": "\n            SELECT\n                id as \"id: _\",\n                canonical_title,\n                normalized_title,\n                default_locale,\n                release_year,\n                reference_url,\n                status,\n                merged_into_id as \"merged_into_id: _\",\n                song_count,\n                created_via,\n                create_time,\n                update_time\n            FROM origin_works\n            WHERE (($1::smallint IS NULL AND status != $2) OR status = $1)\n                AND ($3::bigint IS NULL OR (song_count, id) < ($3, $4))\n            ORDER BY song_count DESC, id DESC\n            LIMIT $5",
   "describe": {
     "columns": [
       {
@@ -9,30 +9,30 @@
         "type_info": "Int8",
         "origin": {
           "Table": {
-            "table": "origin_artists",
+            "table": "origin_works",
             "name": "id"
           }
         }
       },
       {
         "ordinal": 1,
-        "name": "canonical_name",
+        "name": "canonical_title",
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "origin_artists",
-            "name": "canonical_name"
+            "table": "origin_works",
+            "name": "canonical_title"
           }
         }
       },
       {
         "ordinal": 2,
-        "name": "normalized_name",
+        "name": "normalized_title",
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "origin_artists",
-            "name": "normalized_name"
+            "table": "origin_works",
+            "name": "normalized_title"
           }
         }
       },
@@ -42,106 +42,95 @@
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "origin_artists",
+            "table": "origin_works",
             "name": "default_locale"
           }
         }
       },
       {
         "ordinal": 4,
-        "name": "avatar_url",
-        "type_info": "Text",
+        "name": "release_year",
+        "type_info": "Int2",
         "origin": {
           "Table": {
-            "table": "origin_artists",
-            "name": "avatar_url"
+            "table": "origin_works",
+            "name": "release_year"
           }
         }
       },
       {
         "ordinal": 5,
-        "name": "avatar_license",
+        "name": "reference_url",
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "origin_artists",
-            "name": "avatar_license"
+            "table": "origin_works",
+            "name": "reference_url"
           }
         }
       },
       {
         "ordinal": 6,
-        "name": "avatar_attribution",
-        "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "origin_artists",
-            "name": "avatar_attribution"
-          }
-        }
-      },
-      {
-        "ordinal": 7,
         "name": "status",
         "type_info": "Int2",
         "origin": {
           "Table": {
-            "table": "origin_artists",
+            "table": "origin_works",
             "name": "status"
           }
         }
       },
       {
-        "ordinal": 8,
+        "ordinal": 7,
         "name": "merged_into_id: _",
         "type_info": "Int8",
         "origin": {
           "Table": {
-            "table": "origin_artists",
+            "table": "origin_works",
             "name": "merged_into_id"
           }
         }
       },
       {
-        "ordinal": 9,
+        "ordinal": 8,
         "name": "song_count",
         "type_info": "Int8",
         "origin": {
           "Table": {
-            "table": "origin_artists",
+            "table": "origin_works",
             "name": "song_count"
           }
         }
       },
       {
-        "ordinal": 10,
+        "ordinal": 9,
         "name": "created_via",
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "origin_artists",
+            "table": "origin_works",
             "name": "created_via"
           }
         }
       },
       {
-        "ordinal": 11,
+        "ordinal": 10,
         "name": "create_time",
         "type_info": "Timestamptz",
         "origin": {
           "Table": {
-            "table": "origin_artists",
+            "table": "origin_works",
             "name": "create_time"
           }
         }
       },
       {
-        "ordinal": 12,
+        "ordinal": 11,
         "name": "update_time",
         "type_info": "Timestamptz",
         "origin": {
           "Table": {
-            "table": "origin_artists",
+            "table": "origin_works",
             "name": "update_time"
           }
         }
@@ -151,6 +140,7 @@
       "Left": [
         "Int2",
         "Int2",
+        "Int8",
         "Int8",
         "Int8"
       ]
@@ -162,7 +152,6 @@
       true,
       true,
       true,
-      true,
       false,
       true,
       false,
@@ -171,5 +160,5 @@
       false
     ]
   },
-  "hash": "d1f4222b24b9166166f0736a45ed8dbfd1062d75793d617c2aa8c0159500983a"
+  "hash": "6934a02de40de8d02ab621ccc79465b3890ca3a0c4b9948aa41ee78290e6c44b"
 }

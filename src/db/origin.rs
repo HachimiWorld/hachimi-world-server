@@ -367,20 +367,23 @@ impl<'e> OriginArtistDao {
             .await
     }
 
-    pub async fn list_cursor(
+    /// Ordered by `song_count` descending, then `id` descending; `before` is the `(song_count, id)` of the
+    /// last row of the previous page.
+    pub async fn list_cursor_by_song_count(
         executor: impl PgExecutor<'e>,
         status: Option<i16>,
-        before_id: Option<OriginArtistId>,
+        before: Option<(i64, OriginArtistId)>,
         limit: i64,
     ) -> sqlx::Result<Vec<OriginArtist>> {
         query_origin_artists!(
             "WHERE (($1::smallint IS NULL AND status != $2) OR status = $1)
-                AND ($3::bigint IS NULL OR id < $3)
-            ORDER BY id DESC
-            LIMIT $4",
+                AND ($3::bigint IS NULL OR (song_count, id) < ($3, $4))
+            ORDER BY song_count DESC, id DESC
+            LIMIT $5",
             status,
             STATUS_MERGED,
-            before_id.map(|x| x.0),
+            before.map(|(count, _)| count),
+            before.map(|(_, id)| id.0),
             limit,
         )
         .fetch_all(executor)
@@ -758,20 +761,23 @@ impl<'e> OriginWorkDao {
             .await
     }
 
-    pub async fn list_cursor(
+    /// Ordered by `song_count` descending, then `id` descending; `before` is the `(song_count, id)` of the
+    /// last row of the previous page.
+    pub async fn list_cursor_by_song_count(
         executor: impl PgExecutor<'e>,
         status: Option<i16>,
-        before_id: Option<OriginWorkId>,
+        before: Option<(i64, OriginWorkId)>,
         limit: i64,
     ) -> sqlx::Result<Vec<OriginWork>> {
         query_origin_works!(
             "WHERE (($1::smallint IS NULL AND status != $2) OR status = $1)
-                AND ($3::bigint IS NULL OR id < $3)
-            ORDER BY id DESC
-            LIMIT $4",
+                AND ($3::bigint IS NULL OR (song_count, id) < ($3, $4))
+            ORDER BY song_count DESC, id DESC
+            LIMIT $5",
             status,
             STATUS_MERGED,
-            before_id.map(|x| x.0),
+            before.map(|(count, _)| count),
+            before.map(|(_, id)| id.0),
             limit,
         )
         .fetch_all(executor)

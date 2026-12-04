@@ -1930,15 +1930,15 @@ pub async fn list_works_for_contributor(
             "status must be 0, 1, or 2".to_string(),
         )));
     }
-    let before_id = parse_cursor_id(cursor)?.map(OriginWorkId);
+    let before = parse_song_count_cursor(cursor)?.map(|(count, id)| (count, OriginWorkId(id)));
     let limit = limit.clamp(1, 50);
-    let mut works = OriginWorkDao::list_cursor(pool, status, before_id, limit + 1).await?;
+    let mut works = OriginWorkDao::list_cursor_by_song_count(pool, status, before, limit + 1).await?;
     let has_more = works.len() as i64 > limit;
     if has_more {
         works.truncate(limit as usize);
     }
     let next_cursor = if has_more {
-        works.last().map(|w| w.id.0.to_string())
+        works.last().map(|w| format!("{}_{}", w.song_count, w.id.0))
     } else {
         None
     };
@@ -1962,15 +1962,15 @@ pub async fn list_artists_for_contributor(
             "status must be 0, 1, or 2".to_string(),
         )));
     }
-    let before_id = parse_cursor_id(cursor)?.map(OriginArtistId);
+    let before = parse_song_count_cursor(cursor)?.map(|(count, id)| (count, OriginArtistId(id)));
     let limit = limit.clamp(1, 50);
-    let mut artists = OriginArtistDao::list_cursor(pool, status, before_id, limit + 1).await?;
+    let mut artists = OriginArtistDao::list_cursor_by_song_count(pool, status, before, limit + 1).await?;
     let has_more = artists.len() as i64 > limit;
     if has_more {
         artists.truncate(limit as usize);
     }
     let next_cursor = if has_more {
-        artists.last().map(|a| a.id.0.to_string())
+        artists.last().map(|a| format!("{}_{}", a.song_count, a.id.0))
     } else {
         None
     };
@@ -2304,6 +2304,21 @@ pub async fn resolve_or_create_legacy_origins_tx(
     }
 
     Ok(outcome)
+}
+
+/// Cursor of the contributor lists: `"{song_count}_{id}"` of the last item of the previous page.
+fn parse_song_count_cursor(cursor: Option<&str>) -> ServiceResult<Option<(i64, i64)>, OriginError> {
+    let Some(raw) = cursor else {
+        return Ok(None);
+    };
+    let invalid = || ServiceError::BusinessError(OriginError::InvalidCursor);
+    let (count, id) = raw.split_once('_').ok_or_else(invalid)?;
+    let count = count.parse::<i64>().map_err(|_| invalid())?;
+    let id = id.parse::<i64>().map_err(|_| invalid())?;
+    if count < 0 || id <= 0 {
+        return Err(invalid());
+    }
+    Ok(Some((count, id)))
 }
 
 fn parse_cursor_id(cursor: Option<&str>) -> ServiceResult<Option<i64>, OriginError> {

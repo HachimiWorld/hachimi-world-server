@@ -3787,6 +3787,20 @@ async fn test_search_ranks_verified_first_and_hides_empty_unverified() {
         let hits = wait_for_work_search_hit(&env, &word, verified).await;
         let ids: Vec<OriginWorkId> = hits.items.iter().map(|w| w.id).collect();
         assert_eq!(ids, vec![verified, with_song], "verified first, empty unverified hidden: {empty_unverified:?}");
+
+        // The contributor queue puts entries with more songs first, though the empty one is newer.
+        let queue: WorkCursorListResp = env
+            .api
+            .get_query(
+                "/origin/work/list",
+                &ContributorListReq { status: Some(STATUS_UNVERIFIED), cursor: None, limit: Some(50) },
+            )
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+        let pos = |id: OriginWorkId| queue.items.iter().position(|w| w.id == id).unwrap();
+        assert!(pos(with_song) < pos(empty_unverified));
     })
     .await;
 }
