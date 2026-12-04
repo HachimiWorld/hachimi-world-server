@@ -14,6 +14,9 @@ pub struct ExternalSearchRawItem {
     pub reference_url: Option<String>,
     /// All work external IDs already known at search time (used for local deduplication).
     pub candidate_external_ids: Vec<(String, String)>,
+    /// The provider's note telling same-named entries apart, such as "live" on MusicBrainz.
+    #[serde(default)]
+    pub disambiguation: Option<String>,
 }
 
 #[derive(Debug, Clone)]

@@ -687,6 +687,56 @@ impl<'e> OriginArtistDao {
         .await
     }
 
+    pub async fn list_by_merged_into_ids(
+        executor: impl PgExecutor<'e>,
+        ids: &[OriginArtistId],
+    ) -> sqlx::Result<Vec<OriginArtist>> {
+        if ids.is_empty() {
+            return Ok(vec![]);
+        }
+        query_origin_artists!("WHERE merged_into_id = ANY($1)", ids as &[OriginArtistId])
+            .fetch_all(executor)
+            .await
+    }
+
+    /// Deletes the artists with their names and external IDs. Rows still linked to a work are kept.
+    pub async fn delete_unlinked_by_ids(
+        tx: &mut PgTransaction<'e>,
+        ids: &[OriginArtistId],
+    ) -> sqlx::Result<Vec<OriginArtistId>> {
+        if ids.is_empty() {
+            return Ok(vec![]);
+        }
+        let deleted = sqlx::query!(
+            r#"DELETE FROM origin_artists a
+            WHERE a.id = ANY($1)
+                AND NOT EXISTS (SELECT 1 FROM origin_work_artists wa WHERE wa.artist_id = a.id)
+            RETURNING a.id as "id: OriginArtistId""#,
+            ids as &[OriginArtistId],
+        )
+        .fetch_all(&mut **tx)
+        .await?
+        .into_iter()
+        .map(|r| r.id)
+        .collect::<Vec<_>>();
+        if deleted.is_empty() {
+            return Ok(deleted);
+        }
+        sqlx::query!(
+            "DELETE FROM origin_artist_names WHERE artist_id = ANY($1)",
+            &deleted as &[OriginArtistId],
+        )
+        .execute(&mut **tx)
+        .await?;
+        sqlx::query!(
+            "DELETE FROM origin_artist_external_ids WHERE artist_id = ANY($1)",
+            &deleted as &[OriginArtistId],
+        )
+        .execute(&mut **tx)
+        .await?;
+        Ok(deleted)
+    }
+
     pub async fn list_external_ids_by_artist_ids(
         executor: impl PgExecutor<'e>,
         artist_ids: &[OriginArtistId],
@@ -1090,6 +1140,18 @@ impl<'e> OriginWorkDao {
         )
         .fetch_all(executor)
         .await
+    }
+
+    pub async fn list_artist_links_by_artist_ids(
+        executor: impl PgExecutor<'e>,
+        artist_ids: &[OriginArtistId],
+    ) -> sqlx::Result<Vec<OriginWorkArtist>> {
+        if artist_ids.is_empty() {
+            return Ok(vec![]);
+        }
+        query_origin_work_artists!("WHERE artist_id = ANY($1)", artist_ids as &[OriginArtistId])
+            .fetch_all(executor)
+            .await
     }
 
     pub async fn list_work_ids_by_artist_id(

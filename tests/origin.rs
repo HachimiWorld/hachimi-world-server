@@ -67,22 +67,50 @@ async fn spawn_mock_external_server() -> (String, tokio::task::JoinHandle<()>) {
                         _ => json!({ "recordings": [] }),
                     });
                 }
+                // Search: only a field-aware query finds anything, and the same song comes
+                // back once per release so the server has to fold them.
+                let query = q.get("query").cloned().unwrap_or_default();
+                if !query.contains("+(recording:千本桜 OR artist:千本桜)") {
+                    return Json(json!({ "recordings": [] }));
+                }
+                let credit = json!([{
+                    "name": "黒うさP",
+                    "artist": { "id": "art-mb-1", "name": "黒うさP" }
+                }]);
                 Json(json!({
-                    "recordings": [{
-                        "id": "rec-mb-1",
-                        "title": "千本桜",
-                        "first-release-date": "2011-09-17",
-                        "isrcs": ["JPVI01100001"],
-                        "artist-credit": [{
-                            "name": "黒うさP",
-                            "artist": { "id": "art-mb-1", "name": "黒うさP" }
-                        }],
-                        "relations": [{
-                            "target-type": "work",
-                            "type": "performance",
-                            "work": { "id": "work-mb-1", "title": "千本桜" }
-                        }]
-                    }]
+                    "recordings": [
+                        {
+                            "id": "rec-mb-1-live",
+                            "title": "千本桜",
+                            "disambiguation": "live",
+                            "first-release-date": "2010-01-01",
+                            "artist-credit": credit
+                        },
+                        {
+                            "id": "rec-mb-1",
+                            "title": "千本桜",
+                            "first-release-date": "2011-09-17",
+                            "isrcs": ["JPVI01100001"],
+                            "artist-credit": credit,
+                            "relations": [{
+                                "target-type": "work",
+                                "type": "performance",
+                                "work": { "id": "work-mb-1", "title": "千本桜" }
+                            }]
+                        },
+                        {
+                            "id": "rec-mb-1-album",
+                            "title": "千本桜",
+                            "first-release-date": "2012-03-01",
+                            "artist-credit": credit
+                        },
+                        {
+                            "id": "rec-mb-1-remix",
+                            "title": "千本桜 (Remix)",
+                            "first-release-date": "2013-01-01",
+                            "artist-credit": credit
+                        }
+                    ]
                 }))
             }),
         )
@@ -1326,9 +1354,12 @@ async fn test_external_import_dedup_and_wikidata_avatar_enrichment() {
             .parse_resp()
             .await
             .unwrap();
-        assert_eq!(mb_search_1.items.len(), 1);
+        // The live and album recordings fold into the earliest plain one; the remix stays apart.
+        assert_eq!(mb_search_1.items.len(), 2);
         assert_eq!(mb_search_1.items[0].external_id, "rec-mb-1");
+        assert_eq!(mb_search_1.items[0].disambiguation, None);
         assert_eq!(mb_search_1.items[0].local_work_id, None);
+        assert_eq!(mb_search_1.items[1].title, "千本桜 (Remix)");
 
         // Import MusicBrainz recording -> verified work + Chinese alias preferred
         let mb_work: OriginWorkDetail = env
@@ -3575,11 +3606,14 @@ async fn test_link_external_adopts_external_title_and_artists_for_unverified_wor
         // The external entry decides the title; the typed one stays as an alias.
         assert_eq!(linked.work.canonical_title, "Adopt Song");
         assert!(linked.names.iter().any(|n| n.name == "《Adopt Song》"));
-        // ...and the artists: the typed combination leaves the work, but is not deleted.
+        // ...and the artists: the typed combination leaves the work and, now empty, is deleted.
         let names: Vec<&str> = linked.work.artists.iter().map(|a| a.canonical_name.as_str()).collect();
         assert_eq!(names, vec!["Adopt Artist", "Adopt Guest"]);
         assert!(linked.work.artists.iter().all(|a| a.id != typed_artist && a.song_count == 1));
-        assert_eq!(get_artist(&env, typed_artist).await.artist.song_count, 0);
+        assert_is_err(
+            env.api.get_query("/origin/artist/detail", &IdQueryReq { id: typed_artist.0 }).await,
+        )
+        .await;
         // Still unverified, and the song keeps its work.
         assert_eq!(linked.work.status, STATUS_UNVERIFIED);
         assert_eq!(linked.work.song_count, 1);
@@ -3609,6 +3643,62 @@ async fn test_link_external_adopts_external_title_and_artists_for_unverified_wor
         assert_eq!(linked.work.canonical_title, "《Kept Song》");
         let names: Vec<&str> = linked.work.artists.iter().map(|a| a.canonical_name.as_str()).collect();
         assert_eq!(names, vec!["Kept Artist", "Other Artist"]);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_editing_work_artists_deletes_only_empty_unverified_artists() {
+    with_test_environment(|mut env| async move {
+        let contributor = with_test_contributor_user(&mut env).await;
+        let contrib_tok = contributor.token.access_token.clone();
+
+        let song_id = approve_legacy_song(&mut env, &contrib_tok, "Edit Song", Some("edit typo")).await;
+        let wid = song_origin_work_id(&env, song_id).await.unwrap();
+        let typo = get_work(&env, wid).await.work.artists[0].id;
+        // The same typed artist on a second work keeps it alive when the first drops it.
+        let other_song = approve_legacy_song(&mut env, &contrib_tok, "Other Edit Song", Some("edit typo")).await;
+        let other_wid = song_origin_work_id(&env, other_song).await.unwrap();
+        assert_eq!(get_work(&env, other_wid).await.work.artists[0].id, typo);
+
+        env.api.set_token(contrib_tok.clone());
+        let real: OriginArtistDetail = env
+            .api
+            .post(
+                "/origin/artist/create",
+                &ArtistCreateReq { canonical_name: "Edit Real".to_string(), default_locale: None, names: vec![] },
+            )
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+        assert_is_ok(env.api.post("/origin/artist/verify", &IdBodyReq { id: real.artist.id.0 }).await).await;
+        let update = |id: OriginWorkId, title: &str, artist_ids: Vec<OriginArtistId>| WorkUpdateReq {
+            id,
+            canonical_title: title.to_string(),
+            default_locale: None,
+            release_year: None,
+            reference_url: None,
+            names: None,
+            artist_ids: Some(artist_ids),
+        };
+
+        assert_is_ok(env.api.post("/origin/work/update", &update(wid, "Edit Song", vec![real.artist.id])).await).await;
+        assert_eq!(get_artist(&env, typo).await.artist.song_count, 1);
+
+        assert_is_ok(
+            env.api.post("/origin/work/update", &update(other_wid, "Other Edit Song", vec![real.artist.id])).await,
+        )
+        .await;
+        assert_is_err(
+            env.api.get_query("/origin/artist/detail", &IdQueryReq { id: typo.0 }).await,
+        )
+        .await;
+
+        // A verified artist stays even with no work left.
+        assert_is_ok(env.api.post("/origin/work/update", &update(wid, "Edit Song", vec![])).await).await;
+        assert_is_ok(env.api.post("/origin/work/update", &update(other_wid, "Other Edit Song", vec![])).await).await;
+        assert_eq!(get_artist(&env, real.artist.id).await.artist.status, STATUS_VERIFIED);
     })
     .await;
 }

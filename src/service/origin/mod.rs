@@ -25,7 +25,7 @@ use itertools::Itertools;
 use redis::AsyncTypedCommands;
 use serde::{Deserialize, Serialize};
 use sqlx::{PgConnection, PgPool, PgTransaction};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use tracing::{info, warn};
 
 const PRIORITY_WORK_PROVIDERS: &[&str] = &[
@@ -193,6 +193,8 @@ pub struct ExternalSearchCandidate {
     pub release_year: Option<i16>,
     pub reference_url: Option<String>,
     pub local_work_id: Option<OriginWorkId>,
+    /// The provider's note telling same-named entries apart, such as "live". @since 261204
+    pub disambiguation: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
@@ -684,6 +686,7 @@ pub async fn search_external(
                 release_year: item.release_year,
                 reference_url: item.reference_url,
                 local_work_id,
+                disambiguation: item.disambiguation,
             }
         })
         .collect();
@@ -1182,6 +1185,9 @@ async fn import_external_work(
         let touched: Vec<OriginArtistId> =
             previous_artists.iter().chain(artist_ids.iter()).copied().unique().collect();
         recount_works_and_artists(&mut tx, &[existing_id], &touched, now).await?;
+        let detached: Vec<OriginArtistId> =
+            previous_artists.iter().copied().filter(|a| !artist_ids.contains(a)).collect();
+        delete_orphan_artists_tx(&mut tx, &detached).await?;
         (existing_id, true)
     } else {
         let new_wid = OriginWorkDao::insert(
@@ -1721,6 +1727,7 @@ pub async fn update_work(state: &AppState, input: UpdateWorkInput) -> ServiceRes
 
     let affected_artists: Vec<OriginArtistId> = affected_artists.into_iter().unique().collect();
     recount_works_and_artists(&mut tx, &[canonical_id], &affected_artists, now).await?;
+    delete_orphan_artists_tx(&mut tx, &affected_artists).await?;
     let song_ids = SongOriginQueryDao::list_song_ids_by_work_id(&mut *tx, canonical_id).await?;
     tx.commit().await?;
 
@@ -1997,6 +2004,46 @@ pub async fn recount_works_and_artists(
         OriginArtistDao::update_song_count(&mut **tx, artist_id, count, now).await?;
     }
     Ok(())
+}
+
+/// Deletes the unverified artists among `detached` that no work, external ID or merged
+/// artist refers to any more. Called after a change takes artists off a work, so a typed
+/// name that an external entry replaced does not linger as an empty entry.
+/// Returns the deleted IDs; the caller refreshes the search index for them.
+async fn delete_orphan_artists_tx(
+    tx: &mut PgTransaction<'_>,
+    detached: &[OriginArtistId],
+) -> anyhow::Result<Vec<OriginArtistId>> {
+    let mut ids: Vec<OriginArtistId> = detached.iter().copied().unique().collect();
+    if ids.is_empty() {
+        return Ok(vec![]);
+    }
+    ids.sort_by_key(|id| id.0);
+    OriginArtistDao::lock_by_ids(tx, &ids).await?;
+
+    let linked: HashSet<OriginArtistId> = OriginWorkDao::list_artist_links_by_artist_ids(&mut **tx, &ids)
+        .await?
+        .into_iter()
+        .map(|l| l.artist_id)
+        .collect();
+    let with_external: HashSet<OriginArtistId> = OriginArtistDao::list_external_ids_by_artist_ids(&mut **tx, &ids)
+        .await?
+        .into_iter()
+        .map(|e| e.artist_id)
+        .collect();
+    let merge_targets: HashSet<OriginArtistId> = OriginArtistDao::list_by_merged_into_ids(&mut **tx, &ids)
+        .await?
+        .into_iter()
+        .filter_map(|a| a.merged_into_id)
+        .collect();
+    let orphans: Vec<OriginArtistId> = OriginArtistDao::list_by_ids(&mut **tx, &ids)
+        .await?
+        .into_iter()
+        .filter(|a| a.status == STATUS_UNVERIFIED)
+        .map(|a| a.id)
+        .filter(|id| !linked.contains(id) && !with_external.contains(id) && !merge_targets.contains(id))
+        .collect();
+    Ok(OriginArtistDao::delete_unlinked_by_ids(tx, &orphans).await?)
 }
 
 pub async fn refresh_origin_search(

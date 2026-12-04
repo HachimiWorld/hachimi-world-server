@@ -28,6 +28,8 @@ pub struct MbRecording {
     pub isrcs: Vec<String>,
     #[serde(default)]
     pub relations: Vec<MbRelation>,
+    #[serde(default)]
+    pub disambiguation: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -136,25 +138,33 @@ impl MusicBrainzClient {
         })
     }
 
+    /// Runs a Lucene `query` against the recording index. MusicBrainz answers 503 when it is
+    /// busy, which happens often enough that one retry after a short pause is worth it.
     pub async fn search_recordings(&self, query: &str, limit: usize) -> anyhow::Result<Vec<MbRecording>> {
-        self.pacer.wait().await;
         let url = format!("{}/recording", self.base_url);
-        let resp = self
-            .http
-            .get(url)
-            .query(&[
-                ("query", query),
-                ("limit", &limit.clamp(1, 25).to_string()),
-                ("fmt", "json"),
-            ])
-            .send()
-            .await
-            .context("MusicBrainz search request failed")?;
-        if !resp.status().is_success() {
-            anyhow::bail!("MusicBrainz search returned status {}", resp.status());
+        let limit = limit.clamp(1, 100).to_string();
+        let mut retried = false;
+        loop {
+            self.pacer.wait().await;
+            let resp = self
+                .http
+                .get(&url)
+                .query(&[("query", query), ("limit", limit.as_str()), ("fmt", "json")])
+                .send()
+                .await
+                .context("MusicBrainz search request failed")?;
+            let status = resp.status();
+            if status == reqwest::StatusCode::SERVICE_UNAVAILABLE && !retried {
+                retried = true;
+                tokio::time::sleep(Duration::from_millis(1500)).await;
+                continue;
+            }
+            if !status.is_success() {
+                anyhow::bail!("MusicBrainz search returned status {status}");
+            }
+            let body: MbRecordingSearchResp = resp.json().await?;
+            return Ok(body.recordings);
         }
-        let body: MbRecordingSearchResp = resp.json().await?;
-        Ok(body.recordings)
     }
 
     pub async fn get_recording(&self, mbid: &str) -> anyhow::Result<Option<MbRecording>> {

@@ -136,6 +136,7 @@ impl ExternalOriginProvider for VocaDbProvider {
                     release_year: parse_release_year(song.publish_date.as_deref()),
                     reference_url: sanitize_https_url(reference_url),
                     candidate_external_ids,
+                    disambiguation: None,
                 }
             })
             .collect();
