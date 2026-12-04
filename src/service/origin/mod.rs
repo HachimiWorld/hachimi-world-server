@@ -15,7 +15,7 @@ use crate::search::origin_artist::OriginArtistSearchQuery;
 use crate::search::origin_work::OriginWorkSearchQuery;
 use crate::service::errors::{ServiceError, ServiceResult};
 use crate::service::origin::avatar::spawn_artist_enrichment;
-use crate::service::origin::external::adapter::{ExternalFetchError, ExternalImportBundle};
+use crate::service::origin::external::adapter::{ExternalArtistBundle, ExternalFetchError, ExternalImportBundle};
 use crate::service::song::{self as song_service, PublicSongDetail};
 use crate::util::IsBlank;
 use crate::web::result::{CommonError, WebError};
@@ -39,6 +39,8 @@ const PRIORITY_WORK_PROVIDERS: &[&str] = &[
 ];
 
 const PRIORITY_ARTIST_PROVIDERS: &[&str] = &["mb_artist", "vocadb_artist", "wikidata"];
+/// `source` of a name someone typed that an external entry later replaced as the canonical one.
+const NAME_SOURCE_TYPED: &str = "typed";
 
 pub const ORIGIN_MERGE_LOCK_KEY: i64 = 0x4857_4F52_4947_494Eu64 as i64;
 
@@ -774,6 +776,7 @@ async fn merge_bundle_into_existing_work_tx(
     bundle: &ExternalImportBundle,
     artist_ids: &[OriginArtistId],
     source_label: &str,
+    adopt_external: bool,
     now: chrono::DateTime<Utc>,
 ) -> anyhow::Result<()> {
     let ext_rows: Vec<OriginWorkExternalId> = bundle
@@ -814,7 +817,41 @@ async fn merge_bundle_into_existing_work_tx(
                 sort_order: idx as i32,
             })
             .collect();
-        OriginWorkDao::insert_artists_ignore(tx, &work_artist_rows).await?;
+        if adopt_external {
+            // The typed artists the external ones didn't match leave the work; the artists themselves stay.
+            OriginWorkDao::replace_artists(tx, work_id, &work_artist_rows).await?;
+        } else {
+            OriginWorkDao::insert_artists_ignore(tx, &work_artist_rows).await?;
+        }
+    }
+
+    if adopt_external && let Some(work) = OriginWorkDao::get_by_id(&mut **tx, work_id).await? {
+        // The typed title stays findable as an alias.
+        OriginWorkDao::insert_names_ignore(
+            tx,
+            &[OriginWorkName {
+                id: 0,
+                work_id,
+                locale: None,
+                name: work.canonical_title.clone(),
+                normalized_name: work.normalized_title.clone(),
+                is_primary: false,
+                source: NAME_SOURCE_TYPED.to_string(),
+            }],
+        )
+        .await?;
+        OriginWorkDao::update_metadata_by_id(
+            &mut **tx,
+            work_id,
+            &bundle.canonical_title,
+            &normalize_origin_key(&bundle.canonical_title),
+            bundle.default_locale.as_deref().or(work.default_locale.as_deref()),
+            bundle.release_year.or(work.release_year),
+            bundle.reference_url.as_deref().or(work.reference_url.as_deref()),
+            now,
+        )
+        .await?;
+        return Ok(());
     }
 
     if let Some(mut work) = OriginWorkDao::get_by_id(&mut **tx, work_id).await? {
@@ -844,6 +881,46 @@ async fn merge_bundle_into_existing_work_tx(
         }
     }
 
+    Ok(())
+}
+
+/// Renames an unverified artist to the external artist it was matched with, keeping the typed name as an
+/// alias. Verified artists, and names that already agree, are left alone.
+async fn adopt_external_artist_name_tx(
+    tx: &mut PgTransaction<'_>,
+    artist_id: OriginArtistId,
+    bundle: &ExternalArtistBundle,
+    now: chrono::DateTime<Utc>,
+) -> anyhow::Result<()> {
+    let Some(artist) = OriginArtistDao::get_by_id(&mut **tx, artist_id).await? else {
+        return Ok(());
+    };
+    if artist.status != STATUS_UNVERIFIED || artist.canonical_name == bundle.canonical_name {
+        return Ok(());
+    }
+    OriginArtistDao::insert_names_ignore(
+        tx,
+        &[OriginArtistName {
+            id: 0,
+            artist_id,
+            locale: None,
+            name: artist.canonical_name.clone(),
+            normalized_name: artist.normalized_name.clone(),
+            is_primary: false,
+            source: NAME_SOURCE_TYPED.to_string(),
+        }],
+    )
+    .await?;
+    OriginArtistDao::update_metadata_by_id(
+        &mut **tx,
+        artist_id,
+        &bundle.canonical_name,
+        &normalize_origin_key(&bundle.canonical_name),
+        bundle.default_locale.as_deref().or(artist.default_locale.as_deref()),
+        false,
+        now,
+    )
+    .await?;
     Ok(())
 }
 
@@ -959,6 +1036,25 @@ async fn import_external_work(
             matched_works.first().copied()
         }
     };
+    // An unverified work holds only what someone typed (a legacy fallback, the backfill or a user's own
+    // entry), so the external entry it lands on decides its title and artists; a verified work only gains
+    // what it lacks.
+    let adopt_external = match existing_work_id {
+        Some(wid) => {
+            OriginWorkDao::lock_by_ids(&mut tx, &[wid]).await?;
+            OriginWorkDao::get_by_id(&mut *tx, wid).await?.is_some_and(|w| w.status == STATUS_UNVERIFIED)
+        }
+        None => false,
+    };
+    let previous_artists: Vec<OriginArtistId> = match existing_work_id {
+        Some(wid) => OriginWorkDao::list_artists_by_work_ids(&mut *tx, &[wid])
+            .await?
+            .into_iter()
+            .map(|l| l.artist_id)
+            .collect(),
+        None => Vec::new(),
+    };
+
     // When the bundle lands on an existing work, an external artist without an external-ID match is attached
     // to the work's own artist of the same name (if exactly one) rather than created as a namesake.
     let existing_work_artists = match existing_work_id {
@@ -1017,6 +1113,9 @@ async fn import_external_work(
                 })
                 .collect();
             OriginArtistDao::insert_names_ignore(&mut tx, &name_rows).await?;
+            if adopt_external {
+                adopt_external_artist_name_tx(&mut tx, existing_aid, artist_bundle, now).await?;
+            }
             existing_aid
         } else {
             let new_artist = OriginArtist {
@@ -1075,9 +1174,14 @@ async fn import_external_work(
             &bundle,
             &artist_ids,
             provider_id,
+            adopt_external,
             now,
         )
         .await?;
+        // Artists the work gained or lost change their derived counts.
+        let touched: Vec<OriginArtistId> =
+            previous_artists.iter().chain(artist_ids.iter()).copied().unique().collect();
+        recount_works_and_artists(&mut tx, &[existing_id], &touched, now).await?;
         (existing_id, true)
     } else {
         let new_wid = OriginWorkDao::insert(
@@ -1142,7 +1246,8 @@ async fn import_external_work(
 
     tx.commit().await?;
 
-    let unique_artist_ids: Vec<OriginArtistId> = artist_ids.into_iter().unique().collect();
+    let unique_artist_ids: Vec<OriginArtistId> =
+        artist_ids.into_iter().chain(previous_artists).unique().collect();
     if let Err(e) =
         search::origin_artist::add_or_replace_documents(&state.meilisearch, &state.sql_pool, &unique_artist_ids).await
     {

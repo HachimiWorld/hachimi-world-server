@@ -546,6 +546,43 @@ async fn spawn_mock_external_server() -> (String, tokio::task::JoinHandle<()>) {
                             "webLinks": []
                         })),
                     ),
+                    // Targets of the authoritative link on unverified works
+                    4102 => (
+                        StatusCode::OK,
+                        Json(json!({
+                            "id": 4102,
+                            "name": "Adopt Song",
+                            "songType": "Original",
+                            "artists": [
+                                { "categories": "Producer", "isSupport": false, "name": "Adopt Artist", "artist": { "id": 2202, "name": "Adopt Artist" } },
+                                { "categories": "Producer", "isSupport": false, "name": "Adopt Guest", "artist": { "id": 2203, "name": "Adopt Guest" } }
+                            ],
+                            "pvs": [],
+                            "webLinks": []
+                        })),
+                    ),
+                    4103 => (
+                        StatusCode::OK,
+                        Json(json!({
+                            "id": 4103,
+                            "name": "Case Song",
+                            "songType": "Original",
+                            "artists": [{ "categories": "Producer", "isSupport": false, "name": "Case Artist", "artist": { "id": 2204, "name": "Case Artist" } }],
+                            "pvs": [],
+                            "webLinks": []
+                        })),
+                    ),
+                    4104 => (
+                        StatusCode::OK,
+                        Json(json!({
+                            "id": 4104,
+                            "name": "Kept Song",
+                            "songType": "Original",
+                            "artists": [{ "categories": "Producer", "isSupport": false, "name": "Other Artist", "artist": { "id": 2205, "name": "Other Artist" } }],
+                            "pvs": [],
+                            "webLinks": []
+                        })),
+                    ),
                     // #5 same-title without shared external ID -> must NOT merge with rec-collision-mb
                     3003 => (
                         StatusCode::OK,
@@ -3511,6 +3548,67 @@ async fn test_link_external_binds_existing_work_and_rejects_conflict() {
                 .await,
         )
         .await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_link_external_adopts_external_title_and_artists_for_unverified_work() {
+    let (mock_base, _mock_handle) = spawn_mock_external_server().await;
+    with_test_environment_with(mock_test_options(&mock_base), |mut env| async move {
+        let contributor = with_test_contributor_user(&mut env).await;
+        let contrib_tok = contributor.token.access_token.clone();
+        let link = |work_id: OriginWorkId, external_id: &str| WorkLinkExternalReq {
+            work_id,
+            provider: "vocadb".to_string(),
+            external_id: external_id.to_string(),
+        };
+
+        // Typed text: the title in book-title marks, two artists written in one field.
+        let song_id = approve_legacy_song(&mut env, &contrib_tok, "《Adopt Song》", Some("adopt artist & guest")).await;
+        let wid = song_origin_work_id(&env, song_id).await.unwrap();
+        let typed_artist = get_work(&env, wid).await.work.artists[0].id;
+
+        env.api.set_token(contrib_tok.clone());
+        let linked: OriginWorkDetail =
+            env.api.post("/origin/work/link_external", &link(wid, "4102")).await.parse_resp().await.unwrap();
+        // The external entry decides the title; the typed one stays as an alias.
+        assert_eq!(linked.work.canonical_title, "Adopt Song");
+        assert!(linked.names.iter().any(|n| n.name == "《Adopt Song》"));
+        // ...and the artists: the typed combination leaves the work, but is not deleted.
+        let names: Vec<&str> = linked.work.artists.iter().map(|a| a.canonical_name.as_str()).collect();
+        assert_eq!(names, vec!["Adopt Artist", "Adopt Guest"]);
+        assert!(linked.work.artists.iter().all(|a| a.id != typed_artist && a.song_count == 1));
+        assert_eq!(get_artist(&env, typed_artist).await.artist.song_count, 0);
+        // Still unverified, and the song keeps its work.
+        assert_eq!(linked.work.status, STATUS_UNVERIFIED);
+        assert_eq!(linked.work.song_count, 1);
+        assert_eq!(song_origin_work_id(&env, song_id).await, Some(wid));
+
+        // A typed artist that matches the external one by name is kept and takes the external spelling.
+        let case_song = approve_legacy_song(&mut env, &contrib_tok, "case song", Some("case artist")).await;
+        let case_wid = song_origin_work_id(&env, case_song).await.unwrap();
+        let case_artist = get_work(&env, case_wid).await.work.artists[0].id;
+        env.api.set_token(contrib_tok.clone());
+        let linked: OriginWorkDetail =
+            env.api.post("/origin/work/link_external", &link(case_wid, "4103")).await.parse_resp().await.unwrap();
+        assert_eq!(linked.work.canonical_title, "Case Song");
+        assert_eq!(linked.work.artists.len(), 1);
+        assert_eq!(linked.work.artists[0].id, case_artist);
+        assert_eq!(linked.work.artists[0].canonical_name, "Case Artist");
+        let artist = get_artist(&env, case_artist).await;
+        assert!(artist.names.iter().any(|n| n.name == "case artist"));
+
+        // A verified work only gains what it lacks.
+        let kept_song = approve_legacy_song(&mut env, &contrib_tok, "《Kept Song》", Some("Kept Artist")).await;
+        let kept_wid = song_origin_work_id(&env, kept_song).await.unwrap();
+        env.api.set_token(contrib_tok.clone());
+        assert_is_ok(env.api.post("/origin/work/verify", &IdBodyReq { id: kept_wid.0 }).await).await;
+        let linked: OriginWorkDetail =
+            env.api.post("/origin/work/link_external", &link(kept_wid, "4104")).await.parse_resp().await.unwrap();
+        assert_eq!(linked.work.canonical_title, "《Kept Song》");
+        let names: Vec<&str> = linked.work.artists.iter().map(|a| a.canonical_name.as_str()).collect();
+        assert_eq!(names, vec!["Kept Artist", "Other Artist"]);
     })
     .await;
 }
