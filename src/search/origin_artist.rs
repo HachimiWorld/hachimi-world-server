@@ -145,9 +145,22 @@ async fn setup_search_index_with_name(
     index
         .set_searchable_attributes(["canonical_name", "names"])
         .await?;
-    index.set_filterable_attributes(["status"]).await?;
+    index.set_filterable_attributes(["status", "song_count"]).await?;
     index
         .set_sortable_attributes(["song_count", "create_time"])
+        .await?;
+    // Verified entries first among equally relevant hits, then the ones with more songs.
+    index
+        .set_ranking_rules([
+            "words",
+            "typo",
+            "proximity",
+            "attribute",
+            "sort",
+            "exactness",
+            "status:desc",
+            "song_count:desc",
+        ])
         .await?;
     Ok(index)
 }

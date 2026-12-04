@@ -818,7 +818,8 @@ async fn test_manual_create_search_detail_and_auto_verify_on_publish() {
     with_test_environment(|mut env| async move {
         let uploader = with_new_random_test_user(&mut env).await;
         let contributor = with_test_contributor_user(&mut env).await;
-        env.api.set_token(uploader.token.access_token.clone());
+        // Only contributors create entries by hand.
+        env.api.set_token(contributor.token.access_token.clone());
 
         let unique = uuid::Uuid::new_v4().simple().to_string();
         let artist_alias_ja = format!("KurousaAlias{unique}");
@@ -872,11 +873,6 @@ async fn test_manual_create_search_detail_and_auto_verify_on_publish() {
         assert_eq!(work.work.display_title, "千本樱");
         assert_eq!(work.work.artists.len(), 2);
 
-        // Local search matches non-zh aliases while returning zh-CN display title
-        let work_hits = wait_for_work_search_hit(&env, &work_alias_en, work.work.id).await;
-        assert_eq!(work_hits.items[0].display_title, "千本樱");
-        wait_for_artist_search_hit(&env, &artist_alias_ja, artist.artist.id).await;
-
         let artist_works: WorkCursorListResp = env
             .api
             .get_query(
@@ -895,6 +891,7 @@ async fn test_manual_create_search_detail_and_auto_verify_on_publish() {
         assert_eq!(artist_works.items[0].id, work.work.id);
 
         // Publish a derivative song referencing origin_work_id (no manual title/artist needed)
+        env.api.set_token(uploader.token.access_token.clone());
         let mut req = publish_template(&env).await;
         req.jmid = Some(unique_jmid());
         req.creation_info = CreationInfo {
@@ -954,6 +951,11 @@ async fn test_manual_create_search_detail_and_auto_verify_on_publish() {
             .unwrap();
         assert_eq!(artist_after.artist.status, STATUS_VERIFIED);
         assert_eq!(artist_after.artist.song_count, 1);
+
+        // Local search matches non-zh aliases while returning zh-CN display title
+        let work_hits = wait_for_work_search_hit(&env, &work_alias_en, work.work.id).await;
+        assert_eq!(work_hits.items[0].display_title, "千本樱");
+        wait_for_artist_search_hit(&env, &artist_alias_ja, artist.artist.id).await;
 
         // Public song detail snapshots title/artist and expands origin_work brief
         let song_detail: PublicSongDetail = env
@@ -1052,7 +1054,7 @@ async fn test_multi_origin_publish_and_legacy_free_text() {
     with_test_environment(|mut env| async move {
         let uploader = with_new_random_test_user(&mut env).await;
         let contributor = with_test_contributor_user(&mut env).await;
-        env.api.set_token(uploader.token.access_token.clone());
+        env.api.set_token(contributor.token.access_token.clone());
 
         let work_a: OriginWorkDetail = env
             .api
@@ -1092,6 +1094,7 @@ async fn test_multi_origin_publish_and_legacy_free_text() {
             .await
             .unwrap();
 
+        env.api.set_token(uploader.token.access_token.clone());
         // Publish mashup referencing two origin works via `origin_infos`
         let mut mashup_req = publish_template(&env).await;
         mashup_req.jmid = Some(unique_jmid());
@@ -1438,7 +1441,7 @@ async fn test_contributor_verify_update_and_merge() {
         let regular = with_new_random_test_user(&mut env).await;
         let contributor = with_test_contributor_user(&mut env).await;
 
-        env.api.set_token(regular.token.access_token.clone());
+        env.api.set_token(contributor.token.access_token.clone());
         let artist_src: OriginArtistDetail = env
             .api
             .post(
@@ -1505,7 +1508,17 @@ async fn test_contributor_verify_update_and_merge() {
             .await
             .unwrap();
 
-        // Non-contributor cannot verify/update/merge
+        env.api.set_token(regular.token.access_token.clone());
+        // Non-contributor cannot create/verify/merge
+        assert_is_err(
+            env.api
+                .post(
+                    "/origin/artist/create",
+                    &ArtistCreateReq { canonical_name: "Regular Artist".to_string(), default_locale: None, names: vec![] },
+                )
+                .await,
+        )
+        .await;
         assert_is_err(
             env.api
                 .post("/origin/work/verify", &IdBodyReq { id: work_src.work.id.0 })
@@ -1855,7 +1868,7 @@ async fn test_legacy_modify_preserves_multi_origins_and_new_client_can_replace()
     with_test_environment(|mut env| async move {
         let uploader = with_new_random_test_user(&mut env).await;
         let contributor = with_test_contributor_user(&mut env).await;
-        env.api.set_token(uploader.token.access_token.clone());
+        env.api.set_token(contributor.token.access_token.clone());
 
         let work_a: OriginWorkDetail = env
             .api
@@ -1894,6 +1907,7 @@ async fn test_legacy_modify_preserves_multi_origins_and_new_client_can_replace()
             .await
             .unwrap();
 
+        env.api.set_token(uploader.token.access_token.clone());
         let mut req = publish_template(&env).await;
         req.jmid = Some(unique_jmid());
         req.creation_info = CreationInfo {
@@ -2074,7 +2088,7 @@ async fn test_pending_review_canonicalizes_merged_work_on_approve() {
         let user2 = with_new_random_test_user(&mut env).await;
         let contributor = with_test_contributor_user(&mut env).await;
 
-        env.api.set_token(user1.token.access_token.clone());
+        env.api.set_token(contributor.token.access_token.clone());
         let work_a: OriginWorkDetail = env
             .api
             .post(
@@ -2112,6 +2126,7 @@ async fn test_pending_review_canonicalizes_merged_work_on_approve() {
             .await
             .unwrap();
 
+        env.api.set_token(user1.token.access_token.clone());
         // Song 1 published as original, approved, then queued as ModifyReq referencing work_a
         let mut req1 = publish_template(&env).await;
         req1.jmid = Some(unique_jmid());
@@ -2742,7 +2757,7 @@ async fn test_concurrent_approve_recounts_accurately() {
         let u2 = with_new_random_test_user(&mut env).await;
         let contributor = with_test_contributor_user(&mut env).await;
 
-        env.api.set_token(u1.token.access_token.clone());
+        env.api.set_token(contributor.token.access_token.clone());
         let work: OriginWorkDetail = env
             .api
             .post(
@@ -2763,6 +2778,7 @@ async fn test_concurrent_approve_recounts_accurately() {
             .unwrap();
         let artist_id = work.work.artists[0].id;
 
+        env.api.set_token(u1.token.access_token.clone());
         let mut r1 = publish_template(&env).await;
         r1.jmid = Some(unique_jmid());
         r1.creation_info = CreationInfo {
@@ -2839,10 +2855,9 @@ async fn test_concurrent_approve_recounts_accurately() {
 #[tokio::test]
 async fn test_merge_works_preserves_artists_and_canonical_title_alias() {
     with_test_environment(|mut env| async move {
-        let user = with_new_random_test_user(&mut env).await;
         let contributor = with_test_contributor_user(&mut env).await;
 
-        env.api.set_token(user.token.access_token.clone());
+        env.api.set_token(contributor.token.access_token.clone());
         let artist_a: OriginArtistDetail = env
             .api
             .post(
@@ -2934,10 +2949,9 @@ async fn test_merge_works_preserves_artists_and_canonical_title_alias() {
 #[tokio::test]
 async fn test_update_work_validates_url_preserves_omitted_fields_and_blocks_merge_resurrection() {
     with_test_environment(|mut env| async move {
-        let user = with_new_random_test_user(&mut env).await;
         let contributor = with_test_contributor_user(&mut env).await;
 
-        env.api.set_token(user.token.access_token.clone());
+        env.api.set_token(contributor.token.access_token.clone());
         let artist: OriginArtistDetail = env
             .api
             .post(
@@ -3125,6 +3139,7 @@ async fn test_contributor_list_and_legacy_hybrid_matching_fallback() {
         )
         .await;
 
+        env.api.set_token(contributor.token.access_token.clone());
         // Pre-seed a verified artist + work for read-only match & artist reuse
         let existing_artist: OriginArtistDetail = env
             .api
@@ -3499,13 +3514,11 @@ async fn test_link_external_binds_existing_work_and_rejects_conflict() {
 #[tokio::test]
 async fn test_legacy_fallback_leaves_ambiguous_names_unbound() {
     with_test_environment(|mut env| async move {
-        let user = with_new_random_test_user(&mut env).await;
         let contributor = with_test_contributor_user(&mut env).await;
-        let user_tok = user.token.access_token.clone();
         let contrib_tok = contributor.token.access_token.clone();
 
         // Two verified namesake artists
-        env.api.set_token(user_tok.clone());
+        env.api.set_token(contrib_tok.clone());
         let mut twins = Vec::new();
         for _ in 0..2 {
             let a: OriginArtistDetail = env
@@ -3623,12 +3636,11 @@ async fn test_legacy_fallback_entries_are_not_verified_by_later_matches() {
 #[tokio::test]
 async fn test_backfill_reuses_existing_entries_and_skips_ambiguous() {
     with_test_environment(|mut env| async move {
-        let user = with_new_random_test_user(&mut env).await;
         let contributor = with_test_contributor_user(&mut env).await;
         let contrib_tok = contributor.token.access_token.clone();
 
         // Existing entries: a verified work by "BF Artist", and two verified namesakes "BF Twin".
-        env.api.set_token(user.token.access_token.clone());
+        env.api.set_token(contrib_tok.clone());
         let create_artist = |name: &'static str| {
             let api = &env.api;
             async move {
@@ -3726,6 +3738,55 @@ async fn test_backfill_reuses_existing_entries_and_skips_ambiguous() {
         assert_eq!(fresh_after.work.status, STATUS_UNVERIFIED);
         assert_eq!(fresh_after.work.song_count, 2);
         assert_eq!(get_artist(&env, fresh_artist).await.artist.status, STATUS_UNVERIFIED);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_search_ranks_verified_first_and_hides_empty_unverified() {
+    with_test_environment(|mut env| async move {
+        let contributor = with_test_contributor_user(&mut env).await;
+        let contrib_tok = contributor.token.access_token.clone();
+        let unique = uuid::Uuid::new_v4().simple().to_string();
+        let word = format!("Rank{unique}");
+
+        // An unverified work with one public song, from the legacy fallback.
+        let sid = approve_legacy_song(&mut env, &contrib_tok, &format!("{word} Fallback"), Some(&format!("{word} Artist A"))).await;
+        let with_song = song_origin_work_id(&env, sid).await.unwrap();
+
+        env.api.set_token(contrib_tok.clone());
+        let create_work = |title: String| {
+            let api = &env.api;
+            async move {
+                let w: OriginWorkDetail = api
+                    .post(
+                        "/origin/work/create",
+                        &WorkCreateReq {
+                            canonical_title: title,
+                            default_locale: None,
+                            release_year: None,
+                            reference_url: None,
+                            names: vec![],
+                            artist_ids: vec![],
+                            artist_names: vec![],
+                        },
+                    )
+                    .await
+                    .parse_resp()
+                    .await
+                    .unwrap();
+                w.work.id
+            }
+        };
+        // An unverified work with no songs, then a verified one with no songs.
+        let empty_unverified = create_work(format!("{word} Empty")).await;
+        let verified = create_work(format!("{word} Checked")).await;
+        assert_is_ok(env.api.post("/origin/work/verify", &IdBodyReq { id: verified.0 }).await).await;
+
+        // Index tasks run in order, so once the verified work shows up the earlier ones are indexed too.
+        let hits = wait_for_work_search_hit(&env, &word, verified).await;
+        let ids: Vec<OriginWorkId> = hits.items.iter().map(|w| w.id).collect();
+        assert_eq!(ids, vec![verified, with_song], "verified first, empty unverified hidden: {empty_unverified:?}");
     })
     .await;
 }

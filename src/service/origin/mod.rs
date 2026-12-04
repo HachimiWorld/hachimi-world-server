@@ -531,6 +531,12 @@ pub async fn get_artist_detail(
     })
 }
 
+/// Search shows verified entries, and unverified ones only while some public song uses them: an unverified
+/// entry left with no songs (its songs hidden, or merged away) is noise.
+fn search_visible_filter() -> String {
+    format!("status = {STATUS_VERIFIED} OR song_count > 0")
+}
+
 pub async fn search_works(
     state: &AppState,
     q: &str,
@@ -548,7 +554,7 @@ pub async fn search_works(
             q: q.to_string(),
             limit: Some(limit.clamp(1, 50)),
             offset: Some(offset),
-            filter: None,
+            filter: Some(search_visible_filter()),
         },
     )
     .await
@@ -579,7 +585,7 @@ pub async fn search_artists(
             q: q.to_string(),
             limit: Some(limit.clamp(1, 50)),
             offset: Some(offset),
-            filter: None,
+            filter: Some(search_visible_filter()),
         },
     )
     .await

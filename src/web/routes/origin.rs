@@ -187,10 +187,11 @@ pub struct ArtistCreateReq {
 }
 
 async fn artist_create(
-    _claims: Claims,
+    claims: Claims,
     state: State<AppState>,
     Json(req): Json<ArtistCreateReq>,
 ) -> WebResult<OriginArtistDetail> {
+    ensure_contributor(&state, claims.uid()).await?;
     let detail = origin::create_artist(
         &state,
         CreateArtistInput {
@@ -218,10 +219,11 @@ pub struct WorkCreateReq {
 }
 
 async fn work_create(
-    _claims: Claims,
+    claims: Claims,
     state: State<AppState>,
     Json(req): Json<WorkCreateReq>,
 ) -> WebResult<OriginWorkDetail> {
+    ensure_contributor(&state, claims.uid()).await?;
     let detail = origin::create_work(
         &state,
         CreateWorkInput {
