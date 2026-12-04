@@ -1386,6 +1386,22 @@ impl<'e> SongOriginQueryDao {
         Ok(rows.into_iter().map(|r| r.id).collect())
     }
 
+    /// Sets `origin_work_id` on the given `song_origin_info` rows that have none yet.
+    pub async fn update_unbound_work_id_by_ids(
+        executor: impl PgExecutor<'e>,
+        row_ids: &[i64],
+        work_id: OriginWorkId,
+    ) -> sqlx::Result<()> {
+        sqlx::query!(
+            "UPDATE song_origin_info SET origin_work_id = $1 WHERE id = ANY($2) AND origin_work_id IS NULL",
+            work_id as OriginWorkId,
+            row_ids,
+        )
+        .execute(executor)
+        .await?;
+        Ok(())
+    }
+
     pub async fn repoint_song_origin_work(
         tx: &mut PgTransaction<'e>,
         source_id: OriginWorkId,

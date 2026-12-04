@@ -15,7 +15,7 @@ use hachimi_world_server::db::CrudDao;
 use hachimi_world_server::service::origin::backfill::{apply_backfill, plan_backfill, BackfillSkipReason};
 use hachimi_world_server::service::origin::config::OriginCfg;
 use hachimi_world_server::service::origin::external::OriginExternalEndpoints;
-use hachimi_world_server::service::origin::{NameInput, OriginArtistDetail, OriginWorkDetail};
+use hachimi_world_server::service::origin::{FreeTextResolution, NameInput, OriginArtistDetail, OriginWorkDetail};
 use hachimi_world_server::service::song::{CreationTypeInfo, PublicSongDetail};
 use hachimi_world_server::web::routes::origin::{
     ArtistCreateReq, ArtistCursorListResp, ArtistSearchResp, ArtistUpdateReq, ContributorListReq,
@@ -2709,12 +2709,23 @@ async fn test_backfill_skips_non_public_derivative_and_artistless_rows() {
             2
         );
 
-        let applied = apply_backfill(&env.pool, &plan).await.unwrap();
-        assert_eq!(applied.created_work_ids.len(), 1);
-        assert_eq!(applied.created_artist_ids.len(), 1);
+        // The approval above already created a fallback work for "Public Eligible": the backfill reuses it.
+        // A dry run reports that and writes nothing.
+        let dry = apply_backfill(&env.pool, &plan, false).await.unwrap();
+        let FreeTextResolution::Matched(existing_wid) = dry.resolutions[0] else {
+            panic!("expected a match, got {:?}", dry.resolutions[0]);
+        };
+        assert!(dry.created_work_ids.is_empty());
+        let eligible_origins = SongDao::list_origin_info_by_song_id(&env.pool, s_public).await.unwrap();
+        assert_eq!(eligible_origins[0].origin_work_id, None);
+
+        let applied = apply_backfill(&env.pool, &plan, true).await.unwrap();
+        assert_eq!(applied.resolutions, vec![FreeTextResolution::Matched(existing_wid)]);
+        assert!(applied.created_work_ids.is_empty());
+        assert!(applied.created_artist_ids.is_empty());
 
         let eligible_origins = SongDao::list_origin_info_by_song_id(&env.pool, s_public).await.unwrap();
-        assert_eq!(eligible_origins[0].origin_work_id, Some(applied.created_work_ids[0]));
+        assert_eq!(eligible_origins[0].origin_work_id, Some(existing_wid));
 
         for skipped_sid in [s_deriv, s_hidden, s_private, s_no_artist_1, s_no_artist_2] {
             let rows = SongDao::list_origin_info_by_song_id(&env.pool, skipped_sid).await.unwrap();
@@ -3605,6 +3616,107 @@ async fn test_legacy_fallback_entries_are_not_verified_by_later_matches() {
         env.api.set_token(contrib_tok.clone());
         assert_is_ok(env.api.post("/origin/work/verify", &IdBodyReq { id: wid.0 }).await).await;
         assert_eq!(get_work(&env, wid).await.work.status, STATUS_VERIFIED);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_backfill_reuses_existing_entries_and_skips_ambiguous() {
+    with_test_environment(|mut env| async move {
+        let user = with_new_random_test_user(&mut env).await;
+        let contributor = with_test_contributor_user(&mut env).await;
+        let contrib_tok = contributor.token.access_token.clone();
+
+        // Existing entries: a verified work by "BF Artist", and two verified namesakes "BF Twin".
+        env.api.set_token(user.token.access_token.clone());
+        let create_artist = |name: &'static str| {
+            let api = &env.api;
+            async move {
+                let a: OriginArtistDetail = api
+                    .post("/origin/artist/create", &ArtistCreateReq { canonical_name: name.to_string(), default_locale: None, names: vec![] })
+                    .await
+                    .parse_resp()
+                    .await
+                    .unwrap();
+                a.artist.id
+            }
+        };
+        let bf_artist = create_artist("BF Artist").await;
+        let twins = vec![create_artist("BF Twin").await, create_artist("BF Twin").await];
+        let existing: OriginWorkDetail = env
+            .api
+            .post(
+                "/origin/work/create",
+                &WorkCreateReq {
+                    canonical_title: "BF Song".to_string(),
+                    default_locale: None,
+                    release_year: None,
+                    reference_url: None,
+                    names: vec![],
+                    artist_ids: vec![bf_artist],
+                    artist_names: vec![],
+                },
+            )
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+        env.api.set_token(contrib_tok.clone());
+        assert_is_ok(env.api.post("/origin/work/verify", &IdBodyReq { id: existing.work.id.0 }).await).await;
+        for id in &twins {
+            assert_is_ok(env.api.post("/origin/artist/verify", &IdBodyReq { id: id.0 }).await).await;
+        }
+
+        // Historical rows: approve placeholder songs, then rewrite their origin text and unbind them,
+        // as rows written before the origin tables existed.
+        let rows = [
+            ("BF Song", "BF Artist"),
+            ("BF New", "BF Artist"),
+            ("BF Other", "BF Twin"),
+            ("BF Fresh", "BF Fresh Artist"),
+        ];
+        let mut songs = Vec::new();
+        for (i, (title, artist)) in rows.iter().enumerate() {
+            let sid = approve_legacy_song(&mut env, &contrib_tok, &format!("Placeholder {i}"), Some("Placeholder")).await;
+            sqlx::query(
+                "UPDATE song_origin_info SET origin_title = $1, origin_artist = $2, origin_work_id = NULL WHERE song_id = $3",
+            )
+            .bind(*title)
+            .bind(*artist)
+            .bind(sid.0)
+            .execute(&env.pool)
+            .await
+            .unwrap();
+            songs.push(sid);
+        }
+
+        let mut plan = plan_backfill(&env.pool).await.unwrap();
+        plan.clusters.retain(|c| c.canonical_title.starts_with("BF "));
+        assert_eq!(plan.clusters.len(), 4);
+        let applied = apply_backfill(&env.pool, &plan, true).await.unwrap();
+        let resolution_of = |title: &str| {
+            let idx = plan.clusters.iter().position(|c| c.canonical_title == title).unwrap();
+            applied.resolutions[idx]
+        };
+
+        assert_eq!(resolution_of("BF Song"), FreeTextResolution::Matched(existing.work.id));
+        assert_eq!(resolution_of("BF Other"), FreeTextResolution::Ambiguous);
+        let FreeTextResolution::Created { work: new_under_existing, artist: None } = resolution_of("BF New") else {
+            panic!("expected a work under the existing artist");
+        };
+        let FreeTextResolution::Created { work: fresh, artist: Some(_) } = resolution_of("BF Fresh") else {
+            panic!("expected a new work and artist");
+        };
+
+        assert_eq!(song_origin_work_id(&env, songs[0]).await, Some(existing.work.id));
+        assert_eq!(song_origin_work_id(&env, songs[1]).await, Some(new_under_existing));
+        assert_eq!(song_origin_work_id(&env, songs[2]).await, None);
+        assert_eq!(song_origin_work_id(&env, songs[3]).await, Some(fresh));
+
+        assert_eq!(get_work(&env, existing.work.id).await.work.song_count, 1);
+        let new_work = get_work(&env, new_under_existing).await;
+        assert_eq!(new_work.work.artists[0].id, bf_artist);
+        assert_eq!(new_work.work.status, STATUS_VERIFIED);
     })
     .await;
 }

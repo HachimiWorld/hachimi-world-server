@@ -1,9 +1,9 @@
-use crate::db::origin::{
-    OriginArtist, OriginArtistDao, OriginArtistId, OriginArtistName, OriginWork, OriginWorkArtist,
-    OriginWorkDao, OriginWorkId, OriginWorkName, SongOriginQueryDao, CREATED_VIA_BACKFILL, STATUS_VERIFIED,
-};
+use crate::db::origin::{OriginArtistId, OriginWorkId, SongOriginQueryDao, CREATED_VIA_BACKFILL, STATUS_VERIFIED};
 use crate::db::song::SongId;
-use crate::service::origin::{normalize_origin_key, recount_works_and_artists, ORIGIN_MERGE_LOCK_KEY};
+use crate::service::origin::{
+    normalize_origin_key, on_song_origins_changed_tx, resolve_free_text_origin_tx, FreeTextOriginPolicy,
+    FreeTextResolution, ORIGIN_MERGE_LOCK_KEY,
+};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
@@ -61,10 +61,25 @@ pub struct BackfillPlan {
     pub skipped: Vec<BackfillSkippedRow>,
 }
 
+/// Backfilled rows are text users typed, like the legacy fallback's, so `created_via = backfill` keeps them
+/// apart from entries someone confirmed.
+pub const BACKFILL_POLICY: FreeTextOriginPolicy = FreeTextOriginPolicy {
+    new_status: STATUS_VERIFIED,
+    created_via: CREATED_VIA_BACKFILL,
+    name_source: "legacy_backfill",
+    default_locale: Some("zh-CN"),
+    create_artistless: false,
+};
+
 #[derive(Debug, Clone)]
 pub struct BackfillApplyResult {
+    /// One per cluster of the plan, in order. In a dry run, `Created` carries IDs that were rolled back.
+    pub resolutions: Vec<FreeTextResolution>,
     pub created_work_ids: Vec<OriginWorkId>,
     pub created_artist_ids: Vec<OriginArtistId>,
+    /// Works now bound to backfilled rows (matched or created), and their artists: their `song_count` changed.
+    pub affected_work_ids: Vec<OriginWorkId>,
+    pub affected_artist_ids: Vec<OriginArtistId>,
     pub affected_song_ids: Vec<SongId>,
 }
 
@@ -165,118 +180,42 @@ pub async fn plan_backfill(pool: &PgPool) -> anyhow::Result<BackfillPlan> {
     Ok(BackfillPlan { clusters, skipped })
 }
 
-pub async fn apply_backfill(pool: &PgPool, plan: &BackfillPlan) -> anyhow::Result<BackfillApplyResult> {
-    if plan.clusters.is_empty() {
-        return Ok(BackfillApplyResult {
-            created_work_ids: Vec::new(),
-            created_artist_ids: Vec::new(),
-            affected_song_ids: Vec::new(),
-        });
-    }
-
+/// Resolves each cluster with [`resolve_free_text_origin_tx`] and [`BACKFILL_POLICY`]: an existing work is
+/// reused, ambiguous names are left unbound, and only text that matches nothing creates entries. Runs in one
+/// transaction holding `ORIGIN_MERGE_LOCK_KEY` exclusively, so approvals, imports and merges wait for it.
+/// With `commit = false` the transaction is rolled back: a dry run that reports what would happen.
+pub async fn apply_backfill(pool: &PgPool, plan: &BackfillPlan, commit: bool) -> anyhow::Result<BackfillApplyResult> {
     let now = Utc::now();
     let mut tx = pool.begin().await?;
-    SongOriginQueryDao::advisory_xact_lock_shared(&mut tx, ORIGIN_MERGE_LOCK_KEY).await?;
-    let mut artist_cache: std::collections::HashMap<String, OriginArtistId> = std::collections::HashMap::new();
-    let mut created_work_ids = Vec::with_capacity(plan.clusters.len());
+    SongOriginQueryDao::advisory_xact_lock(&mut tx, ORIGIN_MERGE_LOCK_KEY).await?;
+
+    let mut resolutions = Vec::with_capacity(plan.clusters.len());
+    let mut bound_work_ids = Vec::new();
+    let mut created_work_ids = Vec::new();
     let mut created_artist_ids = Vec::new();
     let mut affected_song_set = HashSet::new();
     let mut affected_song_ids = Vec::new();
 
     for cluster in &plan.clusters {
-        let artist_id = if let Some(&existing_id) = artist_cache.get(&cluster.key_artist) {
-            existing_id
-        } else {
-            let id = OriginArtistDao::insert(
-                &mut *tx,
-                &OriginArtist {
-                    id: OriginArtistId(0),
-                    canonical_name: cluster.canonical_artist.clone(),
-                    normalized_name: normalize_key(&cluster.canonical_artist),
-                    default_locale: Some("zh-CN".to_string()),
-                    avatar_url: None,
-                    avatar_license: None,
-                    avatar_attribution: None,
-                    status: STATUS_VERIFIED,
-                    merged_into_id: None,
-                    song_count: 0,
-                    created_via: Some(CREATED_VIA_BACKFILL.to_string()),
-                    create_time: now,
-                    update_time: now,
-                },
-            )
-            .await?;
-            OriginArtistDao::insert_names_ignore(
-                &mut tx,
-                &[OriginArtistName {
-                    id: 0,
-                    artist_id: id,
-                    locale: None,
-                    name: cluster.canonical_artist.clone(),
-                    normalized_name: normalize_key(&cluster.canonical_artist),
-                    is_primary: true,
-                    source: "legacy_backfill".to_string(),
-                }],
-            )
-            .await?;
-            artist_cache.insert(cluster.key_artist.clone(), id);
-            created_artist_ids.push(id);
-            id
+        let resolution = resolve_free_text_origin_tx(
+            &mut tx,
+            &cluster.canonical_title,
+            Some(&cluster.canonical_artist),
+            cluster.reference_url.as_deref(),
+            &BACKFILL_POLICY,
+            now,
+        )
+        .await?;
+        resolutions.push(resolution);
+        if let FreeTextResolution::Created { work, artist } = resolution {
+            created_work_ids.push(work);
+            created_artist_ids.extend(artist);
+        }
+        let Some(work_id) = resolution.work_id() else {
+            continue;
         };
-
-        let work_id = OriginWorkDao::insert(
-            &mut *tx,
-            &OriginWork {
-                id: OriginWorkId(0),
-                canonical_title: cluster.canonical_title.clone(),
-                normalized_title: normalize_key(&cluster.canonical_title),
-                default_locale: Some("zh-CN".to_string()),
-                release_year: None,
-                reference_url: cluster.reference_url.clone(),
-                status: STATUS_VERIFIED,
-                merged_into_id: None,
-                song_count: 0,
-                created_via: Some(CREATED_VIA_BACKFILL.to_string()),
-                create_time: now,
-                update_time: now,
-            },
-        )
-        .await?;
-
-        OriginWorkDao::insert_names_ignore(
-            &mut tx,
-            &[OriginWorkName {
-                id: 0,
-                work_id,
-                locale: None,
-                name: cluster.canonical_title.clone(),
-                normalized_name: normalize_key(&cluster.canonical_title),
-                is_primary: true,
-                source: "legacy_backfill".to_string(),
-            }],
-        )
-        .await?;
-
-        OriginWorkDao::replace_artists(
-            &mut tx,
-            work_id,
-            &[OriginWorkArtist {
-                work_id,
-                artist_id,
-                sort_order: 0,
-            }],
-        )
-        .await?;
-
-        sqlx::query!(
-            "UPDATE song_origin_info SET origin_work_id = $1 WHERE id = ANY($2) AND origin_work_id IS NULL",
-            work_id as OriginWorkId,
-            &cluster.origin_row_ids,
-        )
-        .execute(&mut *tx)
-        .await?;
-
-        created_work_ids.push(work_id);
+        SongOriginQueryDao::update_unbound_work_id_by_ids(&mut *tx, &cluster.origin_row_ids, work_id).await?;
+        bound_work_ids.push(work_id);
         for &sid in &cluster.song_ids {
             if affected_song_set.insert(sid) {
                 affected_song_ids.push(sid);
@@ -284,12 +223,23 @@ pub async fn apply_backfill(pool: &PgPool, plan: &BackfillPlan) -> anyhow::Resul
         }
     }
 
-    recount_works_and_artists(&mut tx, &created_work_ids, &created_artist_ids, now).await?;
-    tx.commit().await?;
+    let (affected_work_ids, affected_artist_ids) = if bound_work_ids.is_empty() {
+        (Vec::new(), Vec::new())
+    } else {
+        on_song_origins_changed_tx(&mut tx, &bound_work_ids, &[]).await?
+    };
+    if commit {
+        tx.commit().await?;
+    } else {
+        tx.rollback().await?;
+    }
 
     Ok(BackfillApplyResult {
+        resolutions,
         created_work_ids,
         created_artist_ids,
+        affected_work_ids,
+        affected_artist_ids,
         affected_song_ids,
     })
 }
