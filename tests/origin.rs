@@ -3704,7 +3704,7 @@ async fn test_backfill_reuses_existing_entries_and_skips_ambiguous() {
         let FreeTextResolution::Created { work: new_under_existing, artist: None } = resolution_of("BF New") else {
             panic!("expected a work under the existing artist");
         };
-        let FreeTextResolution::Created { work: fresh, artist: Some(_) } = resolution_of("BF Fresh") else {
+        let FreeTextResolution::Created { work: fresh, artist: Some(fresh_artist) } = resolution_of("BF Fresh") else {
             panic!("expected a new work and artist");
         };
 
@@ -3716,7 +3716,16 @@ async fn test_backfill_reuses_existing_entries_and_skips_ambiguous() {
         assert_eq!(get_work(&env, existing.work.id).await.work.song_count, 1);
         let new_work = get_work(&env, new_under_existing).await;
         assert_eq!(new_work.work.artists[0].id, bf_artist);
-        assert_eq!(new_work.work.status, STATUS_VERIFIED);
+        assert_eq!(new_work.work.status, STATUS_UNVERIFIED);
+
+        // Backfilled entries start unverified, and a later approval that matches them does not verify them.
+        assert_eq!(get_work(&env, fresh).await.work.status, STATUS_UNVERIFIED);
+        let later = approve_legacy_song(&mut env, &contrib_tok, "BF Fresh", Some("BF Fresh Artist")).await;
+        assert_eq!(song_origin_work_id(&env, later).await, Some(fresh));
+        let fresh_after = get_work(&env, fresh).await;
+        assert_eq!(fresh_after.work.status, STATUS_UNVERIFIED);
+        assert_eq!(fresh_after.work.song_count, 2);
+        assert_eq!(get_artist(&env, fresh_artist).await.artist.status, STATUS_UNVERIFIED);
     })
     .await;
 }

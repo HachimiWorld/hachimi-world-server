@@ -1,4 +1,4 @@
-use crate::db::origin::{OriginArtistId, OriginWorkId, SongOriginQueryDao, CREATED_VIA_BACKFILL, STATUS_VERIFIED};
+use crate::db::origin::{OriginArtistId, OriginWorkId, SongOriginQueryDao, CREATED_VIA_BACKFILL, STATUS_UNVERIFIED};
 use crate::db::song::SongId;
 use crate::service::origin::{
     normalize_origin_key, on_song_origins_changed_tx, resolve_free_text_origin_tx, FreeTextOriginPolicy,
@@ -61,10 +61,10 @@ pub struct BackfillPlan {
     pub skipped: Vec<BackfillSkippedRow>,
 }
 
-/// Backfilled rows are text users typed, like the legacy fallback's, so `created_via = backfill` keeps them
-/// apart from entries someone confirmed.
+/// Backfilled rows are text users typed, like the legacy fallback's, so new entries start unverified and
+/// only a contributor verifies them; later approvals do not (see `approval_may_verify`).
 pub const BACKFILL_POLICY: FreeTextOriginPolicy = FreeTextOriginPolicy {
-    new_status: STATUS_VERIFIED,
+    new_status: STATUS_UNVERIFIED,
     created_via: CREATED_VIA_BACKFILL,
     name_source: "legacy_backfill",
     default_locale: Some("zh-CN"),

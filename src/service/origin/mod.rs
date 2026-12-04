@@ -6,7 +6,7 @@ pub mod external;
 use crate::db::origin::{
     OriginArtist, OriginArtistDao, OriginArtistExternalId, OriginArtistId, OriginArtistName,
     OriginWork, OriginWorkArtist, OriginWorkDao, OriginWorkExternalId, OriginWorkId,
-    OriginWorkName, SongOriginQueryDao, CREATED_VIA_IMPORT, CREATED_VIA_LEGACY_FALLBACK, CREATED_VIA_MANUAL,
+    OriginWorkName, SongOriginQueryDao, CREATED_VIA_BACKFILL, CREATED_VIA_IMPORT, CREATED_VIA_LEGACY_FALLBACK, CREATED_VIA_MANUAL,
     STATUS_MERGED, STATUS_UNVERIFIED, STATUS_VERIFIED,
 };
 use crate::db::song::{ISongDao, SongId, SongOriginInfo};
@@ -1782,15 +1782,15 @@ pub async fn canonicalize_song_origin_infos_tx(
     Ok(())
 }
 
-/// Whether a song approval may verify an origin entry on its own. Entries created by the legacy fallback
-/// were never seen as entries by anyone (only as free text), so only a contributor verifies them.
+/// Whether a song approval may verify an origin entry on its own. Entries created by the legacy fallback or
+/// the backfill were never seen as entries by anyone (only as free text), so only a contributor verifies them.
 fn approval_may_verify(created_via: Option<&str>) -> bool {
-    created_via != Some(CREATED_VIA_LEGACY_FALLBACK)
+    !matches!(created_via, Some(CREATED_VIA_LEGACY_FALLBACK | CREATED_VIA_BACKFILL))
 }
 
 /// Auto-verifies referenced unverified origin works and their artists when a song passes review,
 /// and recalculates derived `song_count` values inside the caller's transaction.
-/// Entries created by the legacy fallback stay unverified (see [`approval_may_verify`]).
+/// Entries created from free text (legacy fallback, backfill) stay unverified (see [`approval_may_verify`]).
 pub async fn on_song_origins_changed_tx(
     tx: &mut PgTransaction<'_>,
     affected_work_ids: &[OriginWorkId],
