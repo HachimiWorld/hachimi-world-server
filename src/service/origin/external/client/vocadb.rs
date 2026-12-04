@@ -135,6 +135,10 @@ impl VocaDbClient {
                 ("fields", "Artists,PVs,Names,WebLinks"),
                 ("maxResults", &limit.clamp(1, 25).to_string()),
                 ("nameMatchMode", "Auto"),
+                // Without a sort VocaDB orders by name, which buries the original under
+                // look-alike titles. Exact names first, then the most rated.
+                ("preferAccurateMatches", "true"),
+                ("sort", "RatingScore"),
             ])
             .send()
             .await
