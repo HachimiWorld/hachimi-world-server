@@ -557,6 +557,8 @@ async fn spawn_mock_external_server() -> (String, tokio::task::JoinHandle<()>) {
                             "webLinks": []
                         })),
                     ),
+                    // An upstream outage
+                    9503 => (StatusCode::SERVICE_UNAVAILABLE, Json(json!({}))),
                     _ => (StatusCode::NOT_FOUND, Json(json!({}))),
                 }
             }),
@@ -3104,7 +3106,9 @@ async fn test_mb_work_fetch_failure_does_not_claim_mb_work() {
                 },
             )
             .await;
-        assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        // The upstream failure surfaces as a stable code, not an internal error.
+        let err = resp.parse_resp::<OriginWorkDetail>().await.unwrap_err();
+        assert_eq!(err.code, "provider_unavailable");
 
         let claimed = hachimi_world_server::db::origin::OriginWorkDao::find_external_ids_by_pairs(
             &env.pool,
@@ -3804,6 +3808,47 @@ async fn test_search_ranks_verified_first_and_hides_empty_unverified() {
 
         assert_eq!(get_work(&env, with_song).await.created_via.as_deref(), Some("legacy_fallback"));
         assert_eq!(get_work(&env, empty_unverified).await.created_via.as_deref(), Some("manual"));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_provider_outage_returns_provider_unavailable() {
+    let (mock_base, _mock_handle) = spawn_mock_external_server().await;
+    with_test_environment_with(mock_test_options(&mock_base), |mut env| async move {
+        let contributor = with_test_contributor_user(&mut env).await;
+        let song_id = approve_legacy_song(&mut env, &contributor.token.access_token, "Outage Song", None).await;
+        let wid = song_origin_work_id(&env, song_id).await.unwrap();
+        env.api.set_token(contributor.token.access_token.clone());
+
+        // The provider's 503 is not our internal error: the client gets a stable code to explain it.
+        let err = env
+            .api
+            .post(
+                "/origin/work/link_external",
+                &WorkLinkExternalReq {
+                    work_id: wid,
+                    provider: "vocadb".to_string(),
+                    external_id: "9503".to_string(),
+                },
+            )
+            .await
+            .parse_resp::<OriginWorkDetail>()
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "provider_unavailable");
+
+        let err = env
+            .api
+            .post(
+                "/origin/work/import",
+                &WorkImportReq { provider: "vocadb".to_string(), external_id: "9503".to_string() },
+            )
+            .await
+            .parse_resp::<OriginWorkDetail>()
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "provider_unavailable");
     })
     .await;
 }

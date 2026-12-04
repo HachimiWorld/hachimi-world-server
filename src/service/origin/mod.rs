@@ -74,9 +74,19 @@ pub enum OriginError {
     MultipleWorks(String),
     #[error("external IDs conflict across multiple existing entries: {0:?}")]
     ExternalIdConflict(Vec<i64>),
+    /// The external provider failed or answered with something unusable (rate limit, outage,
+    /// unexpected payload). The cause is logged, not returned. @since 261204
+    #[error("external provider unavailable: {0}")]
+    ProviderUnavailable(String),
 }
 
-fn map_fetch_error(err: ExternalFetchError) -> ServiceError<OriginError> {
+/// An upstream failure is the provider's problem, not ours: log it and return a stable code.
+fn provider_unavailable(provider_id: &str, err: anyhow::Error) -> ServiceError<OriginError> {
+    warn!(provider = provider_id, error = ?err, "External origin provider failed");
+    ServiceError::BusinessError(OriginError::ProviderUnavailable(provider_id.to_string()))
+}
+
+fn map_fetch_error(provider_id: &str, err: ExternalFetchError) -> ServiceError<OriginError> {
     match err {
         ExternalFetchError::NotFound(_) => ServiceError::BusinessError(OriginError::NotFound),
         ExternalFetchError::MultipleWorks(m) => {
@@ -85,7 +95,7 @@ fn map_fetch_error(err: ExternalFetchError) -> ServiceError<OriginError> {
         ExternalFetchError::InvalidInput(m) => {
             ServiceError::BusinessError(OriginError::InvalidInput(m))
         }
-        ExternalFetchError::Other(e) => ServiceError::Other(e),
+        ExternalFetchError::Other(e) => provider_unavailable(provider_id, e),
     }
 }
 
@@ -106,6 +116,10 @@ impl From<ServiceError<OriginError>> for WebError<CommonError> {
                     OriginError::ExternalIdConflict(ids) => (
                         "external_id_conflict",
                         format!("External IDs conflict across multiple existing entries: {ids:?}"),
+                    ),
+                    OriginError::ProviderUnavailable(provider) => (
+                        "provider_unavailable",
+                        format!("External provider {provider} is unavailable, try again later"),
                     ),
                 };
                 WebError::common(code, &msg)
@@ -634,7 +648,10 @@ pub async fn search_external(
         .get_provider(provider_id)
         .ok_or(ServiceError::BusinessError(OriginError::ProviderNotFound))?;
 
-    let raw_items = provider.search(q, limit.clamp(1, 25)).await?;
+    let raw_items = provider
+        .search(q, limit.clamp(1, 25))
+        .await
+        .map_err(|e| provider_unavailable(provider_id, e))?;
     let mut all_pairs: Vec<(String, String)> = Vec::new();
     for item in &raw_items {
         all_pairs.extend(item.candidate_external_ids.iter().cloned());
@@ -897,7 +914,7 @@ async fn import_external_work(
     let bundle = provider
         .fetch_import_bundle(external_id)
         .await
-        .map_err(map_fetch_error)?;
+        .map_err(|e| map_fetch_error(provider_id, e))?;
 
     let mut lock_keys: Vec<i64> = bundle
         .external_ids
