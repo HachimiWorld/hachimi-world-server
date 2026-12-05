@@ -17,7 +17,7 @@ use super::derived::{
     refresh_songs_for_work_ids,
 };
 use super::error::OriginError;
-use super::free_text::{INLINE_ARTIST_POLICY, insert_named_artist_tx};
+use super::free_text::{INLINE_ARTIST_POLICY, insert_artist_tx};
 use super::model::{
     CreateArtistInput, CreateWorkInput, NameInput, OriginArtistDetail, OriginWorkDetail, UpdateArtistInput,
     UpdateWorkInput,
@@ -159,7 +159,7 @@ pub async fn create_work(
             resolved_artists.push(existing_aid);
             continue;
         }
-        let aid = insert_named_artist_tx(&mut tx, trimmed, &INLINE_ARTIST_POLICY, now).await?;
+        let aid = insert_artist_tx(&mut tx, trimmed, &INLINE_ARTIST_POLICY, now).await?;
         resolved_artists.push(aid);
         newly_created_artists.push(aid);
     }

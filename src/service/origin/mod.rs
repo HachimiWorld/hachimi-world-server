@@ -44,7 +44,8 @@ use itertools::Itertools;
 use sqlx::PgTransaction;
 use std::collections::HashSet;
 
-// `source` of entry names, besides the provider ID for names an import brings.
+// `source` of entry names, besides the provider ID for names an import brings. An entry's canonical name
+// (`canonical_title` / `canonical_name`) is not repeated among its names.
 /// A name a contributor gave when creating the entry.
 const NAME_SOURCE_MANUAL: &str = "manual";
 /// A name a contributor set when editing the entry.
@@ -55,10 +56,6 @@ const NAME_SOURCE_MERGE: &str = "merge";
 pub(crate) const NAME_SOURCE_WIKIDATA: &str = "wikidata";
 /// A name someone typed that an external entry later replaced as the canonical one.
 const NAME_SOURCE_TYPED: &str = "typed";
-/// The name of an entry created from a legacy client's free text at approval.
-const NAME_SOURCE_LEGACY_FALLBACK: &str = "legacy_fallback";
-/// The name of an entry created by the backfill of historical free text.
-pub(crate) const NAME_SOURCE_LEGACY_BACKFILL: &str = "legacy_backfill";
 
 pub const ORIGIN_MERGE_LOCK_KEY: i64 = 0x4857_4F52_4947_494Eu64 as i64;
 

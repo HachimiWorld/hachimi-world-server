@@ -3,7 +3,7 @@ use crate::db::song::SongId;
 use crate::service::origin::{
     clean_free_text_artist, clean_free_text_title, normalize_origin_key, recount_cited_works_tx,
     resolve_free_text_origin_tx, FreeTextOriginPolicy,
-    FreeTextResolution, NAME_SOURCE_LEGACY_BACKFILL, ORIGIN_MERGE_LOCK_KEY,
+    FreeTextResolution, ORIGIN_MERGE_LOCK_KEY,
 };
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -67,7 +67,6 @@ pub struct BackfillPlan {
 pub const BACKFILL_POLICY: FreeTextOriginPolicy = FreeTextOriginPolicy {
     new_status: STATUS_UNVERIFIED,
     created_via: CREATED_VIA_BACKFILL,
-    name_source: NAME_SOURCE_LEGACY_BACKFILL,
     default_locale: Some("zh-CN"),
     create_artistless: false,
 };

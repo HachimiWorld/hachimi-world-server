@@ -2,14 +2,13 @@
 //! entries for it at approval or in the backfill.
 
 use crate::db::origin::{
-    OriginArtist, OriginArtistDao, OriginArtistId, OriginArtistName, OriginWork, OriginWorkArtist, OriginWorkDao,
-    OriginWorkId, OriginWorkName, SongOriginQueryDao, CREATED_VIA_LEGACY_FALLBACK, CREATED_VIA_MANUAL,
-    STATUS_UNVERIFIED,
+    OriginArtist, OriginArtistDao, OriginArtistId, OriginWork, OriginWorkArtist, OriginWorkDao, OriginWorkId,
+    SongOriginQueryDao, CREATED_VIA_LEGACY_FALLBACK, CREATED_VIA_MANUAL, STATUS_UNVERIFIED,
 };
 use crate::db::song::SongOriginInfo;
 use super::{
-    NAME_SOURCE_LEGACY_FALLBACK, NAME_SOURCE_MANUAL, ORIGIN_MERGE_LOCK_KEY, ext_id_advisory_key,
-    normalize_origin_key, pick_unique_artist_id, pick_unique_work_id, truncate_chars,
+    ORIGIN_MERGE_LOCK_KEY, ext_id_advisory_key, normalize_origin_key, pick_unique_artist_id, pick_unique_work_id,
+    truncate_chars,
 };
 use super::query::find_all_existing_works_by_external_ids_conn;
 use chrono::Utc;
@@ -69,8 +68,6 @@ pub struct FreeTextOriginPolicy {
     pub new_status: i16,
     /// `created_via` of created works and artists.
     pub created_via: &'static str,
-    /// `source` of the names written for created entries.
-    pub name_source: &'static str,
     /// `default_locale` of created entries.
     pub default_locale: Option<&'static str>,
     /// Whether a work without artist may be created when the free text has no artist.
@@ -81,7 +78,6 @@ pub struct FreeTextOriginPolicy {
 pub const LEGACY_FALLBACK_POLICY: FreeTextOriginPolicy = FreeTextOriginPolicy {
     new_status: STATUS_UNVERIFIED,
     created_via: CREATED_VIA_LEGACY_FALLBACK,
-    name_source: NAME_SOURCE_LEGACY_FALLBACK,
     default_locale: None,
     create_artistless: true,
 };
@@ -90,7 +86,6 @@ pub const LEGACY_FALLBACK_POLICY: FreeTextOriginPolicy = FreeTextOriginPolicy {
 pub(super) const INLINE_ARTIST_POLICY: FreeTextOriginPolicy = FreeTextOriginPolicy {
     new_status: STATUS_UNVERIFIED,
     created_via: CREATED_VIA_MANUAL,
-    name_source: NAME_SOURCE_MANUAL,
     default_locale: None,
     create_artistless: true,
 };
@@ -237,7 +232,7 @@ pub async fn resolve_free_text_origin_tx(
     let artist_id = match (existing_artist, artist) {
         (Some(id), _) => Some(id),
         (None, Some(name)) => {
-            let id = insert_named_artist_tx(tx, &truncate_chars(name, 255), policy, now).await?;
+            let id = insert_artist_tx(tx, &truncate_chars(name, 255), policy, now).await?;
             created_artist = Some(id);
             Some(id)
         }
@@ -253,8 +248,8 @@ pub async fn resolve_free_text_origin_tx(
         &mut **tx,
         &OriginWork {
             id: OriginWorkId(0),
-            canonical_title: canonical_title.clone(),
-            normalized_title: normalized_title.clone(),
+            canonical_title,
+            normalized_title,
             default_locale: policy.default_locale.map(str::to_string),
             release_year: None,
             reference_url,
@@ -265,19 +260,6 @@ pub async fn resolve_free_text_origin_tx(
             create_time: now,
             update_time: now,
         },
-    )
-    .await?;
-    OriginWorkDao::insert_names_ignore(
-        tx,
-        &[OriginWorkName {
-            id: 0,
-            work_id,
-            locale: None,
-            name: canonical_title,
-            normalized_name: normalized_title,
-            is_primary: true,
-            source: policy.name_source.to_string(),
-        }],
     )
     .await?;
     if let Some(artist_id) = artist_id {
@@ -294,20 +276,20 @@ pub async fn resolve_free_text_origin_tx(
     Ok(FreeTextResolution::Created { work: work_id, artist: created_artist })
 }
 
-/// Inserts an artist called `name` (already trimmed) with that name as its primary name.
-pub(super) async fn insert_named_artist_tx(
+/// Inserts an artist called `name` (already trimmed). Like every entry's canonical name, the name is not
+/// repeated in the names table.
+pub(super) async fn insert_artist_tx(
     tx: &mut PgTransaction<'_>,
     name: &str,
     policy: &FreeTextOriginPolicy,
     now: chrono::DateTime<Utc>,
 ) -> anyhow::Result<OriginArtistId> {
-    let normalized = normalize_origin_key(name);
     let id = OriginArtistDao::insert(
         &mut **tx,
         &OriginArtist {
             id: OriginArtistId(0),
             canonical_name: name.to_string(),
-            normalized_name: normalized.clone(),
+            normalized_name: normalize_origin_key(name),
             default_locale: policy.default_locale.map(str::to_string),
             avatar_url: None,
             avatar_license: None,
@@ -319,19 +301,6 @@ pub(super) async fn insert_named_artist_tx(
             create_time: now,
             update_time: now,
         },
-    )
-    .await?;
-    OriginArtistDao::insert_names_ignore(
-        tx,
-        &[OriginArtistName {
-            id: 0,
-            artist_id: id,
-            locale: None,
-            name: name.to_string(),
-            normalized_name: normalized,
-            is_primary: true,
-            source: policy.name_source.to_string(),
-        }],
     )
     .await?;
     Ok(id)
