@@ -279,59 +279,18 @@ async fn build_internal_review_data(
     external_links_req: &[ExternalLink],
     existing_origins: Option<&[SongOriginInfo]>,
 ) -> Result<InternalSongPublishReviewData, WebError<CommonError>> {
-    let normalize_opt = |s: Option<&str>| -> Option<String> {
-        s.map(str::trim).filter(|x| !x.is_empty()).map(str::to_string)
+    let previous_type0: Vec<SongOriginInfo> = existing_origins
+        .unwrap_or_default()
+        .iter()
+        .filter(|o| o.origin_type == 0)
+        .cloned()
+        .collect();
+    let previous_first_display_id = match previous_type0.first().and_then(|o| o.origin_song_id) {
+        Some(sid) => SongDao::get_by_id(sql_pool, sid).await?.map(|s| s.display_id),
+        None => None,
     };
-
-    // Determine origin_type == 0 entries while preserving legacy client multi-origin / origin_work_id bindings
-    let (origin_entries, preserved_type0): (Vec<CreationTypeInfo>, Vec<SongOriginInfo>) =
-        if let Some(ref explicit_list) = creation_info.origin_infos
-            && !explicit_list.is_empty()
-        {
-            (explicit_list.clone(), Vec::new())
-        } else if let Some(prev_all) = existing_origins {
-            let prev_type0: Vec<&SongOriginInfo> = prev_all
-                .iter()
-                .filter(|o| o.origin_type == 0)
-                .collect();
-            if creation_info.creation_type == 0 && creation_info.origin_info.is_none() {
-                (Vec::new(), Vec::new())
-            } else if let Some(ref single) = creation_info.origin_info {
-                if single.origin_work_id.is_none() && !prev_type0.is_empty() {
-                    let first = prev_type0[0];
-                    let prev_first_display_id = if let Some(sid) = first.origin_song_id {
-                        SongDao::get_by_id(sql_pool, sid)
-                            .await?
-                            .map(|s| s.display_id)
-                    } else {
-                        None
-                    };
-                    let matches_first = normalize_opt(single.song_display_id.as_deref()) == prev_first_display_id
-                        && normalize_opt(single.title.as_deref()) == normalize_opt(first.origin_title.as_deref())
-                        && normalize_opt(single.artist.as_deref()) == normalize_opt(first.origin_artist.as_deref())
-                        && normalize_opt(single.url.as_deref()) == normalize_opt(first.origin_url.as_deref());
-                    if matches_first {
-                        (Vec::new(), prev_type0.into_iter().cloned().collect())
-                    } else {
-                        (vec![single.clone()], prev_type0.into_iter().skip(1).cloned().collect())
-                    }
-                } else {
-                    (vec![single.clone()], Vec::new())
-                }
-            } else {
-                if creation_info.creation_type == 1 {
-                    err!("missing_origin_info", "Missing origin info for derivative song");
-                }
-                (Vec::new(), Vec::new())
-            }
-        } else if let Some(ref single) = creation_info.origin_info {
-            (vec![single.clone()], Vec::new())
-        } else {
-            if creation_info.creation_type == 1 {
-                err!("missing_origin_info", "Missing origin info for derivative song");
-            }
-            (Vec::new(), Vec::new())
-        };
+    let Type0Origins { from_request: origin_entries, kept: preserved_type0 } =
+        plan_type0_origins(creation_info, previous_type0, previous_first_display_id.as_deref())?;
 
     // Validate creation_type
     if creation_info.creation_type == 2 && creation_info.derivative_info.is_none() {
@@ -367,24 +326,11 @@ async fn build_internal_review_data(
         }
     }
 
-    let mut canonical_work_ids: Vec<OriginWorkId> = Vec::new();
-    let mut resolved_work_id_map: std::collections::HashMap<OriginWorkId, OriginWorkId> = std::collections::HashMap::new();
-    for item in &all_origin_items {
-        if let Some(raw_wid) = item.origin_work_id {
-            let canonical_wid = service::origin::resolve_canonical_work_id(sql_pool, raw_wid)
-                .await?
-                .ok_or_else(|| {
-                    common!(
-                        "origin_work_not_found",
-                        "The origin work (ID={}) specified in origin info was not found",
-                        raw_wid
-                    )
-                })?;
-            canonical_work_ids.push(canonical_wid);
-            resolved_work_id_map.insert(raw_wid, canonical_wid);
-        }
+    let requested_work_ids: Vec<OriginWorkId> = all_origin_items.iter().filter_map(|x| x.origin_work_id).collect();
+    let work_brief_map = service::origin::build_work_briefs_following_merges(sql_pool, &requested_work_ids).await?;
+    if let Some(missing) = requested_work_ids.iter().find(|id| !work_brief_map.contains_key(id)) {
+        err!("origin_work_not_found", "The origin work (ID={}) specified in origin info was not found", missing);
     }
-    let work_brief_map = service::origin::build_work_briefs(sql_pool, &canonical_work_ids).await?;
 
     let mut song_origin_infos = preserved_type0;
     for item in all_origin_items {
@@ -407,10 +353,7 @@ async fn build_internal_review_data(
         } else {
             None
         };
-        let resolved_work_id = item
-            .origin_work_id
-            .and_then(|wid| resolved_work_id_map.get(&wid).copied());
-        let work_brief = resolved_work_id.and_then(|wid| work_brief_map.get(&wid));
+        let work_brief = item.origin_work_id.and_then(|wid| work_brief_map.get(&wid));
 
         let origin_title = item
             .title
@@ -442,7 +385,7 @@ async fn build_internal_review_data(
             song_id: SongId(0),
             origin_type: item.origin_type,
             origin_song_id: song_ref.map(|x| x.id),
-            origin_work_id: resolved_work_id,
+            origin_work_id: work_brief.map(|w| w.id),
             origin_title,
             origin_artist,
             origin_url,
@@ -989,5 +932,130 @@ pub(crate) async fn refresh_song_search_and_caches(state: &AppState, song_id: So
     }
     if let Err(e) = service::recommend_v2::notify_update(song_id, state.redis_conn.clone()).await {
         error!(song_id = song_id.0, "Failed to clear song caches: {e:?}");
+    }
+}
+
+
+/// Type-0 origins to write when publishing or modifying a song.
+struct Type0Origins {
+    /// Origins taken from the request.
+    from_request: Vec<CreationTypeInfo>,
+    /// Origins the song already has and keeps as they are, with their work bindings.
+    kept: Vec<SongOriginInfo>,
+}
+
+/// Reads the request's type-0 origins. A new client sends them all in `origin_infos`. A legacy client sends
+/// only the first, in `origin_info`, without an `origin_work_id`: when it sends that first origin back
+/// unchanged the song keeps all its origins, and when it changed it only the first is replaced.
+/// `previous` holds the song's current type-0 origins (empty when publishing), and
+/// `previous_first_display_id` the display ID of the song the first one cites, if any.
+fn plan_type0_origins(
+    creation_info: &CreationInfo,
+    previous: Vec<SongOriginInfo>,
+    previous_first_display_id: Option<&str>,
+) -> Result<Type0Origins, WebError<CommonError>> {
+    if let Some(list) = creation_info.origin_infos.as_ref().filter(|l| !l.is_empty()) {
+        return Ok(Type0Origins { from_request: list.clone(), kept: Vec::new() });
+    }
+    let Some(single) = &creation_info.origin_info else {
+        if creation_info.creation_type == 1 {
+            err!("missing_origin_info", "Missing origin info for derivative song");
+        }
+        return Ok(Type0Origins { from_request: Vec::new(), kept: Vec::new() });
+    };
+    let Some(first) = previous.first().filter(|_| single.origin_work_id.is_none()) else {
+        return Ok(Type0Origins { from_request: vec![single.clone()], kept: Vec::new() });
+    };
+
+    fn text(s: Option<&str>) -> Option<&str> {
+        s.map(str::trim).filter(|x| !x.is_empty())
+    }
+    let unchanged = text(single.song_display_id.as_deref()) == previous_first_display_id
+        && text(single.title.as_deref()) == text(first.origin_title.as_deref())
+        && text(single.artist.as_deref()) == text(first.origin_artist.as_deref())
+        && text(single.url.as_deref()) == text(first.origin_url.as_deref());
+    if unchanged {
+        Ok(Type0Origins { from_request: Vec::new(), kept: previous })
+    } else {
+        Ok(Type0Origins { from_request: vec![single.clone()], kept: previous.into_iter().skip(1).collect() })
+    }
+}
+
+#[cfg(test)]
+mod type0_origin_tests {
+    use super::*;
+
+    fn typed(title: &str) -> CreationTypeInfo {
+        CreationTypeInfo {
+            song_display_id: None,
+            origin_work_id: None,
+            origin_work: None,
+            title: Some(title.to_string()),
+            artist: Some("Artist".to_string()),
+            url: None,
+            origin_type: 0,
+        }
+    }
+
+    fn stored(id: i64, title: &str) -> SongOriginInfo {
+        SongOriginInfo {
+            id,
+            song_id: SongId(1),
+            origin_type: 0,
+            origin_song_id: None,
+            origin_title: Some(title.to_string()),
+            origin_artist: Some("Artist".to_string()),
+            origin_url: None,
+            origin_work_id: Some(OriginWorkId(100 + id)),
+        }
+    }
+
+    fn info(creation_type: i32, single: Option<CreationTypeInfo>, list: Option<Vec<CreationTypeInfo>>) -> CreationInfo {
+        CreationInfo { creation_type, origin_info: single, origin_infos: list, derivative_info: None }
+    }
+
+    fn titles(plan: &Type0Origins) -> (Vec<&str>, Vec<i64>) {
+        (
+            plan.from_request.iter().filter_map(|o| o.title.as_deref()).collect(),
+            plan.kept.iter().map(|o| o.id).collect(),
+        )
+    }
+
+    #[test]
+    fn new_client_list_replaces_everything() {
+        let req = info(1, Some(typed("A")), Some(vec![typed("X"), typed("Y")]));
+        let plan = plan_type0_origins(&req, vec![stored(1, "A"), stored(2, "B")], None).unwrap();
+        assert_eq!(titles(&plan), (vec!["X", "Y"], vec![]));
+    }
+
+    #[test]
+    fn derivative_without_origin_is_rejected_and_original_is_not() {
+        assert!(plan_type0_origins(&info(1, None, Some(vec![])), vec![], None).is_err());
+        let plan = plan_type0_origins(&info(0, None, None), vec![stored(1, "A")], None).unwrap();
+        assert_eq!(titles(&plan), (vec![], vec![]));
+    }
+
+    #[test]
+    fn legacy_client_sending_the_first_origin_back_keeps_all() {
+        let plan = plan_type0_origins(&info(1, Some(typed(" A ")), None), vec![stored(1, "A"), stored(2, "B")], None)
+            .unwrap();
+        assert_eq!(titles(&plan), (vec![], vec![1, 2]));
+    }
+
+    #[test]
+    fn legacy_client_changing_the_first_origin_replaces_only_it() {
+        let plan = plan_type0_origins(&info(1, Some(typed("C")), None), vec![stored(1, "A"), stored(2, "B")], None)
+            .unwrap();
+        assert_eq!(titles(&plan), (vec!["C"], vec![2]));
+    }
+
+    #[test]
+    fn single_origin_with_a_work_or_on_a_new_song_is_taken_as_is() {
+        let mut bound = typed("A");
+        bound.origin_work_id = Some(OriginWorkId(7));
+        let plan = plan_type0_origins(&info(1, Some(bound), None), vec![stored(1, "A")], None).unwrap();
+        assert_eq!(titles(&plan), (vec!["A"], vec![]));
+        let plan = plan_type0_origins(&info(1, Some(typed("A")), None), vec![], None).unwrap();
+        assert_eq!(titles(&plan), (vec!["A"], vec![]));
     }
 }

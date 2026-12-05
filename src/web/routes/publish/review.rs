@@ -184,23 +184,12 @@ async fn compose_publish_song_publish_review_data(
         }
     }
 
-    let mut canonical_work_map: HashMap<OriginWorkId, OriginWorkId> = HashMap::new();
-    let mut origin_work_ids: Vec<OriginWorkId> = Vec::new();
-    for raw_wid in data.song_origin_infos.iter().filter_map(|x| x.origin_work_id) {
-        let canonical = service::origin::resolve_canonical_work_id(sql_pool, raw_wid)
-            .await?
-            .unwrap_or(raw_wid);
-        canonical_work_map.insert(raw_wid, canonical);
-        origin_work_ids.push(canonical);
-    }
-    let origin_work_map = service::origin::build_work_briefs(sql_pool, &origin_work_ids).await?;
+    let origin_work_ids: Vec<OriginWorkId> = data.song_origin_infos.iter().filter_map(|x| x.origin_work_id).collect();
+    let origin_work_map = service::origin::build_work_briefs_following_merges(sql_pool, &origin_work_ids).await?;
 
     let origin_infos_mapped = data.song_origin_infos.into_iter().map(|x| {
         let id = x.origin_song_id;
-        let work = x
-            .origin_work_id
-            .and_then(|wid| canonical_work_map.get(&wid).copied())
-            .and_then(|wid| origin_work_map.get(&wid).cloned());
+        let work = x.origin_work_id.and_then(|wid| origin_work_map.get(&wid).cloned());
         CreationTypeInfo::from_song_origin_info(x, id.and_then(|x| id_display_map.get(&x).cloned()), work)
     }).collect();
 

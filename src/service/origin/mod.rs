@@ -566,6 +566,26 @@ pub async fn build_work_briefs(
     Ok(result)
 }
 
+/// Briefs of the works `work_ids` point to, keyed by the given IDs. A merged work's ID gets the brief of
+/// the work it was merged into; IDs of missing works are left out.
+pub async fn build_work_briefs_following_merges(
+    pool: &PgPool,
+    work_ids: &[OriginWorkId],
+) -> anyhow::Result<HashMap<OriginWorkId, OriginWorkBrief>> {
+    let mut canonical_of = HashMap::new();
+    for &id in work_ids.iter().unique() {
+        if let Some(canonical) = resolve_canonical_work_id(pool, id).await? {
+            canonical_of.insert(id, canonical);
+        }
+    }
+    let canonical_ids: Vec<OriginWorkId> = canonical_of.values().copied().collect();
+    let briefs = build_work_briefs(pool, &canonical_ids).await?;
+    Ok(canonical_of
+        .into_iter()
+        .filter_map(|(id, canonical)| briefs.get(&canonical).map(|b| (id, b.clone())))
+        .collect())
+}
+
 pub async fn get_work_detail(
     pool: &PgPool,
     id: OriginWorkId,
