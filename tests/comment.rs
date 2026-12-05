@@ -18,7 +18,7 @@ use hachimi_world_server::web::routes::message::{MarkReadReq, MarkReadResp, Rece
 use hachimi_world_server::service::ugc::{CommentPreview, UgcPreview};
 use hachimi_world_server::web::routes::report::{CaseReq, CaseResp, ResolveReq, ResolveResp, SubmitReq, SubmitResp};
 
-const CHECKS_ON: TestOptions = TestOptions { content_check: true };
+const CHECKS_ON: TestOptions = TestOptions { content_check: true, origin_override: None };
 
 fn login(env: &mut TestEnvironment, user: &TestUser) {
     env.api.set_token(user.token.access_token.clone());

@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO origin_artist_external_ids (artist_id, provider, external_id)\n                VALUES ($1, $2, $3)\n                ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "bdc943ed63b4dae4c61eaa0bdb7b9ce2ce038894f9bf6a5693717e08273a45db"
+}

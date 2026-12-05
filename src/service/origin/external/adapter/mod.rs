@@ -1,0 +1,93 @@
+pub mod musicbrainz;
+pub mod vocadb;
+
+use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
+
+/// Reads the year from a provider's ISO-like date ("2011", "2011-09", "2011-09-17").
+pub fn parse_release_year(date: Option<&str>) -> Option<i16> {
+    let s = date?.trim();
+    let prefix: String = s.chars().take(4).collect();
+    if prefix.chars().count() < 4 {
+        return None;
+    }
+    prefix.parse::<i16>().ok()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExternalSearchRawItem {
+    pub provider: String,
+    pub external_id: String,
+    pub title: String,
+    pub artist_names: Vec<String>,
+    pub release_year: Option<i16>,
+    pub reference_url: Option<String>,
+    /// All work external IDs already known at search time (used for local deduplication).
+    pub candidate_external_ids: Vec<(String, String)>,
+    /// The provider's note telling same-named entries apart, such as "live" on MusicBrainz.
+    #[serde(default)]
+    pub disambiguation: Option<String>,
+}
+
+/// A name an external entry gives a work or an artist.
+#[derive(Debug, Clone)]
+pub struct ExternalName {
+    pub locale: Option<String>,
+    pub name: String,
+    pub is_primary: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct ExternalArtistBundle {
+    pub canonical_name: String,
+    pub default_locale: Option<String>,
+    pub names: Vec<ExternalName>,
+    /// `(provider, external_id)`
+    pub external_ids: Vec<(String, String)>,
+    pub wikidata_qid: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ExternalImportBundle {
+    pub canonical_title: String,
+    pub default_locale: Option<String>,
+    pub release_year: Option<i16>,
+    pub reference_url: Option<String>,
+    pub names: Vec<ExternalName>,
+    /// `(provider, external_id)`
+    pub external_ids: Vec<(String, String)>,
+    pub artists: Vec<ExternalArtistBundle>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ExternalFetchError {
+    #[error("{0}")]
+    NotFound(String),
+    #[error("{0}")]
+    MultipleWorks(String),
+    #[error("{0}")]
+    InvalidInput(String),
+    #[error(transparent)]
+    Other(#[from] anyhow::Error),
+}
+
+#[async_trait]
+pub trait ExternalOriginProvider: Send + Sync {
+    fn provider_id(&self) -> &'static str;
+    async fn search(&self, query: &str, limit: usize) -> anyhow::Result<Vec<ExternalSearchRawItem>>;
+    async fn fetch_import_bundle(&self, external_id: &str) -> Result<ExternalImportBundle, ExternalFetchError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_release_year;
+
+    #[test]
+    fn parses_release_year_from_date_prefix() {
+        assert_eq!(parse_release_year(Some("2011-09-17")), Some(2011));
+        assert_eq!(parse_release_year(Some(" 2011")), Some(2011));
+        assert_eq!(parse_release_year(Some("２０１１-09")), None);
+        assert_eq!(parse_release_year(Some("201")), None);
+        assert_eq!(parse_release_year(None), None);
+    }
+}

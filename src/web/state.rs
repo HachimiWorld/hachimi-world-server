@@ -1,6 +1,7 @@
 use crate::config::Config;
 use crate::file_hosting::FileHost;
 use crate::service::content_check::ContentChecker;
+use crate::service::origin::external::OriginExternalRuntime;
 use crate::util::bilibili::BilibiliClient;
 use crate::util::redlock::RedLock;
 use redis::aio::ConnectionManager;
@@ -19,4 +20,7 @@ pub struct AppState {
     /// `None` when `content_check` isn't configured: content isn't checked.
     /// @since 261016
     pub content_checker: Option<Arc<ContentChecker>>,
+    /// External origin database clients and providers (MusicBrainz, VocaDB, Wikidata/Commons).
+    /// @since 261128
+    pub origin_external: Arc<OriginExternalRuntime>,
 }

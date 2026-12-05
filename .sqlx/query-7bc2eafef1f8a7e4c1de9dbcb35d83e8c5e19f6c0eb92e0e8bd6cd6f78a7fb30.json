@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE origin_artists SET\n                canonical_name = $1,\n                normalized_name = $2,\n                default_locale = $3,\n                avatar_url = CASE WHEN $4 THEN NULL ELSE avatar_url END,\n                avatar_license = CASE WHEN $4 THEN NULL ELSE avatar_license END,\n                avatar_attribution = CASE WHEN $4 THEN NULL ELSE avatar_attribution END,\n                update_time = $5\n            WHERE id = $6",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Bool",
+        "Timestamptz",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7bc2eafef1f8a7e4c1de9dbcb35d83e8c5e19f6c0eb92e0e8bd6cd6f78a7fb30"
+}

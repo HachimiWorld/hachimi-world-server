@@ -1,0 +1,53 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT\n                artist_id as \"artist_id: _\",\n                provider,\n                external_id\n            FROM origin_artist_external_ids\n            WHERE (provider, external_id) IN (SELECT * FROM UNNEST($1::text[], $2::text[]))",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "artist_id: _",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "origin_artist_external_ids",
+            "name": "artist_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "provider",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "origin_artist_external_ids",
+            "name": "provider"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "external_id",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "origin_artist_external_ids",
+            "name": "external_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "TextArray",
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "69927220f527f8d3bc2ee43f33015ce7de0a7bd047336f2538fbc8f444e915ff"
+}

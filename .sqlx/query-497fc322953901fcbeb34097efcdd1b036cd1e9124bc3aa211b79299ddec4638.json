@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO origin_work_names (work_id, locale, name, normalized_name, is_primary, source)\n            SELECT $2, locale, name, normalized_name, FALSE, source\n            FROM origin_work_names\n            WHERE work_id = $1\n            ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "497fc322953901fcbeb34097efcdd1b036cd1e9124bc3aa211b79299ddec4638"
+}

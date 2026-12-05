@@ -1,11 +1,22 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT o.song_id AS \"song_id!: SongId\",\n                s.title AS \"internal_title?\",\n                s.artist AS \"internal_artist?\",\n                o.origin_type,\n                o.origin_song_id,\n                o.origin_title,\n                o.origin_artist,\n                o.origin_url\n            FROM song_origin_info o\n                 LEFT JOIN songs s ON s.id = o.origin_song_id\n            WHERE o.song_id = ANY($1)",
+  "query": "\n            SELECT\n                id,\n                song_id as \"song_id: _\",\n                origin_type,\n                origin_song_id as \"origin_song_id: _\",\n                origin_title,\n                origin_artist,\n                origin_url,\n                origin_work_id as \"origin_work_id: _\"\n            FROM song_origin_info\n            WHERE song_id = $1 ORDER BY id ASC",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
-        "name": "song_id!: SongId",
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "song_origin_info",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "song_id: _",
         "type_info": "Int8",
         "origin": {
           "Table": {
@@ -15,29 +26,7 @@
         }
       },
       {
-        "ordinal": 1,
-        "name": "internal_title?",
-        "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "songs",
-            "name": "title"
-          }
-        }
-      },
-      {
         "ordinal": 2,
-        "name": "internal_artist?",
-        "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "songs",
-            "name": "artist"
-          }
-        }
-      },
-      {
-        "ordinal": 3,
         "name": "origin_type",
         "type_info": "Int4",
         "origin": {
@@ -48,8 +37,8 @@
         }
       },
       {
-        "ordinal": 4,
-        "name": "origin_song_id",
+        "ordinal": 3,
+        "name": "origin_song_id: _",
         "type_info": "Int8",
         "origin": {
           "Table": {
@@ -59,7 +48,7 @@
         }
       },
       {
-        "ordinal": 5,
+        "ordinal": 4,
         "name": "origin_title",
         "type_info": "Text",
         "origin": {
@@ -70,7 +59,7 @@
         }
       },
       {
-        "ordinal": 6,
+        "ordinal": 5,
         "name": "origin_artist",
         "type_info": "Text",
         "origin": {
@@ -81,7 +70,7 @@
         }
       },
       {
-        "ordinal": 7,
+        "ordinal": 6,
         "name": "origin_url",
         "type_info": "Text",
         "origin": {
@@ -90,15 +79,26 @@
             "name": "origin_url"
           }
         }
+      },
+      {
+        "ordinal": 7,
+        "name": "origin_work_id: _",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "song_origin_info",
+            "name": "origin_work_id"
+          }
+        }
       }
     ],
     "parameters": {
       "Left": [
-        "Int8Array"
+        "Int8"
       ]
     },
     "nullable": [
-      true,
+      false,
       false,
       false,
       true,
@@ -108,5 +108,5 @@
       true
     ]
   },
-  "hash": "2519de668c22b1aef9991b2e000a2a7912f5cbefd22ec736c18adb44105aac78"
+  "hash": "0bd87f5e08c88c3a510b4b24c26cb056cc3f880e78087014d2071d101fb2990e"
 }

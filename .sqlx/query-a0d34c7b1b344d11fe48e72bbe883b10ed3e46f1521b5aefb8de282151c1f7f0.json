@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE origin_artists SET status = $1, merged_into_id = $2, song_count = 0, update_time = $3 WHERE id = $4",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Int8",
+        "Timestamptz",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a0d34c7b1b344d11fe48e72bbe883b10ed3e46f1521b5aefb8de282151c1f7f0"
+}

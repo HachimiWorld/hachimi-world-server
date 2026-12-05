@@ -41,3 +41,10 @@ sitemap:
   site_url: https://hachimi.world
   path_secret: test-path-secret-0123
   trigger_token: test-sitemap-trigger-token
+origin:
+  user_agent: "HachimiWorldTest/1.0"
+  musicbrainz_enabled: false
+  vocadb_enabled: false
+  wikidata_avatar_enabled: false
+  musicbrainz_min_interval_ms: 1050
+  vocadb_min_interval_ms: 250

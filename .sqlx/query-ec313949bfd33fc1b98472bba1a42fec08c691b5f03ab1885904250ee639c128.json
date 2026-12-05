@@ -1,0 +1,163 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT\n                id as \"id: _\",\n                canonical_title,\n                normalized_title,\n                default_locale,\n                release_year,\n                reference_url,\n                status,\n                merged_into_id as \"merged_into_id: _\",\n                song_count,\n                created_via,\n                create_time,\n                update_time\n            FROM origin_works\n            WHERE status != $1\n                AND id IN (SELECT work_id FROM origin_work_artists WHERE artist_id = $2)\n                AND ($3::bigint IS NULL OR id < $3)\n            ORDER BY id DESC\n            LIMIT $4",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id: _",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "origin_works",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "canonical_title",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "origin_works",
+            "name": "canonical_title"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "normalized_title",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "origin_works",
+            "name": "normalized_title"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "default_locale",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "origin_works",
+            "name": "default_locale"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "release_year",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "origin_works",
+            "name": "release_year"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "reference_url",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "origin_works",
+            "name": "reference_url"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "status",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "origin_works",
+            "name": "status"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "merged_into_id: _",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "origin_works",
+            "name": "merged_into_id"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "song_count",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "origin_works",
+            "name": "song_count"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "created_via",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "origin_works",
+            "name": "created_via"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "create_time",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "origin_works",
+            "name": "create_time"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "update_time",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "origin_works",
+            "name": "update_time"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Int8",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      false,
+      true,
+      false,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "ec313949bfd33fc1b98472bba1a42fec08c691b5f03ab1885904250ee639c128"
+}

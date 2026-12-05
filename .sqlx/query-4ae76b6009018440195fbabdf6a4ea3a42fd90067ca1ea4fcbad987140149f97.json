@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE origin_artists SET status = $1, update_time = $2 WHERE id = ANY($3) AND status = $4",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Timestamptz",
+        "Int8Array",
+        "Int2"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4ae76b6009018440195fbabdf6a4ea3a42fd90067ca1ea4fcbad987140149f97"
+}
