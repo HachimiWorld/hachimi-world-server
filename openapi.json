@@ -13016,6 +13016,13 @@
               "type": "string"
             }
           },
+          "disambiguation": {
+            "description": "The provider's note telling same-named entries apart, such as \"live\". @since 261204",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "external_id": {
             "type": "string"
           },
