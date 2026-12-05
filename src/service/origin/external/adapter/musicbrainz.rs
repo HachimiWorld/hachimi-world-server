@@ -10,6 +10,7 @@ use crate::service::origin::external::client::musicbrainz::{
     MusicBrainzClient,
 };
 use async_trait::async_trait;
+use itertools::Itertools;
 use redis::aio::ConnectionManager;
 use redis::AsyncTypedCommands;
 use std::collections::{HashMap, HashSet};
@@ -274,34 +275,7 @@ impl ExternalOriginProvider for MusicBrainzProvider {
 
         // The same song comes back once per release it is on, so ask for more and fold them.
         let recordings = self.client.search_recordings(&lucene, (limit * 3).min(60)).await?;
-        let dated: Vec<(Option<String>, ExternalSearchRawItem)> = recordings
-            .into_iter()
-            .map(|rec| {
-                let artist_names: Vec<String> = rec
-                    .artist_credit
-                    .iter()
-                    .map(|ac| ac.name.clone().unwrap_or_else(|| ac.artist.name.clone()))
-                    .collect();
-                let mut candidate_external_ids = vec![("mb_recording".to_string(), rec.id.clone())];
-                for isrc in &rec.isrcs {
-                    candidate_external_ids.push(("isrc".to_string(), isrc.clone()));
-                }
-                (
-                    rec.first_release_date.clone(),
-                    ExternalSearchRawItem {
-                        provider: "musicbrainz".to_string(),
-                        external_id: rec.id,
-                        title: rec.title,
-                        artist_names,
-                        release_year: parse_release_year(rec.first_release_date.as_deref()),
-                        reference_url: None,
-                        candidate_external_ids,
-                        disambiguation: rec.disambiguation.filter(|d| !d.trim().is_empty()),
-                    },
-                )
-            })
-            .collect();
-        let items = fold_same_recordings(dated, limit);
+        let items = fold_same_recordings(recordings, limit);
 
         if let Ok(json) = serde_json::to_string(&items) {
             let _ = redis.set_ex::<_, _>(&cache_key, json, 24 * 3600).await;
@@ -438,64 +412,73 @@ fn build_recording_query(input: &str) -> Option<String> {
 /// Folds recordings of the same title by the same credit into one item, in search order.
 /// The kept one is a plain recording if there is one (no "live" or "DJ-mix" note), then the
 /// earliest released; the folded ones still count when looking for a local match.
-fn fold_same_recordings(
-    items: Vec<(Option<String>, ExternalSearchRawItem)>,
-    limit: usize,
-) -> Vec<ExternalSearchRawItem> {
-    let mut order: Vec<String> = Vec::new();
-    let mut groups: HashMap<String, (Option<String>, ExternalSearchRawItem)> = HashMap::new();
-    for (date, item) in items {
+fn fold_same_recordings(recordings: Vec<MbRecording>, limit: usize) -> Vec<ExternalSearchRawItem> {
+    let mut groups: Vec<Vec<MbRecording>> = Vec::new();
+    let mut group_of: HashMap<String, usize> = HashMap::new();
+    for rec in recordings {
         let key = format!(
             "{}\u{1f}{}",
-            item.title.trim().to_lowercase(),
-            item.artist_names.join("\u{1f}").to_lowercase()
+            rec.title.trim().to_lowercase(),
+            credit_names(&rec).join("\u{1f}").to_lowercase()
         );
-        match groups.get_mut(&key) {
-            None => {
-                order.push(key.clone());
-                groups.insert(key, (date, item));
-            }
-            Some((kept_date, kept)) => {
-                let rank = |d: &Option<String>, i: &ExternalSearchRawItem| {
-                    (i.disambiguation.is_some(), d.is_none(), d.clone())
-                };
-                let mut ids = std::mem::take(&mut kept.candidate_external_ids);
-                if rank(&date, &item) < rank(kept_date, kept) {
-                    let mut folded = item;
-                    ids.extend(std::mem::take(&mut folded.candidate_external_ids));
-                    *kept = folded;
-                    *kept_date = date;
-                } else {
-                    ids.extend(item.candidate_external_ids);
-                }
-                let mut seen = HashSet::new();
-                ids.retain(|pair| seen.insert(pair.clone()));
-                kept.candidate_external_ids = ids;
-            }
-        }
+        let at = *group_of.entry(key).or_insert_with(|| {
+            groups.push(Vec::new());
+            groups.len() - 1
+        });
+        groups[at].push(rec);
     }
-    order
-        .into_iter()
-        .take(limit)
-        .filter_map(|key| groups.remove(&key).map(|(_, item)| item))
+    groups.into_iter().take(limit).filter_map(search_item_for_group).collect()
+}
+
+fn search_item_for_group(group: Vec<MbRecording>) -> Option<ExternalSearchRawItem> {
+    let candidate_external_ids = group.iter().flat_map(recording_external_ids).unique().collect();
+    let kept = group.into_iter().min_by_key(|r| {
+        let date = r.first_release_date.clone().filter(|d| !d.trim().is_empty());
+        (note_of(r).is_some(), date.is_none(), date)
+    })?;
+    Some(ExternalSearchRawItem {
+        provider: "musicbrainz".to_string(),
+        artist_names: credit_names(&kept),
+        release_year: parse_release_year(kept.first_release_date.as_deref()),
+        reference_url: None,
+        candidate_external_ids,
+        disambiguation: note_of(&kept),
+        external_id: kept.id,
+        title: kept.title,
+    })
+}
+
+fn credit_names(rec: &MbRecording) -> Vec<String> {
+    rec.artist_credit
+        .iter()
+        .map(|ac| ac.name.clone().unwrap_or_else(|| ac.artist.name.clone()))
         .collect()
+}
+
+fn recording_external_ids(rec: &MbRecording) -> Vec<(String, String)> {
+    std::iter::once(("mb_recording".to_string(), rec.id.clone()))
+        .chain(rec.isrcs.iter().map(|isrc| ("isrc".to_string(), isrc.clone())))
+        .collect()
+}
+
+/// The recording's note telling it apart from same-named ones, such as "live".
+fn note_of(rec: &MbRecording) -> Option<String> {
+    rec.disambiguation.clone().filter(|d| !d.trim().is_empty())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn item(id: &str, title: &str, artist: &str, note: Option<&str>) -> ExternalSearchRawItem {
-        ExternalSearchRawItem {
-            provider: "musicbrainz".to_string(),
-            external_id: id.to_string(),
-            title: title.to_string(),
-            artist_names: vec![artist.to_string()],
-            release_year: None,
-            reference_url: None,
-            candidate_external_ids: vec![("mb_recording".to_string(), id.to_string())],
-            disambiguation: note.map(str::to_string),
-        }
+    fn recording(id: &str, title: &str, artist: &str, date: Option<&str>, note: Option<&str>) -> MbRecording {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "title": title,
+            "first-release-date": date,
+            "artist-credit": [{"name": artist, "artist": {"id": "art", "name": artist}}],
+            "disambiguation": note,
+        }))
+        .unwrap()
     }
 
     #[test]
@@ -521,10 +504,10 @@ mod tests {
     fn fold_keeps_plain_earliest_recording_and_all_ids() {
         let folded = fold_same_recordings(
             vec![
-                (Some("2016-12-20".into()), item("a", "Routine", "Alan Walker", None)),
-                (None, item("b", "Other", "Someone", None)),
-                (Some("2006-04-21".into()), item("c", "Routine", "Alan Walker", Some("live"))),
-                (Some("2016-11-30".into()), item("d", "routine", "Alan Walker", None)),
+                recording("a", "Routine", "Alan Walker", Some("2016-12-20"), None),
+                recording("b", "Other", "Someone", None, None),
+                recording("c", "Routine", "Alan Walker", Some("2006-04-21"), Some("live")),
+                recording("d", "routine", "Alan Walker", Some("2016-11-30"), None),
             ],
             10,
         );
