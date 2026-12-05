@@ -1,12 +1,12 @@
 use super::{
-    parse_release_year, ExternalArtistBundle, ExternalFetchError, ExternalImportBundle,
+    parse_release_year, ExternalArtistBundle, ExternalFetchError, ExternalImportBundle, ExternalName,
     ExternalOriginProvider, ExternalSearchRawItem,
 };
 use crate::service::origin::external::client::crosslink::{
     extract_artist_external_ids_from_urls, extract_work_external_ids_from_urls,
 };
 use crate::service::origin::external::client::musicbrainz::{
-    extract_wikidata_qid, MbArtistRef, MbRecording, MbRelation, MbWork,
+    extract_wikidata_qid, MbAlias, MbArtistRef, MbRecording, MbRelation, MbWork,
     MusicBrainzClient,
 };
 use async_trait::async_trait;
@@ -31,6 +31,14 @@ fn normalize_mb_locale(locale: Option<String>) -> Option<String> {
     locale
         .map(|l| l.trim().replace('_', "-"))
         .filter(|l| !l.is_empty())
+}
+
+fn mb_alias_name(alias: MbAlias) -> ExternalName {
+    ExternalName {
+        locale: normalize_mb_locale(alias.locale),
+        name: alias.name,
+        is_primary: alias.primary.unwrap_or(false),
+    }
 }
 
 fn url_strs_from_relations(relations: &[MbRelation]) -> Vec<&str> {
@@ -112,11 +120,7 @@ impl MusicBrainzProvider {
                             artist_ext.push(pair);
                         }
                     }
-                    let aliases = detail
-                        .aliases
-                        .into_iter()
-                        .map(|a| (normalize_mb_locale(a.locale), a.name, a.primary.unwrap_or(false)))
-                        .collect();
+                    let aliases = detail.aliases.into_iter().map(mb_alias_name).collect();
                     (aliases, qid)
                 }
                 Ok(None) => (vec![], None),
@@ -195,16 +199,15 @@ impl MusicBrainzProvider {
             }
         }
 
-        let mut names: Vec<(Option<String>, String, bool)> = work
-            .aliases
-            .iter()
-            .cloned()
-            .map(|a| (normalize_mb_locale(a.locale), a.name, a.primary.unwrap_or(false)))
-            .collect();
+        let mut names: Vec<ExternalName> = work.aliases.iter().cloned().map(mb_alias_name).collect();
         if let Some(ref rec) = rec_opt
             && rec.title != work.title
         {
-            names.push((None, rec.title.clone(), false));
+            names.push(ExternalName {
+                locale: None,
+                name: rec.title.clone(),
+                is_primary: false,
+            });
         }
 
         // Canonical artists: Work creators take strict precedence; never attribute a cover performer to the Work.

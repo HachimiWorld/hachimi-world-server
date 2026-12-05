@@ -1,5 +1,5 @@
 use super::{
-    parse_release_year, ExternalArtistBundle, ExternalFetchError, ExternalImportBundle,
+    parse_release_year, ExternalArtistBundle, ExternalFetchError, ExternalImportBundle, ExternalName,
     ExternalOriginProvider, ExternalSearchRawItem,
 };
 use crate::service::origin::external::client::crosslink::{
@@ -72,7 +72,7 @@ fn sanitize_https_url(url: Option<String>) -> Option<String> {
         .filter(|u| u.starts_with("https://") && u.chars().count() <= 500)
 }
 
-fn map_vocadb_names(names: Vec<VocaDbName>) -> Vec<(Option<String>, String, bool)> {
+fn map_vocadb_names(names: Vec<VocaDbName>) -> Vec<ExternalName> {
     names
         .into_iter()
         .map(|n| {
@@ -83,7 +83,11 @@ fn map_vocadb_names(names: Vec<VocaDbName>) -> Vec<(Option<String>, String, bool
                 "Romaji" | "Unspecified" => (None, false),
                 _ => (None, false),
             };
-            (locale, n.value, is_primary)
+            ExternalName {
+                locale,
+                name: n.value,
+                is_primary,
+            }
         })
         .collect()
 }

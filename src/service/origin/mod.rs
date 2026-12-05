@@ -366,26 +366,51 @@ fn pick_unique_work_id(candidates: &[OriginWork]) -> Option<OriginWorkId> {
 }
 
 /// Resolves default display text (`zh-CN` first, falling back to `zh-Hans`, `zh`, then `canonical`).
-pub fn resolve_display_name(canonical: &str, names: &[(Option<&str>, &str, bool)]) -> String {
+pub fn resolve_display_name(canonical: &str, names: &[LocalizedName<'_>]) -> String {
     const LOCALE_ORDER: &[&str] = &["zh-cn", "zh-hans", "zh"];
-    let matches_target = |loc: Option<&str>, target: &str| -> bool {
-        loc.is_some_and(|l| l.trim().replace('_', "-").eq_ignore_ascii_case(target))
+    let matches_target = |n: &LocalizedName<'_>, target: &str| -> bool {
+        n.locale
+            .is_some_and(|l| l.trim().replace('_', "-").eq_ignore_ascii_case(target))
     };
 
     for target in LOCALE_ORDER {
-        if let Some((_, name, _)) = names
-            .iter()
-            .find(|(loc, _, is_primary)| *is_primary && matches_target(*loc, target))
-        {
-            return (*name).to_string();
+        if let Some(n) = names.iter().find(|n| n.is_primary && matches_target(n, target)) {
+            return n.name.to_string();
         }
     }
     for target in LOCALE_ORDER {
-        if let Some((_, name, _)) = names.iter().find(|(loc, _, _)| matches_target(*loc, target)) {
-            return (*name).to_string();
+        if let Some(n) = names.iter().find(|n| matches_target(n, target)) {
+            return n.name.to_string();
         }
     }
     canonical.to_string()
+}
+
+/// A borrowed view of a work or artist name row, for [`resolve_display_name`].
+pub struct LocalizedName<'a> {
+    pub locale: Option<&'a str>,
+    pub name: &'a str,
+    pub is_primary: bool,
+}
+
+impl<'a> From<&'a OriginWorkName> for LocalizedName<'a> {
+    fn from(n: &'a OriginWorkName) -> Self {
+        Self {
+            locale: n.locale.as_deref(),
+            name: &n.name,
+            is_primary: n.is_primary,
+        }
+    }
+}
+
+impl<'a> From<&'a OriginArtistName> for LocalizedName<'a> {
+    fn from(n: &'a OriginArtistName) -> Self {
+        Self {
+            locale: n.locale.as_deref(),
+            name: &n.name,
+            is_primary: n.is_primary,
+        }
+    }
 }
 
 pub async fn resolve_canonical_work_id_conn(
@@ -469,10 +494,7 @@ pub async fn build_artist_briefs(
     let mut result = HashMap::with_capacity(artists.len());
     for artist in artists {
         let names = names_map.get(&artist.id).map(Vec::as_slice).unwrap_or(&[]);
-        let name_refs: Vec<(Option<&str>, &str, bool)> = names
-            .iter()
-            .map(|n| (n.locale.as_deref(), n.name.as_str(), n.is_primary))
-            .collect();
+        let name_refs: Vec<LocalizedName<'_>> = names.iter().map(LocalizedName::from).collect();
         let display_name = resolve_display_name(&artist.canonical_name, &name_refs);
         result.insert(
             artist.id,
@@ -518,10 +540,7 @@ pub async fn build_work_briefs(
     let mut result = HashMap::with_capacity(works.len());
     for work in works {
         let names = names_map.get(&work.id).map(Vec::as_slice).unwrap_or(&[]);
-        let name_refs: Vec<(Option<&str>, &str, bool)> = names
-            .iter()
-            .map(|n| (n.locale.as_deref(), n.name.as_str(), n.is_primary))
-            .collect();
+        let name_refs: Vec<LocalizedName<'_>> = names.iter().map(LocalizedName::from).collect();
         let display_title = resolve_display_name(&work.canonical_title, &name_refs);
         let artists = links_map
             .get(&work.id)
@@ -841,13 +860,13 @@ async fn merge_bundle_into_existing_work_tx(
     let name_rows: Vec<OriginWorkName> = bundle
         .names
         .iter()
-        .map(|(locale, name, is_primary)| OriginWorkName {
+        .map(|n| OriginWorkName {
             id: 0,
             work_id,
-            locale: locale.clone(),
-            name: name.clone(),
-            normalized_name: normalize_origin_key(name),
-            is_primary: *is_primary,
+            locale: n.locale.clone(),
+            name: n.name.clone(),
+            normalized_name: normalize_origin_key(&n.name),
+            is_primary: n.is_primary,
             source: source_label.to_string(),
         })
         .collect();
@@ -1124,7 +1143,7 @@ async fn import_external_work(
         }
         if matched_artists.is_empty() {
             let mut by_name: Vec<OriginArtistId> = std::iter::once(artist_bundle.canonical_name.as_str())
-                .chain(artist_bundle.names.iter().map(|(_, n, _)| n.as_str()))
+                .chain(artist_bundle.names.iter().map(|n| n.name.as_str()))
                 .filter_map(|n| existing_work_artists.get(&normalize_origin_key(n)))
                 .flatten()
                 .copied()
@@ -1150,13 +1169,13 @@ async fn import_external_work(
             let name_rows: Vec<OriginArtistName> = artist_bundle
                 .names
                 .iter()
-                .map(|(locale, name, is_primary)| OriginArtistName {
+                .map(|n| OriginArtistName {
                     id: 0,
                     artist_id: existing_aid,
-                    locale: locale.clone(),
-                    name: name.clone(),
-                    normalized_name: normalize_origin_key(name),
-                    is_primary: *is_primary,
+                    locale: n.locale.clone(),
+                    name: n.name.clone(),
+                    normalized_name: normalize_origin_key(&n.name),
+                    is_primary: n.is_primary,
                     source: provider_id.to_string(),
                 })
                 .collect();
@@ -1196,13 +1215,13 @@ async fn import_external_work(
             let name_rows: Vec<OriginArtistName> = artist_bundle
                 .names
                 .iter()
-                .map(|(locale, name, is_primary)| OriginArtistName {
+                .map(|n| OriginArtistName {
                     id: 0,
                     artist_id: aid,
-                    locale: locale.clone(),
-                    name: name.clone(),
-                    normalized_name: normalize_origin_key(name),
-                    is_primary: *is_primary,
+                    locale: n.locale.clone(),
+                    name: n.name.clone(),
+                    normalized_name: normalize_origin_key(&n.name),
+                    is_primary: n.is_primary,
                     source: provider_id.to_string(),
                 })
                 .collect();
@@ -1268,13 +1287,13 @@ async fn import_external_work(
         let work_name_rows: Vec<OriginWorkName> = bundle
             .names
             .iter()
-            .map(|(locale, name, is_primary)| OriginWorkName {
+            .map(|n| OriginWorkName {
                 id: 0,
                 work_id: new_wid,
-                locale: locale.clone(),
-                name: name.clone(),
-                normalized_name: normalize_origin_key(name),
-                is_primary: *is_primary,
+                locale: n.locale.clone(),
+                name: n.name.clone(),
+                normalized_name: normalize_origin_key(&n.name),
+                is_primary: n.is_primary,
                 source: provider_id.to_string(),
             })
             .collect();

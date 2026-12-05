@@ -29,12 +29,19 @@ pub struct ExternalSearchRawItem {
     pub disambiguation: Option<String>,
 }
 
+/// A name an external entry gives a work or an artist.
+#[derive(Debug, Clone)]
+pub struct ExternalName {
+    pub locale: Option<String>,
+    pub name: String,
+    pub is_primary: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct ExternalArtistBundle {
     pub canonical_name: String,
     pub default_locale: Option<String>,
-    /// `(locale, name, is_primary)`
-    pub names: Vec<(Option<String>, String, bool)>,
+    pub names: Vec<ExternalName>,
     /// `(provider, external_id)`
     pub external_ids: Vec<(String, String)>,
     pub wikidata_qid: Option<String>,
@@ -46,8 +53,7 @@ pub struct ExternalImportBundle {
     pub default_locale: Option<String>,
     pub release_year: Option<i16>,
     pub reference_url: Option<String>,
-    /// `(locale, name, is_primary)`
-    pub names: Vec<(Option<String>, String, bool)>,
+    pub names: Vec<ExternalName>,
     /// `(provider, external_id)`
     pub external_ids: Vec<(String, String)>,
     pub artists: Vec<ExternalArtistBundle>,
