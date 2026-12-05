@@ -67,9 +67,11 @@ content_check:
 account:
   # The link in emails to the old address when the account email changes: this followed by the token.
   email_change_revert_url: "https://hachimi.world/account/revert-email/?token="
-# Optional. Origin works/artists external sources and Wikidata avatar pipeline.
+# Origin works/artists external sources and Wikidata avatar pipeline. `user_agent` is required; the rest are optional.
 origin:
-  user_agent: "HachimiWorld/1.0 (https://hachimi.world)"
+  # Sent to MusicBrainz, VocaDB and Wikimedia, which ask for your app's name and a way to reach you.
+  # Use your own: requests are rate-limited and blocked by user agent.
+  user_agent: "ExampleApp/1.0 (https://example.com)"
   musicbrainz_enabled: true
   vocadb_enabled: true
   wikidata_avatar_enabled: true
