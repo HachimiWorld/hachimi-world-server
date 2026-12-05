@@ -1,7 +1,7 @@
 use crate::db::origin::{OriginArtistId, OriginWorkId, SongOriginQueryDao, CREATED_VIA_BACKFILL, STATUS_UNVERIFIED};
 use crate::db::song::SongId;
 use crate::service::origin::{
-    clean_free_text_artist, clean_free_text_title, normalize_origin_key, on_song_origins_changed_tx,
+    clean_free_text_artist, clean_free_text_title, normalize_origin_key, recount_cited_works_tx,
     resolve_free_text_origin_tx, FreeTextOriginPolicy,
     FreeTextResolution, ORIGIN_MERGE_LOCK_KEY,
 };
@@ -221,11 +221,7 @@ pub async fn apply_backfill(pool: &PgPool, plan: &BackfillPlan, commit: bool) ->
         }
     }
 
-    let (affected_work_ids, affected_artist_ids) = if bound_work_ids.is_empty() {
-        (Vec::new(), Vec::new())
-    } else {
-        on_song_origins_changed_tx(&mut tx, &bound_work_ids, &[]).await?
-    };
+    let affected = recount_cited_works_tx(&mut tx, &bound_work_ids).await?;
     if commit {
         tx.commit().await?;
     } else {
@@ -236,8 +232,8 @@ pub async fn apply_backfill(pool: &PgPool, plan: &BackfillPlan, commit: bool) ->
         resolutions,
         created_work_ids,
         created_artist_ids,
-        affected_work_ids,
-        affected_artist_ids,
+        affected_work_ids: affected.work_ids,
+        affected_artist_ids: affected.artist_ids,
         affected_song_ids,
     })
 }

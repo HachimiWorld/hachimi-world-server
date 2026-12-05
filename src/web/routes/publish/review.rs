@@ -1,7 +1,7 @@
 use crate::config::Config;
 use crate::db::creator::CreatorDao;
 use crate::db::origin::OriginWorkId;
-use crate::db::song::{ISongDao, Song, SongDao, SongProductionCrew};
+use crate::db::song::{Song, SongDao, SongProductionCrew};
 use crate::db::song_publishing_review::{ISongPublishingReviewDao, SongPublishingReview, SongPublishingReviewDao};
 use crate::db::song_publishing_review_comment::{ISongPublishingReviewCommentDao, SongPublishingReviewComment, SongPublishingReviewCommentDao};
 use crate::db::song_publishing_review_history::{ISongPublishingReviewHistoryDao, SongPublishingReviewHistory, SongPublishingReviewHistoryDao};
@@ -817,27 +817,8 @@ pub async fn review_approve(
 
         // Update corresponding data
         let tag_ids = data.song_tags.iter().map(|x| x.id).collect();
-        service::origin::canonicalize_song_origin_infos_tx(&mut tx, &mut data.song_origin_infos).await?;
-        let pre_existing_work_ids: Vec<OriginWorkId> = data
-            .song_origin_infos
-            .iter()
-            .filter_map(|o| o.origin_work_id)
-            .collect();
-        let fallback = service::origin::resolve_or_create_legacy_origins_tx(&mut tx, &mut data.song_origin_infos).await?;
-        service::origin::canonicalize_song_origin_infos_tx(&mut tx, &mut data.song_origin_infos).await?;
-        SongDao::update_song_origin_info(&mut tx, song_id, &data.song_origin_infos).await?;
-        let new_origin_work_ids: Vec<OriginWorkId> = data
-            .song_origin_infos
-            .iter()
-            .filter_map(|o| o.origin_work_id)
-            .collect();
-        let (mut affected_origin_works, mut affected_origin_artists) = if !new_origin_work_ids.is_empty() {
-            service::origin::on_song_origins_changed_tx(&mut tx, &new_origin_work_ids, &pre_existing_work_ids).await?
-        } else {
-            (Vec::new(), Vec::new())
-        };
-        affected_origin_works.extend(fallback.fallback_created_work_ids);
-        affected_origin_artists.extend(fallback.fallback_created_artist_ids);
+        let affected_origins =
+            service::origin::apply_approved_song_origins_tx(&mut tx, song_id, &mut data.song_origin_infos).await?;
         SongDao::update_song_production_crew(&mut tx, song_id, &data.song_production_crew).await?;
         SongDao::update_song_external_links(&mut tx, song_id, &data.song_external_links).await?;
         SongDao::update_song_tags(&mut tx, song_id, tag_ids).await?;
@@ -865,9 +846,7 @@ pub async fn review_approve(
         email_outbox::wake_relay();
 
         refresh_song_search_and_caches(&state, song_id).await;
-        if !affected_origin_works.is_empty() || !affected_origin_artists.is_empty() {
-            service::origin::refresh_origin_search(&state, &affected_origin_works, &affected_origin_artists).await;
-        }
+        service::origin::refresh_origin_search(&state, &affected_origins.work_ids, &affected_origins.artist_ids).await;
     } else if review.r#type == song_publishing_review::TYPE_MODIFY {
         // Update existing song
         let song_id = data.song_info.id;
@@ -899,18 +878,10 @@ pub async fn review_approve(
         };
 
         SongDao::update_by_id(&mut *tx, &new_song).await?;
-        let old_origins = SongDao::list_origin_info_by_song_id(&mut *tx, song_id).await?;
         // Update corresponding data
         let tag_ids = data.song_tags.iter().map(|x| x.id).collect();
-        service::origin::canonicalize_song_origin_infos_tx(&mut tx, &mut data.song_origin_infos).await?;
-        let pre_existing_work_ids: Vec<OriginWorkId> = data
-            .song_origin_infos
-            .iter()
-            .filter_map(|o| o.origin_work_id)
-            .collect();
-        let fallback = service::origin::resolve_or_create_legacy_origins_tx(&mut tx, &mut data.song_origin_infos).await?;
-        service::origin::canonicalize_song_origin_infos_tx(&mut tx, &mut data.song_origin_infos).await?;
-        SongDao::update_song_origin_info(&mut tx, song_id, &data.song_origin_infos).await?;
+        let affected_origins =
+            service::origin::apply_approved_song_origins_tx(&mut tx, song_id, &mut data.song_origin_infos).await?;
         SongDao::update_song_production_crew(&mut tx, song_id, &data.song_production_crew).await?;
         SongDao::update_song_external_links(&mut tx, song_id, &data.song_external_links).await?;
         SongDao::update_song_tags(&mut tx, song_id, tag_ids).await?;
@@ -920,23 +891,6 @@ pub async fn review_approve(
         } else {
             None
         };
-        let new_origin_work_ids: Vec<OriginWorkId> = data
-            .song_origin_infos
-            .iter()
-            .filter_map(|o| o.origin_work_id)
-            .collect();
-        let mut all_origin_work_ids: Vec<OriginWorkId> = old_origins
-            .into_iter()
-            .filter_map(|o| o.origin_work_id)
-            .collect();
-        all_origin_work_ids.extend(new_origin_work_ids.iter().copied());
-        let (mut affected_origin_works, mut affected_origin_artists) = if !all_origin_work_ids.is_empty() {
-            service::origin::on_song_origins_changed_tx(&mut tx, &all_origin_work_ids, &pre_existing_work_ids).await?
-        } else {
-            (Vec::new(), Vec::new())
-        };
-        affected_origin_works.extend(fallback.fallback_created_work_ids);
-        affected_origin_artists.extend(fallback.fallback_created_artist_ids);
         let mut notification = review_result_notification(&review, &new_song.title);
         if unhidden.is_some() {
             notification.body.push_str("\n\n作品已恢复显示。");
@@ -952,9 +906,7 @@ pub async fn review_approve(
         if let Some(song) = unhidden {
             service::song::refresh_after_visibility_change(&state, &song).await;
         }
-        if !affected_origin_works.is_empty() || !affected_origin_artists.is_empty() {
-            service::origin::refresh_origin_search(&state, &affected_origin_works, &affected_origin_artists).await;
-        }
+        service::origin::refresh_origin_search(&state, &affected_origins.work_ids, &affected_origins.artist_ids).await;
     }
     ok!(())
 }

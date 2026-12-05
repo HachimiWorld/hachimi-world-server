@@ -588,7 +588,7 @@ pub async fn set_hidden(tx: &mut sqlx::PgTransaction<'_>, song_id: SongId, hidde
     let origins = SongDao::list_origin_info_by_song_id(&mut **tx, song_id).await?;
     let work_ids: Vec<OriginWorkId> = origins.into_iter().filter_map(|o| o.origin_work_id).collect();
     if !work_ids.is_empty() {
-        origin::on_song_origins_changed_tx(tx, &work_ids, &[]).await?;
+        origin::recount_cited_works_tx(tx, &work_ids).await?;
     }
     Ok(SongDao::get_by_id(&mut **tx, song_id).await?)
 }

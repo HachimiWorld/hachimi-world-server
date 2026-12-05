@@ -8,7 +8,7 @@ use crate::db::origin::{
     OriginWorkName, SongOriginQueryDao, CREATED_VIA_BACKFILL, CREATED_VIA_IMPORT, CREATED_VIA_LEGACY_FALLBACK, CREATED_VIA_MANUAL,
     STATUS_MERGED, STATUS_UNVERIFIED, STATUS_VERIFIED,
 };
-use crate::db::song::{ISongDao, SongId, SongOriginInfo};
+use crate::db::song::{ISongDao, SongDao, SongId, SongOriginInfo};
 use crate::search;
 use crate::search::origin_artist::OriginArtistSearchQuery;
 use crate::search::origin_work::OriginWorkSearchQuery;
@@ -1930,41 +1930,92 @@ fn approval_may_verify(created_via: Option<&str>) -> bool {
     !matches!(created_via, Some(CREATED_VIA_LEGACY_FALLBACK | CREATED_VIA_BACKFILL))
 }
 
-/// Auto-verifies referenced unverified origin works and their artists when a song passes review,
-/// and recalculates derived `song_count` values inside the caller's transaction.
-/// Entries created from free text (legacy fallback, backfill) stay unverified (see [`approval_may_verify`]).
-pub async fn on_song_origins_changed_tx(
+/// Works and artists whose derived `song_count` changed, for refreshing the search index.
+#[derive(Debug, Default)]
+pub struct AffectedOrigins {
+    pub work_ids: Vec<OriginWorkId>,
+    pub artist_ids: Vec<OriginArtistId>,
+}
+
+/// Writes a song's origins as review approved them: binds them to canonical works (a legacy client's free
+/// text is matched or creates unverified entries), verifies the works the uploader picked, and recounts the
+/// works the song cites now or cited before.
+pub async fn apply_approved_song_origins_tx(
     tx: &mut PgTransaction<'_>,
-    affected_work_ids: &[OriginWorkId],
-    verify_work_ids: &[OriginWorkId],
-) -> anyhow::Result<(Vec<OriginWorkId>, Vec<OriginArtistId>)> {
-    let now = Utc::now();
-    let verify_candidates: Vec<OriginWorkId> = verify_work_ids.iter().copied().unique().collect();
-    let verify_ids: Vec<OriginWorkId> = OriginWorkDao::list_by_ids(&mut **tx, &verify_candidates)
+    song_id: SongId,
+    origins: &mut Vec<SongOriginInfo>,
+) -> anyhow::Result<AffectedOrigins> {
+    let previous_work_ids: Vec<OriginWorkId> = SongDao::list_origin_info_by_song_id(&mut **tx, song_id)
+        .await?
+        .into_iter()
+        .filter_map(|o| o.origin_work_id)
+        .collect();
+    canonicalize_song_origin_infos_tx(tx, origins).await?;
+    // Bound before the fallback runs, so these are the works the uploader chose as entries.
+    let picked_work_ids: Vec<OriginWorkId> = origins.iter().filter_map(|o| o.origin_work_id).collect();
+    resolve_or_create_legacy_origins_tx(tx, origins).await?;
+    canonicalize_song_origin_infos_tx(tx, origins).await?;
+    SongDao::update_song_origin_info(tx, song_id, origins).await?;
+
+    verify_picked_works_tx(tx, &picked_work_ids).await?;
+    let cited: Vec<OriginWorkId> = origins
+        .iter()
+        .filter_map(|o| o.origin_work_id)
+        .chain(previous_work_ids)
+        .collect();
+    recount_cited_works_tx(tx, &cited).await
+}
+
+/// Verifies the unverified works among `work_ids`, and their unverified artists, unless they came from
+/// free text (legacy fallback, backfill): those only a contributor verifies (see [`approval_may_verify`]).
+async fn verify_picked_works_tx(tx: &mut PgTransaction<'_>, work_ids: &[OriginWorkId]) -> anyhow::Result<()> {
+    let candidates: Vec<OriginWorkId> = work_ids.iter().copied().unique().collect();
+    let verify_ids: Vec<OriginWorkId> = OriginWorkDao::list_by_ids(&mut **tx, &candidates)
         .await?
         .into_iter()
         .filter(|w| approval_may_verify(w.created_via.as_deref()))
         .map(|w| w.id)
         .collect();
-    if !verify_ids.is_empty() {
-        OriginWorkDao::update_status_batch(&mut **tx, &verify_ids, STATUS_UNVERIFIED, STATUS_VERIFIED, now).await?;
-        let verify_links = OriginWorkDao::list_artists_by_work_ids(&mut **tx, &verify_ids).await?;
-        let artist_candidates: Vec<OriginArtistId> = verify_links.into_iter().map(|l| l.artist_id).unique().collect();
-        let verify_artist_ids: Vec<OriginArtistId> = OriginArtistDao::list_by_ids(&mut **tx, &artist_candidates)
-            .await?
-            .into_iter()
-            .filter(|a| approval_may_verify(a.created_via.as_deref()))
-            .map(|a| a.id)
-            .collect();
-        OriginArtistDao::update_status_batch(&mut **tx, &verify_artist_ids, STATUS_UNVERIFIED, STATUS_VERIFIED, now)
-            .await?;
+    if verify_ids.is_empty() {
+        return Ok(());
     }
+    let now = Utc::now();
+    OriginWorkDao::update_status_batch(&mut **tx, &verify_ids, STATUS_UNVERIFIED, STATUS_VERIFIED, now).await?;
+    let artist_candidates: Vec<OriginArtistId> = OriginWorkDao::list_artists_by_work_ids(&mut **tx, &verify_ids)
+        .await?
+        .into_iter()
+        .map(|l| l.artist_id)
+        .unique()
+        .collect();
+    let verify_artist_ids: Vec<OriginArtistId> = OriginArtistDao::list_by_ids(&mut **tx, &artist_candidates)
+        .await?
+        .into_iter()
+        .filter(|a| approval_may_verify(a.created_via.as_deref()))
+        .map(|a| a.id)
+        .collect();
+    OriginArtistDao::update_status_batch(&mut **tx, &verify_artist_ids, STATUS_UNVERIFIED, STATUS_VERIFIED, now)
+        .await?;
+    Ok(())
+}
 
-    let all_works: Vec<OriginWorkId> = affected_work_ids.iter().copied().unique().collect();
-    let all_links = OriginWorkDao::list_artists_by_work_ids(&mut **tx, &all_works).await?;
-    let all_artists: Vec<OriginArtistId> = all_links.into_iter().map(|l| l.artist_id).unique().collect();
-    recount_works_and_artists(tx, &all_works, &all_artists, now).await?;
-    Ok((all_works, all_artists))
+/// Recounts `song_count` of the works songs cite (or cited) and of their artists, after a song's origins or
+/// visibility changed.
+pub async fn recount_cited_works_tx(
+    tx: &mut PgTransaction<'_>,
+    work_ids: &[OriginWorkId],
+) -> anyhow::Result<AffectedOrigins> {
+    let work_ids: Vec<OriginWorkId> = work_ids.iter().copied().unique().collect();
+    if work_ids.is_empty() {
+        return Ok(AffectedOrigins::default());
+    }
+    let artist_ids: Vec<OriginArtistId> = OriginWorkDao::list_artists_by_work_ids(&mut **tx, &work_ids)
+        .await?
+        .into_iter()
+        .map(|l| l.artist_id)
+        .unique()
+        .collect();
+    recount_works_and_artists(tx, &work_ids, &artist_ids, Utc::now()).await?;
+    Ok(AffectedOrigins { work_ids, artist_ids })
 }
 
 pub async fn recount_works_and_artists(
@@ -2411,19 +2462,12 @@ pub async fn resolve_free_text_origin_tx(
     Ok(FreeTextResolution::Created { work: work_id, artist: created_artist })
 }
 
-#[derive(Debug, Default)]
-pub struct LegacyFallbackOutcome {
-    pub fallback_created_work_ids: Vec<OriginWorkId>,
-    pub fallback_created_artist_ids: Vec<OriginArtistId>,
-    pub matched_existing_work_ids: Vec<OriginWorkId>,
-}
-
 /// Approval step for legacy clients: binds each unbound free-text origin with [`LEGACY_FALLBACK_POLICY`].
-pub async fn resolve_or_create_legacy_origins_tx(
+/// The works and artists it creates are linked to the origins, so the caller's recount covers them.
+async fn resolve_or_create_legacy_origins_tx(
     tx: &mut PgTransaction<'_>,
     origins: &mut [SongOriginInfo],
-) -> anyhow::Result<LegacyFallbackOutcome> {
-    let mut outcome = LegacyFallbackOutcome::default();
+) -> anyhow::Result<()> {
     let eligible_indices: Vec<usize> = origins
         .iter()
         .enumerate()
@@ -2436,7 +2480,7 @@ pub async fn resolve_or_create_legacy_origins_tx(
         .map(|(i, _)| i)
         .collect();
     if eligible_indices.is_empty() {
-        return Ok(outcome);
+        return Ok(());
     }
 
     SongOriginQueryDao::advisory_xact_lock_shared(tx, ORIGIN_MERGE_LOCK_KEY).await?;
@@ -2468,18 +2512,9 @@ pub async fn resolve_or_create_legacy_origins_tx(
             now,
         )
         .await?;
-        match resolution {
-            FreeTextResolution::Matched(id) => outcome.matched_existing_work_ids.push(id),
-            FreeTextResolution::Created { work, artist } => {
-                outcome.fallback_created_work_ids.push(work);
-                outcome.fallback_created_artist_ids.extend(artist);
-            }
-            FreeTextResolution::Ambiguous | FreeTextResolution::NotCreated => {}
-        }
         origins[idx].origin_work_id = resolution.work_id();
     }
-
-    Ok(outcome)
+    Ok(())
 }
 
 /// Cursor of the contributor lists: `"{song_count}_{id}"` of the last item of the previous page.
