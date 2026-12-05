@@ -1,5 +1,4 @@
 use crate::db::origin::{OriginArtistDao, OriginArtistId, OriginArtistName, OriginWorkDao};
-use crate::search;
 use crate::service::upload::{scale_down_to_webp, ResizeType};
 use crate::web::state::AppState;
 use chrono::Utc;
@@ -108,7 +107,7 @@ pub async fn enrich_artist_from_wikidata(
                 name: value.clone(),
                 normalized_name: super::normalize_origin_key(value),
                 is_primary: true,
-                source: "wikidata".to_string(),
+                source: super::NAME_SOURCE_WIKIDATA.to_string(),
             })
             .collect();
         OriginArtistDao::insert_names_ignore(&mut tx, &names).await?;
@@ -168,13 +167,8 @@ pub async fn enrich_artist_from_wikidata(
         }
     }
 
-    if let Ok(work_ids) = OriginWorkDao::list_work_ids_by_artist_id(&state.sql_pool, artist_id).await {
-        super::refresh_origin_search(state, &work_ids, &[artist_id]).await;
-    } else if let Err(e) =
-        search::origin_artist::add_or_replace_documents(&state.meilisearch, &state.sql_pool, &[artist_id]).await
-    {
-        warn!(artist_id = artist_id.0, "Failed to refresh origin_artist index after enrichment: {e:?}");
-    }
+    let work_ids = OriginWorkDao::list_work_ids_by_artist_id(&state.sql_pool, artist_id).await.unwrap_or_default();
+    super::refresh_origin_search(state, &work_ids, &[artist_id]).await;
     super::refresh_songs_for_artist_id(state, artist_id).await;
 
     Ok(())

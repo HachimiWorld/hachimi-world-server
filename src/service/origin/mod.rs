@@ -38,8 +38,21 @@ const PRIORITY_WORK_PROVIDERS: &[&str] = &[
 ];
 
 const PRIORITY_ARTIST_PROVIDERS: &[&str] = &["mb_artist", "vocadb_artist", "wikidata"];
-/// `source` of a name someone typed that an external entry later replaced as the canonical one.
+// `source` of entry names, besides the provider ID for names an import brings.
+/// A name a contributor gave when creating the entry.
+const NAME_SOURCE_MANUAL: &str = "manual";
+/// A name a contributor set when editing the entry.
+const NAME_SOURCE_CONTRIBUTOR: &str = "contributor";
+/// The canonical name of an entry merged into this one.
+const NAME_SOURCE_MERGE: &str = "merge";
+/// A Wikidata label added by enrichment.
+pub(crate) const NAME_SOURCE_WIKIDATA: &str = "wikidata";
+/// A name someone typed that an external entry later replaced as the canonical one.
 const NAME_SOURCE_TYPED: &str = "typed";
+/// The name of an entry created from a legacy client's free text at approval.
+const NAME_SOURCE_LEGACY_FALLBACK: &str = "legacy_fallback";
+/// The name of an entry created by the backfill of historical free text.
+pub(crate) const NAME_SOURCE_LEGACY_BACKFILL: &str = "legacy_backfill";
 
 pub const ORIGIN_MERGE_LOCK_KEY: i64 = 0x4857_4F52_4947_494Eu64 as i64;
 
@@ -1349,18 +1362,14 @@ pub async fn create_artist(
                 normalized_name: normalize_origin_key(&trimmed),
                 name: trimmed,
                 is_primary: n.is_primary,
-                source: "manual".to_string(),
+                source: NAME_SOURCE_MANUAL.to_string(),
             }
         })
         .collect();
     OriginArtistDao::insert_names_ignore(&mut tx, &names).await?;
     tx.commit().await?;
 
-    if let Err(e) =
-        search::origin_artist::add_or_replace_documents(&state.meilisearch, &state.sql_pool, &[artist_id]).await
-    {
-        warn!(artist_id = artist_id.0, "Failed to index origin artist: {e:?}");
-    }
+    refresh_origin_search(state, &[], &[artist_id]).await;
     get_artist_detail(&state.sql_pool, artist_id).await
 }
 
@@ -1408,38 +1417,7 @@ pub async fn create_work(
             resolved_artists.push(existing_aid);
             continue;
         }
-        let aid = OriginArtistDao::insert(
-            &mut *tx,
-            &OriginArtist {
-                id: OriginArtistId(0),
-                canonical_name: trimmed.to_string(),
-                normalized_name: normalized_artist.clone(),
-                default_locale: None,
-                avatar_url: None,
-                avatar_license: None,
-                avatar_attribution: None,
-                status: STATUS_UNVERIFIED,
-                merged_into_id: None,
-                song_count: 0,
-                created_via: Some(CREATED_VIA_MANUAL.to_string()),
-                create_time: now,
-                update_time: now,
-            },
-        )
-        .await?;
-        OriginArtistDao::insert_names_ignore(
-            &mut tx,
-            &[OriginArtistName {
-                id: 0,
-                artist_id: aid,
-                locale: None,
-                name: trimmed.to_string(),
-                normalized_name: normalized_artist,
-                is_primary: true,
-                source: "manual".to_string(),
-            }],
-        )
-        .await?;
+        let aid = insert_named_artist_tx(&mut tx, trimmed, &INLINE_ARTIST_POLICY, now).await?;
         resolved_artists.push(aid);
         newly_created_artists.push(aid);
     }
@@ -1476,7 +1454,7 @@ pub async fn create_work(
                 normalized_name: normalize_origin_key(&trimmed),
                 name: trimmed,
                 is_primary: n.is_primary,
-                source: "manual".to_string(),
+                source: NAME_SOURCE_MANUAL.to_string(),
             }
         })
         .collect();
@@ -1486,21 +1464,7 @@ pub async fn create_work(
 
     tx.commit().await?;
 
-    if !newly_created_artists.is_empty()
-        && let Err(e) = search::origin_artist::add_or_replace_documents(
-            &state.meilisearch,
-            &state.sql_pool,
-            &newly_created_artists,
-        )
-        .await
-    {
-        warn!(work_id = work_id.0, "Failed to index inline origin artists: {e:?}");
-    }
-    if let Err(e) =
-        search::origin_work::add_or_replace_documents(&state.meilisearch, &state.sql_pool, &[work_id]).await
-    {
-        warn!(work_id = work_id.0, "Failed to index origin work: {e:?}");
-    }
+    refresh_origin_search(state, &[work_id], &newly_created_artists).await;
 
     get_work_detail(&state.sql_pool, work_id).await
 }
@@ -1711,7 +1675,7 @@ pub async fn update_work(state: &AppState, input: UpdateWorkInput) -> ServiceRes
                     normalized_name: normalize_origin_key(&trimmed),
                     name: trimmed,
                     is_primary: n.is_primary,
-                    source: "contributor".to_string(),
+                    source: NAME_SOURCE_CONTRIBUTOR.to_string(),
                 }
             })
             .collect();
@@ -1797,7 +1761,7 @@ pub async fn update_artist(
                     normalized_name: normalize_origin_key(&trimmed),
                     name: trimmed,
                     is_primary: n.is_primary,
-                    source: "contributor".to_string(),
+                    source: NAME_SOURCE_CONTRIBUTOR.to_string(),
                 }
             })
             .collect();
@@ -1851,7 +1815,7 @@ pub async fn merge_works(
             name: source.canonical_title.clone(),
             normalized_name: source.normalized_title.clone(),
             is_primary: false,
-            source: "merge".to_string(),
+            source: NAME_SOURCE_MERGE.to_string(),
         }],
     )
     .await?;
@@ -1904,7 +1868,7 @@ pub async fn merge_artists(
             name: source.canonical_name.clone(),
             normalized_name: source.normalized_name.clone(),
             is_primary: false,
-            source: "merge".to_string(),
+            source: NAME_SOURCE_MERGE.to_string(),
         }],
     )
     .await?;
@@ -2245,7 +2209,16 @@ pub struct FreeTextOriginPolicy {
 pub const LEGACY_FALLBACK_POLICY: FreeTextOriginPolicy = FreeTextOriginPolicy {
     new_status: STATUS_UNVERIFIED,
     created_via: CREATED_VIA_LEGACY_FALLBACK,
-    name_source: "legacy_fallback",
+    name_source: NAME_SOURCE_LEGACY_FALLBACK,
+    default_locale: None,
+    create_artistless: true,
+};
+
+/// Artists a contributor names while creating a work, when no existing artist has that name.
+const INLINE_ARTIST_POLICY: FreeTextOriginPolicy = FreeTextOriginPolicy {
+    new_status: STATUS_UNVERIFIED,
+    created_via: CREATED_VIA_MANUAL,
+    name_source: NAME_SOURCE_MANUAL,
     default_locale: None,
     create_artistless: true,
 };
@@ -2392,40 +2365,7 @@ pub async fn resolve_free_text_origin_tx(
     let artist_id = match (existing_artist, artist) {
         (Some(id), _) => Some(id),
         (None, Some(name)) => {
-            let canonical = truncate_chars(name, 255);
-            let normalized = normalize_origin_key(&canonical);
-            let id = OriginArtistDao::insert(
-                &mut **tx,
-                &OriginArtist {
-                    id: OriginArtistId(0),
-                    canonical_name: canonical.clone(),
-                    normalized_name: normalized.clone(),
-                    default_locale: policy.default_locale.map(str::to_string),
-                    avatar_url: None,
-                    avatar_license: None,
-                    avatar_attribution: None,
-                    status: policy.new_status,
-                    merged_into_id: None,
-                    song_count: 0,
-                    created_via: Some(policy.created_via.to_string()),
-                    create_time: now,
-                    update_time: now,
-                },
-            )
-            .await?;
-            OriginArtistDao::insert_names_ignore(
-                tx,
-                &[OriginArtistName {
-                    id: 0,
-                    artist_id: id,
-                    locale: None,
-                    name: canonical,
-                    normalized_name: normalized,
-                    is_primary: true,
-                    source: policy.name_source.to_string(),
-                }],
-            )
-            .await?;
+            let id = insert_named_artist_tx(tx, &truncate_chars(name, 255), policy, now).await?;
             created_artist = Some(id);
             Some(id)
         }
@@ -2480,6 +2420,49 @@ pub async fn resolve_free_text_origin_tx(
         .await?;
     }
     Ok(FreeTextResolution::Created { work: work_id, artist: created_artist })
+}
+
+/// Inserts an artist called `name` (already trimmed) with that name as its primary name.
+async fn insert_named_artist_tx(
+    tx: &mut PgTransaction<'_>,
+    name: &str,
+    policy: &FreeTextOriginPolicy,
+    now: chrono::DateTime<Utc>,
+) -> anyhow::Result<OriginArtistId> {
+    let normalized = normalize_origin_key(name);
+    let id = OriginArtistDao::insert(
+        &mut **tx,
+        &OriginArtist {
+            id: OriginArtistId(0),
+            canonical_name: name.to_string(),
+            normalized_name: normalized.clone(),
+            default_locale: policy.default_locale.map(str::to_string),
+            avatar_url: None,
+            avatar_license: None,
+            avatar_attribution: None,
+            status: policy.new_status,
+            merged_into_id: None,
+            song_count: 0,
+            created_via: Some(policy.created_via.to_string()),
+            create_time: now,
+            update_time: now,
+        },
+    )
+    .await?;
+    OriginArtistDao::insert_names_ignore(
+        tx,
+        &[OriginArtistName {
+            id: 0,
+            artist_id: id,
+            locale: None,
+            name: name.to_string(),
+            normalized_name: normalized,
+            is_primary: true,
+            source: policy.name_source.to_string(),
+        }],
+    )
+    .await?;
+    Ok(id)
 }
 
 /// Approval step for legacy clients: binds each unbound free-text origin with [`LEGACY_FALLBACK_POLICY`].
