@@ -446,7 +446,7 @@ async fn import_external_work(
                 status: STATUS_VERIFIED,
                 merged_into_id: None,
                 song_count: 0,
-                created_via: Some(CREATED_VIA_IMPORT.to_string()),
+                created_via: CREATED_VIA_IMPORT.to_string(),
                 create_time: now,
                 update_time: now,
             };
@@ -488,7 +488,7 @@ async fn import_external_work(
                 status: STATUS_VERIFIED,
                 merged_into_id: None,
                 song_count: 0,
-                created_via: Some(CREATED_VIA_IMPORT.to_string()),
+                created_via: CREATED_VIA_IMPORT.to_string(),
                 create_time: now,
                 update_time: now,
             },

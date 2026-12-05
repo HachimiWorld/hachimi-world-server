@@ -14665,10 +14665,7 @@
           },
           "created_via": {
             "description": "Same values as `OriginWorkDetail.created_via`. @since 261204",
-            "type": [
-              "string",
-              "null"
-            ]
+            "type": "string"
           },
           "default_locale": {
             "description": "Sent back unchanged by an update that does not mean to change it. @since 261204",
@@ -14686,7 +14683,8 @@
         },
         "required": [
           "artist",
-          "names"
+          "names",
+          "created_via"
         ]
       },
       "OriginNameItem": {
@@ -14772,11 +14770,8 @@
         "type": "object",
         "properties": {
           "created_via": {
-            "description": "How the entry was first created: `import`, `manual`, `legacy_fallback` or `backfill`; null for entries\n older than this field. @since 261204",
-            "type": [
-              "string",
-              "null"
-            ]
+            "description": "How the entry was first created: `import`, `manual`, `legacy_fallback` or `backfill`. @since 261204",
+            "type": "string"
           },
           "default_locale": {
             "description": "Sent back unchanged by an update that does not mean to change it. @since 261204",
@@ -14797,7 +14792,8 @@
         },
         "required": [
           "work",
-          "names"
+          "names",
+          "created_via"
         ]
       },
       "OtherAttachment": {

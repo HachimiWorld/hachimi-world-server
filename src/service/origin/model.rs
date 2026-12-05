@@ -39,9 +39,8 @@ pub struct OriginWorkDetail {
     pub names: Vec<OriginNameItem>,
     /// Sent back unchanged by an update that does not mean to change it. @since 261204
     pub default_locale: Option<String>,
-    /// How the entry was first created: `import`, `manual`, `legacy_fallback` or `backfill`; null for entries
-    /// older than this field. @since 261204
-    pub created_via: Option<String>,
+    /// How the entry was first created: `import`, `manual`, `legacy_fallback` or `backfill`. @since 261204
+    pub created_via: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
@@ -53,7 +52,7 @@ pub struct OriginArtistDetail {
     /// Sent back unchanged by an update that does not mean to change it. @since 261204
     pub default_locale: Option<String>,
     /// Same values as `OriginWorkDetail.created_via`. @since 261204
-    pub created_via: Option<String>,
+    pub created_via: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]

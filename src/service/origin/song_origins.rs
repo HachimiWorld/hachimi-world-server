@@ -35,8 +35,8 @@ pub async fn canonicalize_song_origin_infos_tx(
 
 /// Whether a song approval may verify an origin entry on its own. Entries created by the legacy fallback or
 /// the backfill were never seen as entries by anyone (only as free text), so only a contributor verifies them.
-fn approval_may_verify(created_via: Option<&str>) -> bool {
-    !matches!(created_via, Some(CREATED_VIA_LEGACY_FALLBACK | CREATED_VIA_BACKFILL))
+fn approval_may_verify(created_via: &str) -> bool {
+    !matches!(created_via, CREATED_VIA_LEGACY_FALLBACK | CREATED_VIA_BACKFILL)
 }
 
 /// Works and artists whose derived `song_count` changed, for refreshing the search index.
@@ -82,7 +82,7 @@ async fn verify_picked_works_tx(tx: &mut PgTransaction<'_>, work_ids: &[OriginWo
     let verify_ids: Vec<OriginWorkId> = OriginWorkDao::list_by_ids(&mut **tx, &candidates)
         .await?
         .into_iter()
-        .filter(|w| approval_may_verify(w.created_via.as_deref()))
+        .filter(|w| approval_may_verify(&w.created_via))
         .map(|w| w.id)
         .collect();
     if verify_ids.is_empty() {
@@ -99,7 +99,7 @@ async fn verify_picked_works_tx(tx: &mut PgTransaction<'_>, work_ids: &[OriginWo
     let verify_artist_ids: Vec<OriginArtistId> = OriginArtistDao::list_by_ids(&mut **tx, &artist_candidates)
         .await?
         .into_iter()
-        .filter(|a| approval_may_verify(a.created_via.as_deref()))
+        .filter(|a| approval_may_verify(&a.created_via))
         .map(|a| a.id)
         .collect();
     OriginArtistDao::update_status_batch(&mut **tx, &verify_artist_ids, STATUS_UNVERIFIED, STATUS_VERIFIED, now)

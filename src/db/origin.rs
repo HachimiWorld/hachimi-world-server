@@ -272,10 +272,9 @@ pub struct OriginArtist {
     pub merged_into_id: Option<OriginArtistId>,
     /// Derived count of non-hidden, non-private published derivative songs.
     pub song_count: i64,
-    /// How the entry was first created (`CREATED_VIA_*`); `None` for rows older than the column.
-    /// Written once on insert.
+    /// How the entry was first created (`CREATED_VIA_*`). Written once on insert.
     /// @since 261204
-    pub created_via: Option<String>,
+    pub created_via: String,
     pub create_time: DateTime<Utc>,
     pub update_time: DateTime<Utc>,
 }
@@ -310,10 +309,9 @@ pub struct OriginWork {
     pub merged_into_id: Option<OriginWorkId>,
     /// Derived count of non-hidden, non-private published derivative songs.
     pub song_count: i64,
-    /// How the entry was first created (`CREATED_VIA_*`); `None` for rows older than the column.
-    /// Written once on insert.
+    /// How the entry was first created (`CREATED_VIA_*`). Written once on insert.
     /// @since 261204
-    pub created_via: Option<String>,
+    pub created_via: String,
     pub create_time: DateTime<Utc>,
     pub update_time: DateTime<Utc>,
 }

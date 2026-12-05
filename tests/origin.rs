@@ -4035,8 +4035,8 @@ async fn test_search_ranks_verified_first_and_hides_empty_unverified() {
         let pos = |id: OriginWorkId| queue.items.iter().position(|w| w.id == id).unwrap();
         assert!(pos(with_song) < pos(empty_unverified));
 
-        assert_eq!(get_work(&env, with_song).await.created_via.as_deref(), Some("legacy_fallback"));
-        assert_eq!(get_work(&env, empty_unverified).await.created_via.as_deref(), Some("manual"));
+        assert_eq!(get_work(&env, with_song).await.created_via, "legacy_fallback");
+        assert_eq!(get_work(&env, empty_unverified).await.created_via, "manual");
     })
     .await;
 }
