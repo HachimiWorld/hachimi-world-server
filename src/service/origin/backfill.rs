@@ -1,7 +1,8 @@
 use crate::db::origin::{OriginArtistId, OriginWorkId, SongOriginQueryDao, CREATED_VIA_BACKFILL, STATUS_UNVERIFIED};
 use crate::db::song::SongId;
 use crate::service::origin::{
-    normalize_origin_key, on_song_origins_changed_tx, resolve_free_text_origin_tx, FreeTextOriginPolicy,
+    clean_free_text_artist, clean_free_text_title, normalize_origin_key, on_song_origins_changed_tx,
+    resolve_free_text_origin_tx, FreeTextOriginPolicy,
     FreeTextResolution, ORIGIN_MERGE_LOCK_KEY,
 };
 use chrono::Utc;
@@ -25,8 +26,8 @@ impl fmt::Display for BackfillSkipReason {
             Self::OriginTypeNotOrigin => "origin_type != 0 (derivative source)",
             Self::SongHidden => "song is hidden",
             Self::SongPrivate => "song is private",
-            Self::MissingTitle => "missing origin_title",
-            Self::MissingArtist => "missing origin_artist (ambiguous identity)",
+            Self::MissingTitle => "missing or placeholder origin_title",
+            Self::MissingArtist => "missing or placeholder origin_artist (ambiguous identity)",
         };
         f.write_str(label)
     }
@@ -136,11 +137,12 @@ pub async fn plan_backfill(pool: &PgPool) -> anyhow::Result<BackfillPlan> {
             continue;
         }
 
-        let Some(title) = row.origin_title.as_deref().map(str::trim).filter(|t| !t.is_empty()).map(str::to_string) else {
+        // Cleaned as the resolver cleans it, so 《X》 and X land in one cluster.
+        let Some(title) = clean_free_text_title(row.origin_title.as_deref()) else {
             skipped.push(skip(BackfillSkipReason::MissingTitle));
             continue;
         };
-        let Some(artist) = row.origin_artist.as_deref().map(str::trim).filter(|a| !a.is_empty()).map(str::to_string) else {
+        let Some(artist) = clean_free_text_artist(row.origin_artist.as_deref()) else {
             skipped.push(skip(BackfillSkipReason::MissingArtist));
             continue;
         };

@@ -261,6 +261,52 @@ pub fn normalize_origin_key(raw: &str) -> String {
         .to_lowercase()
 }
 
+/// Typed origin text that only says there is no name, compared after [`normalize_origin_key`].
+const PLACEHOLDER_NAMES: &[&str] = &["n/a", "na", "none", "null", "unknown", "无", "未知", "不详", "暂无", "提供"];
+
+/// Pairs that users wrap a whole title in, as in 《千本桜》 or "Routine".
+const TITLE_WRAPPERS: &[(char, char)] = &[
+    ('《', '》'),
+    ('〈', '〉'),
+    ('「', '」'),
+    ('『', '』'),
+    ('【', '】'),
+    ('“', '”'),
+    ('‘', '’'),
+    ('"', '"'),
+    ('\'', '\''),
+];
+
+fn is_placeholder_name(text: &str) -> bool {
+    !text.chars().any(char::is_alphanumeric) || PLACEHOLDER_NAMES.contains(&normalize_origin_key(text).as_str())
+}
+
+/// A typed origin title as an entry title: trimmed, with wrapping marks removed while they wrap the
+/// whole of it (《千本桜》 → 千本桜, but not 《A》与《B》). `None` when nothing or only a placeholder is left.
+pub fn clean_free_text_title(raw: Option<&str>) -> Option<String> {
+    let mut title = raw?.trim();
+    'strip: loop {
+        for &(open, close) in TITLE_WRAPPERS {
+            if let Some(inner) = title.strip_prefix(open).and_then(|t| t.strip_suffix(close)) {
+                let inner = inner.trim();
+                if !inner.is_empty() && !inner.contains(close) && (open == close || !inner.contains(open)) {
+                    title = inner;
+                    continue 'strip;
+                }
+            }
+        }
+        break;
+    }
+    (!is_placeholder_name(title)).then(|| title.to_string())
+}
+
+/// A typed origin artist as an artist name: trimmed, and `None` when it only says there is none
+/// ("N/A", "未知", "-"), so the text is treated as having no artist instead of creating one by that name.
+pub fn clean_free_text_artist(raw: Option<&str>) -> Option<String> {
+    let artist = raw?.trim();
+    (!is_placeholder_name(artist)).then(|| artist.to_string())
+}
+
 pub fn truncate_chars(raw: &str, max_chars: usize) -> String {
     if raw.chars().count() <= max_chars {
         raw.to_string()
@@ -2282,11 +2328,12 @@ pub async fn match_legacy_origin_readonly(
     artist: Option<&str>,
     url: Option<&str>,
 ) -> anyhow::Result<Option<OriginWorkId>> {
-    let Some(title) = trimmed_non_empty(title) else {
+    let Some(title) = clean_free_text_title(title) else {
         return Ok(None);
     };
+    let artist = clean_free_text_artist(artist);
     let mut conn = pool.acquire().await?;
-    Ok(match match_free_text_origin(&mut conn, title, trimmed_non_empty(artist), trimmed_non_empty(url)).await? {
+    Ok(match match_free_text_origin(&mut conn, &title, artist.as_deref(), trimmed_non_empty(url)).await? {
         FreeTextMatch::Work(id) => Some(id),
         FreeTextMatch::Ambiguous | FreeTextMatch::NoWork { .. } => None,
     })
@@ -2294,8 +2341,8 @@ pub async fn match_legacy_origin_readonly(
 
 /// Advisory lock keys that serialize creation from the same free text. Lock them in ascending order.
 pub fn free_text_origin_lock_keys(title: &str, artist: Option<&str>) -> Vec<i64> {
-    let title_key = normalize_origin_key(title);
-    let artist_key = artist.map(normalize_origin_key).unwrap_or_default();
+    let title_key = clean_free_text_title(Some(title)).map(|t| normalize_origin_key(&t)).unwrap_or_default();
+    let artist_key = clean_free_text_artist(artist).map(|a| normalize_origin_key(&a)).unwrap_or_default();
     let mut keys = vec![ext_id_advisory_key("legacy_work", &artist_key, &title_key)];
     if !artist_key.is_empty() {
         keys.push(ext_id_advisory_key("legacy_artist", "name", &artist_key));
@@ -2317,8 +2364,12 @@ pub async fn resolve_free_text_origin_tx(
     policy: &FreeTextOriginPolicy,
     now: chrono::DateTime<Utc>,
 ) -> anyhow::Result<FreeTextResolution> {
-    let title = title.trim();
-    let artist = trimmed_non_empty(artist);
+    let Some(title) = clean_free_text_title(Some(title)) else {
+        return Ok(FreeTextResolution::NotCreated);
+    };
+    let title = title.as_str();
+    let artist = clean_free_text_artist(artist);
+    let artist = artist.as_deref();
     let url = trimmed_non_empty(url);
     let existing_artist = match match_free_text_origin(&mut **tx, title, artist, url).await? {
         FreeTextMatch::Work(id) => return Ok(FreeTextResolution::Matched(id)),
@@ -2523,3 +2574,31 @@ fn parse_cursor_id(cursor: Option<&str>) -> ServiceResult<Option<i64>, OriginErr
         }
     }
 }
+
+#[cfg(test)]
+mod free_text_tests {
+    use super::*;
+
+    #[test]
+    fn titles_lose_wrappers_around_the_whole_title() {
+        let clean = |s: &str| clean_free_text_title(Some(s));
+        assert_eq!(clean(" 《千本桜》 ").as_deref(), Some("千本桜"));
+        assert_eq!(clean("“《Routine》”").as_deref(), Some("Routine"));
+        assert_eq!(clean("\"Cloud 9\"").as_deref(), Some("Cloud 9"));
+        assert_eq!(clean("《A》与《B》").as_deref(), Some("《A》与《B》"));
+        assert_eq!(clean("【初音ミク】千本桜").as_deref(), Some("【初音ミク】千本桜"));
+        assert_eq!(clean("《》"), None);
+        assert_eq!(clean("N/A"), None);
+        assert_eq!(clean("???"), None);
+    }
+
+    #[test]
+    fn placeholder_artists_are_none() {
+        for raw in ["N/A", " n/a ", "未知", "-", "——", "?", "提供", "Unknown", ""] {
+            assert_eq!(clean_free_text_artist(Some(raw)), None, "{raw:?}");
+        }
+        assert_eq!(clean_free_text_artist(Some(" Alan Walker ")).as_deref(), Some("Alan Walker"));
+        assert_eq!(clean_free_text_artist(Some("NA-Project")).as_deref(), Some("NA-Project"));
+    }
+}
+

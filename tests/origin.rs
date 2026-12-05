@@ -3595,8 +3595,8 @@ async fn test_link_external_adopts_external_title_and_artists_for_unverified_wor
             external_id: external_id.to_string(),
         };
 
-        // Typed text: the title in book-title marks, two artists written in one field.
-        let song_id = approve_legacy_song(&mut env, &contrib_tok, "《Adopt Song》", Some("adopt artist & guest")).await;
+        // Typed text: the title in other casing, two artists written in one field.
+        let song_id = approve_legacy_song(&mut env, &contrib_tok, "adopt  SONG", Some("adopt artist & guest")).await;
         let wid = song_origin_work_id(&env, song_id).await.unwrap();
         let typed_artist = get_work(&env, wid).await.work.artists[0].id;
 
@@ -3605,7 +3605,7 @@ async fn test_link_external_adopts_external_title_and_artists_for_unverified_wor
             env.api.post("/origin/work/link_external", &link(wid, "4102")).await.parse_resp().await.unwrap();
         // The external entry decides the title; the typed one stays as an alias.
         assert_eq!(linked.work.canonical_title, "Adopt Song");
-        assert!(linked.names.iter().any(|n| n.name == "《Adopt Song》"));
+        assert!(linked.names.iter().any(|n| n.name == "adopt  SONG"));
         // ...and the artists: the typed combination leaves the work and, now empty, is deleted.
         let names: Vec<&str> = linked.work.artists.iter().map(|a| a.canonical_name.as_str()).collect();
         assert_eq!(names, vec!["Adopt Artist", "Adopt Guest"]);
@@ -3634,15 +3634,52 @@ async fn test_link_external_adopts_external_title_and_artists_for_unverified_wor
         assert!(artist.names.iter().any(|n| n.name == "case artist"));
 
         // A verified work only gains what it lacks.
-        let kept_song = approve_legacy_song(&mut env, &contrib_tok, "《Kept Song》", Some("Kept Artist")).await;
+        let kept_song = approve_legacy_song(&mut env, &contrib_tok, "kept song", Some("Kept Artist")).await;
         let kept_wid = song_origin_work_id(&env, kept_song).await.unwrap();
         env.api.set_token(contrib_tok.clone());
         assert_is_ok(env.api.post("/origin/work/verify", &IdBodyReq { id: kept_wid.0 }).await).await;
         let linked: OriginWorkDetail =
             env.api.post("/origin/work/link_external", &link(kept_wid, "4104")).await.parse_resp().await.unwrap();
-        assert_eq!(linked.work.canonical_title, "《Kept Song》");
+        assert_eq!(linked.work.canonical_title, "kept song");
         let names: Vec<&str> = linked.work.artists.iter().map(|a| a.canonical_name.as_str()).collect();
         assert_eq!(names, vec!["Kept Artist", "Other Artist"]);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_free_text_drops_title_wrappers_and_placeholder_artists() {
+    with_test_environment(|mut env| async move {
+        let contributor = with_test_contributor_user(&mut env).await;
+        let contrib_tok = contributor.token.access_token.clone();
+
+        // Book-title marks come off, so the bare title finds the same work.
+        let wrapped = approve_legacy_song(&mut env, &contrib_tok, "《Wrapped Song》", Some("Wrap Artist")).await;
+        let wid = song_origin_work_id(&env, wrapped).await.unwrap();
+        assert_eq!(get_work(&env, wid).await.work.canonical_title, "Wrapped Song");
+        let bare = approve_legacy_song(&mut env, &contrib_tok, "Wrapped Song", Some("Wrap Artist")).await;
+        assert_eq!(song_origin_work_id(&env, bare).await, Some(wid));
+
+        // A placeholder artist creates no artist named after it: the work has none.
+        let placeholder = approve_legacy_song(&mut env, &contrib_tok, "No Artist Song", Some("N/A")).await;
+        let pwid = song_origin_work_id(&env, placeholder).await.unwrap();
+        assert!(get_work(&env, pwid).await.work.artists.is_empty());
+        env.api.set_token(contrib_tok.clone());
+        let artists: ArtistCursorListResp = env
+            .api
+            .get_query(
+                "/origin/artist/list",
+                &ContributorListReq { status: Some(STATUS_UNVERIFIED), cursor: None, limit: Some(50) },
+            )
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+        assert!(artists.items.iter().all(|a| a.canonical_name != "N/A"));
+
+        // A placeholder title binds nothing.
+        let no_title = approve_legacy_song(&mut env, &contrib_tok, "未知", Some("Wrap Artist")).await;
+        assert_eq!(song_origin_work_id(&env, no_title).await, None);
     })
     .await;
 }
