@@ -10853,7 +10853,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/IdBodyReq"
+                "$ref": "#/components/schemas/WorkIdReq"
               }
             }
           },
@@ -10987,7 +10987,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/MergeReq"
+                "$ref": "#/components/schemas/WorkMergeReq"
               }
             }
           },
@@ -11218,7 +11218,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/IdBodyReq"
+                "$ref": "#/components/schemas/ArtistIdReq"
               }
             }
           },
@@ -11352,7 +11352,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/MergeReq"
+                "$ref": "#/components/schemas/ArtistMergeReq"
               }
             }
           },
@@ -11658,6 +11658,35 @@
           "items"
         ]
       },
+      "ArtistIdReq": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "ArtistMergeReq": {
+        "type": "object",
+        "properties": {
+          "source_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "target_id": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "required": [
+          "source_id",
+          "target_id"
+        ]
+      },
       "ArtistSearchResp": {
         "type": "object",
         "properties": {
@@ -11750,6 +11779,58 @@
               }
             ]
           }
+        ]
+      },
+      "ByArtistCursorReq": {
+        "description": "A page of an artist's works or songs.",
+        "type": "object",
+        "properties": {
+          "cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "ByWorkCursorReq": {
+        "description": "A page of the songs that cite a work.",
+        "type": "object",
+        "properties": {
+          "cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        },
+        "required": [
+          "id"
         ]
       },
       "CaptchaReq": {
@@ -12603,31 +12684,6 @@
           "origin_type"
         ]
       },
-      "CursorListReq": {
-        "type": "object",
-        "properties": {
-          "cursor": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "id": {
-            "type": "integer",
-            "format": "int64"
-          },
-          "limit": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "int64"
-          }
-        },
-        "required": [
-          "id"
-        ]
-      },
       "CursorReq": {
         "type": "object",
         "properties": {
@@ -13471,30 +13527,6 @@
           "threads"
         ]
       },
-      "IdBodyReq": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "integer",
-            "format": "int64"
-          }
-        },
-        "required": [
-          "id"
-        ]
-      },
-      "IdQueryReq": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "integer",
-            "format": "int64"
-          }
-        },
-        "required": [
-          "id"
-        ]
-      },
       "JmidCheckPReq": {
         "type": "object",
         "properties": {
@@ -14190,23 +14222,6 @@
         },
         "required": [
           "members"
-        ]
-      },
-      "MergeReq": {
-        "type": "object",
-        "properties": {
-          "source_id": {
-            "type": "integer",
-            "format": "int64"
-          },
-          "target_id": {
-            "type": "integer",
-            "format": "int64"
-          }
-        },
-        "required": [
-          "source_id",
-          "target_id"
         ]
       },
       "ModifyReq": {
@@ -18140,6 +18155,18 @@
           "items"
         ]
       },
+      "WorkIdReq": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
       "WorkImportReq": {
         "type": "object",
         "properties": {
@@ -18177,6 +18204,23 @@
           "work_id",
           "provider",
           "external_id"
+        ]
+      },
+      "WorkMergeReq": {
+        "type": "object",
+        "properties": {
+          "source_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "target_id": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "required": [
+          "source_id",
+          "target_id"
         ]
       },
       "WorkSearchResp": {

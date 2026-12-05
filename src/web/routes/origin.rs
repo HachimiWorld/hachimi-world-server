@@ -241,31 +241,45 @@ async fn work_create(
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
-pub struct IdQueryReq {
-    pub id: i64,
+pub struct WorkIdReq {
+    pub id: OriginWorkId,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ArtistIdReq {
+    pub id: OriginArtistId,
 }
 
 async fn work_detail(
     _claims: OptionalClaims,
     state: State<AppState>,
-    Query(req): Query<IdQueryReq>,
+    Query(req): Query<WorkIdReq>,
 ) -> WebResult<OriginWorkDetail> {
-    let detail = origin::get_work_detail(&state.sql_pool, OriginWorkId(req.id)).await?;
+    let detail = origin::get_work_detail(&state.sql_pool, req.id).await?;
     ok!(detail)
 }
 
 async fn artist_detail(
     _claims: OptionalClaims,
     state: State<AppState>,
-    Query(req): Query<IdQueryReq>,
+    Query(req): Query<ArtistIdReq>,
 ) -> WebResult<OriginArtistDetail> {
-    let detail = origin::get_artist_detail(&state.sql_pool, OriginArtistId(req.id)).await?;
+    let detail = origin::get_artist_detail(&state.sql_pool, req.id).await?;
     ok!(detail)
 }
 
+/// A page of the songs that cite a work.
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
-pub struct CursorListReq {
-    pub id: i64,
+pub struct ByWorkCursorReq {
+    pub id: OriginWorkId,
+    pub cursor: Option<String>,
+    pub limit: Option<i64>,
+}
+
+/// A page of an artist's works or songs.
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ByArtistCursorReq {
+    pub id: OriginArtistId,
     pub cursor: Option<String>,
     pub limit: Option<i64>,
 }
@@ -330,11 +344,11 @@ async fn artist_list(
 async fn work_list_songs(
     _claims: OptionalClaims,
     state: State<AppState>,
-    Query(req): Query<CursorListReq>,
+    Query(req): Query<ByWorkCursorReq>,
 ) -> WebResult<SongCursorListResp> {
     let (items, next_cursor) = origin::list_songs_by_work(
         &state,
-        OriginWorkId(req.id),
+        req.id,
         req.cursor.as_deref(),
         req.limit.unwrap_or(20),
     )
@@ -345,11 +359,11 @@ async fn work_list_songs(
 async fn artist_list_works(
     _claims: OptionalClaims,
     state: State<AppState>,
-    Query(req): Query<CursorListReq>,
+    Query(req): Query<ByArtistCursorReq>,
 ) -> WebResult<WorkCursorListResp> {
     let (items, next_cursor) = origin::list_works_by_artist(
         &state.sql_pool,
-        OriginArtistId(req.id),
+        req.id,
         req.cursor.as_deref(),
         req.limit.unwrap_or(20),
     )
@@ -360,11 +374,11 @@ async fn artist_list_works(
 async fn artist_list_songs(
     _claims: OptionalClaims,
     state: State<AppState>,
-    Query(req): Query<CursorListReq>,
+    Query(req): Query<ByArtistCursorReq>,
 ) -> WebResult<SongCursorListResp> {
     let (items, next_cursor) = origin::list_songs_by_artist(
         &state,
-        OriginArtistId(req.id),
+        req.id,
         req.cursor.as_deref(),
         req.limit.unwrap_or(20),
     )
@@ -372,28 +386,23 @@ async fn artist_list_songs(
     ok!(SongCursorListResp { items, next_cursor })
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
-pub struct IdBodyReq {
-    pub id: i64,
-}
-
 async fn work_verify(
     claims: Claims,
     state: State<AppState>,
-    Json(req): Json<IdBodyReq>,
+    Json(req): Json<WorkIdReq>,
 ) -> WebResult<OriginWorkDetail> {
     ensure_contributor(&state, claims.uid()).await?;
-    let detail = origin::verify_work(&state, OriginWorkId(req.id)).await?;
+    let detail = origin::verify_work(&state, req.id).await?;
     ok!(detail)
 }
 
 async fn artist_verify(
     claims: Claims,
     state: State<AppState>,
-    Json(req): Json<IdBodyReq>,
+    Json(req): Json<ArtistIdReq>,
 ) -> WebResult<OriginArtistDetail> {
     ensure_contributor(&state, claims.uid()).await?;
-    let detail = origin::verify_artist(&state, OriginArtistId(req.id)).await?;
+    let detail = origin::verify_artist(&state, req.id).await?;
     ok!(detail)
 }
 
@@ -464,28 +473,33 @@ async fn artist_update(
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
-pub struct MergeReq {
-    pub source_id: i64,
-    pub target_id: i64,
+pub struct WorkMergeReq {
+    pub source_id: OriginWorkId,
+    pub target_id: OriginWorkId,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ArtistMergeReq {
+    pub source_id: OriginArtistId,
+    pub target_id: OriginArtistId,
 }
 
 async fn work_merge(
     claims: Claims,
     state: State<AppState>,
-    Json(req): Json<MergeReq>,
+    Json(req): Json<WorkMergeReq>,
 ) -> WebResult<OriginWorkDetail> {
     ensure_contributor(&state, claims.uid()).await?;
-    let detail = origin::merge_works(&state, OriginWorkId(req.source_id), OriginWorkId(req.target_id)).await?;
+    let detail = origin::merge_works(&state, req.source_id, req.target_id).await?;
     ok!(detail)
 }
 
 async fn artist_merge(
     claims: Claims,
     state: State<AppState>,
-    Json(req): Json<MergeReq>,
+    Json(req): Json<ArtistMergeReq>,
 ) -> WebResult<OriginArtistDetail> {
     ensure_contributor(&state, claims.uid()).await?;
-    let detail =
-        origin::merge_artists(&state, OriginArtistId(req.source_id), OriginArtistId(req.target_id)).await?;
+    let detail = origin::merge_artists(&state, req.source_id, req.target_id).await?;
     ok!(detail)
 }

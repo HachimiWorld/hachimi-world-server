@@ -18,10 +18,10 @@ use hachimi_world_server::service::origin::external::OriginExternalEndpoints;
 use hachimi_world_server::service::origin::{FreeTextResolution, NameInput, OriginArtistDetail, OriginWorkDetail};
 use hachimi_world_server::service::song::{CreationTypeInfo, PublicSongDetail};
 use hachimi_world_server::web::routes::origin::{
-    ArtistCreateReq, ArtistCursorListResp, ArtistSearchResp, ArtistUpdateReq, ContributorListReq,
-    CursorListReq, ExternalProvidersResp, ExternalSearchReq, ExternalSearchResp, IdBodyReq,
-    IdQueryReq, MergeReq, SearchReq, SongCursorListResp, WorkCreateReq, WorkCursorListResp,
-    WorkImportReq, WorkLinkExternalReq, WorkSearchResp, WorkUpdateReq,
+    ArtistCreateReq, ArtistCursorListResp, ArtistIdReq, ArtistMergeReq, ArtistSearchResp, ArtistUpdateReq,
+    ByArtistCursorReq, ByWorkCursorReq, ContributorListReq, ExternalProvidersResp, ExternalSearchReq,
+    ExternalSearchResp, SearchReq, SongCursorListResp, WorkCreateReq, WorkCursorListResp, WorkIdReq,
+    WorkImportReq, WorkLinkExternalReq, WorkMergeReq, WorkSearchResp, WorkUpdateReq,
 };
 use hachimi_world_server::web::routes::publish::review::{
     ApproveReviewReq, DetailReq as ReviewDetailReq, DetailResp as ReviewDetailResp,
@@ -944,8 +944,8 @@ async fn test_manual_create_search_detail_and_auto_verify_on_publish() {
             .api
             .get_query(
                 "/origin/artist/list_works",
-                &CursorListReq {
-                    id: artist.artist.id.0,
+                &ByArtistCursorReq {
+                    id: artist.artist.id,
                     cursor: None,
                     limit: Some(10),
                 },
@@ -1001,7 +1001,7 @@ async fn test_manual_create_search_detail_and_auto_verify_on_publish() {
         // Approving auto-verifies both work and artist and increments song_count
         let work_after: OriginWorkDetail = env
             .api
-            .get_query("/origin/work/detail", &IdQueryReq { id: work.work.id.0 })
+            .get_query("/origin/work/detail", &WorkIdReq { id: work.work.id })
             .await
             .parse_resp()
             .await
@@ -1011,7 +1011,7 @@ async fn test_manual_create_search_detail_and_auto_verify_on_publish() {
 
         let artist_after: OriginArtistDetail = env
             .api
-            .get_query("/origin/artist/detail", &IdQueryReq { id: artist.artist.id.0 })
+            .get_query("/origin/artist/detail", &ArtistIdReq { id: artist.artist.id })
             .await
             .parse_resp()
             .await
@@ -1051,8 +1051,8 @@ async fn test_manual_create_search_detail_and_auto_verify_on_publish() {
             .api
             .get_query(
                 "/origin/work/list_songs",
-                &CursorListReq {
-                    id: work.work.id.0,
+                &ByWorkCursorReq {
+                    id: work.work.id,
                     cursor: None,
                     limit: Some(10),
                 },
@@ -1068,8 +1068,8 @@ async fn test_manual_create_search_detail_and_auto_verify_on_publish() {
             .api
             .get_query(
                 "/origin/artist/list_songs",
-                &CursorListReq {
-                    id: artist.artist.id.0,
+                &ByArtistCursorReq {
+                    id: artist.artist.id,
                     cursor: None,
                     limit: Some(10),
                 },
@@ -1091,7 +1091,7 @@ async fn test_manual_create_search_detail_and_auto_verify_on_publish() {
 
         let work_hidden: OriginWorkDetail = env
             .api
-            .get_query("/origin/work/detail", &IdQueryReq { id: work.work.id.0 })
+            .get_query("/origin/work/detail", &WorkIdReq { id: work.work.id })
             .await
             .parse_resp()
             .await
@@ -1106,7 +1106,7 @@ async fn test_manual_create_search_detail_and_auto_verify_on_publish() {
 
         let work_unhidden: OriginWorkDetail = env
             .api
-            .get_query("/origin/work/detail", &IdQueryReq { id: work.work.id.0 })
+            .get_query("/origin/work/detail", &WorkIdReq { id: work.work.id })
             .await
             .parse_resp()
             .await
@@ -1266,14 +1266,14 @@ async fn test_multi_origin_publish_and_legacy_free_text() {
 
         let a_after: OriginWorkDetail = env
             .api
-            .get_query("/origin/work/detail", &IdQueryReq { id: work_a.work.id.0 })
+            .get_query("/origin/work/detail", &WorkIdReq { id: work_a.work.id })
             .await
             .parse_resp()
             .await
             .unwrap();
         let b_after: OriginWorkDetail = env
             .api
-            .get_query("/origin/work/detail", &IdQueryReq { id: work_b.work.id.0 })
+            .get_query("/origin/work/detail", &WorkIdReq { id: work_b.work.id })
             .await
             .parse_resp()
             .await
@@ -1419,7 +1419,7 @@ async fn test_external_import_dedup_and_wikidata_avatar_enrichment() {
         let enriched_artist = loop {
             let detail: OriginArtistDetail = env
                 .api
-                .get_query("/origin/artist/detail", &IdQueryReq { id: mb_artist_id.0 })
+                .get_query("/origin/artist/detail", &ArtistIdReq { id: mb_artist_id })
                 .await
                 .parse_resp()
                 .await
@@ -1492,8 +1492,8 @@ async fn test_external_import_dedup_and_wikidata_avatar_enrichment() {
             .api
             .get_query(
                 "/origin/artist/detail",
-                &IdQueryReq {
-                    id: vocadb_work_1.work.artists[0].id.0,
+                &ArtistIdReq {
+                    id: vocadb_work_1.work.artists[0].id,
                 },
             )
             .await
@@ -1591,7 +1591,7 @@ async fn test_contributor_verify_update_and_merge() {
         .await;
         assert_is_err(
             env.api
-                .post("/origin/work/verify", &IdBodyReq { id: work_src.work.id.0 })
+                .post("/origin/work/verify", &WorkIdReq { id: work_src.work.id })
                 .await,
         )
         .await;
@@ -1599,9 +1599,9 @@ async fn test_contributor_verify_update_and_merge() {
             env.api
                 .post(
                     "/origin/work/merge",
-                    &MergeReq {
-                        source_id: work_src.work.id.0,
-                        target_id: work_dst.work.id.0,
+                    &WorkMergeReq {
+                        source_id: work_src.work.id,
+                        target_id: work_dst.work.id,
                     },
                 )
                 .await,
@@ -1650,7 +1650,7 @@ async fn test_contributor_verify_update_and_merge() {
         // Contributor verifies work_dst and updates artist_dst / work_dst
         let verified_dst: OriginWorkDetail = env
             .api
-            .post("/origin/work/verify", &IdBodyReq { id: work_dst.work.id.0 })
+            .post("/origin/work/verify", &WorkIdReq { id: work_dst.work.id })
             .await
             .parse_resp()
             .await
@@ -1661,8 +1661,8 @@ async fn test_contributor_verify_update_and_merge() {
             .api
             .post(
                 "/origin/artist/verify",
-                &IdBodyReq {
-                    id: artist_dst.artist.id.0,
+                &ArtistIdReq {
+                    id: artist_dst.artist.id,
                 },
             )
             .await
@@ -1714,9 +1714,9 @@ async fn test_contributor_verify_update_and_merge() {
             .api
             .post(
                 "/origin/work/merge",
-                &MergeReq {
-                    source_id: work_src.work.id.0,
-                    target_id: work_dst.work.id.0,
+                &WorkMergeReq {
+                    source_id: work_src.work.id,
+                    target_id: work_dst.work.id,
                 },
             )
             .await
@@ -1729,7 +1729,7 @@ async fn test_contributor_verify_update_and_merge() {
         // Requesting merged source work transparently returns canonical target work
         let forwarded_work: OriginWorkDetail = env
             .api
-            .get_query("/origin/work/detail", &IdQueryReq { id: work_src.work.id.0 })
+            .get_query("/origin/work/detail", &WorkIdReq { id: work_src.work.id })
             .await
             .parse_resp()
             .await
@@ -1741,9 +1741,9 @@ async fn test_contributor_verify_update_and_merge() {
             .api
             .post(
                 "/origin/artist/merge",
-                &MergeReq {
-                    source_id: artist_src.artist.id.0,
-                    target_id: artist_dst.artist.id.0,
+                &ArtistMergeReq {
+                    source_id: artist_src.artist.id,
+                    target_id: artist_dst.artist.id,
                 },
             )
             .await
@@ -1757,8 +1757,8 @@ async fn test_contributor_verify_update_and_merge() {
             .api
             .get_query(
                 "/origin/artist/detail",
-                &IdQueryReq {
-                    id: artist_src.artist.id.0,
+                &ArtistIdReq {
+                    id: artist_src.artist.id,
                 },
             )
             .await
@@ -1772,8 +1772,8 @@ async fn test_contributor_verify_update_and_merge() {
             .api
             .get_query(
                 "/origin/work/list_songs",
-                &CursorListReq {
-                    id: work_dst.work.id.0,
+                &ByWorkCursorReq {
+                    id: work_dst.work.id,
                     cursor: None,
                     limit: Some(10),
                 },
@@ -1833,7 +1833,7 @@ async fn test_contributor_verify_update_and_merge() {
 
         let work_after_modify: OriginWorkDetail = env
             .api
-            .get_query("/origin/work/detail", &IdQueryReq { id: work_dst.work.id.0 })
+            .get_query("/origin/work/detail", &WorkIdReq { id: work_dst.work.id })
             .await
             .parse_resp()
             .await
@@ -1887,9 +1887,9 @@ async fn test_merge_preserves_external_ids_on_reimport() {
             .api
             .post(
                 "/origin/work/merge",
-                &MergeReq {
-                    source_id: work_a.work.id.0,
-                    target_id: work_b.work.id.0,
+                &WorkMergeReq {
+                    source_id: work_a.work.id,
+                    target_id: work_b.work.id,
                 },
             )
             .await
@@ -1900,9 +1900,9 @@ async fn test_merge_preserves_external_ids_on_reimport() {
             .api
             .post(
                 "/origin/artist/merge",
-                &MergeReq {
-                    source_id: art_a.0,
-                    target_id: art_b.0,
+                &ArtistMergeReq {
+                    source_id: art_a,
+                    target_id: art_b,
                 },
             )
             .await
@@ -2141,7 +2141,7 @@ async fn test_legacy_modify_preserves_multi_origins_and_new_client_can_replace()
         assert_eq!(song_after_replace.origin_infos[0].origin_work_id, Some(work_b.work.id));
         let a_final: OriginWorkDetail = env
             .api
-            .get_query("/origin/work/detail", &IdQueryReq { id: work_a.work.id.0 })
+            .get_query("/origin/work/detail", &WorkIdReq { id: work_a.work.id })
             .await
             .parse_resp()
             .await
@@ -2281,9 +2281,9 @@ async fn test_pending_review_canonicalizes_merged_work_on_approve() {
             .api
             .post(
                 "/origin/work/merge",
-                &MergeReq {
-                    source_id: work_a.work.id.0,
-                    target_id: work_b.work.id.0,
+                &WorkMergeReq {
+                    source_id: work_a.work.id,
+                    target_id: work_b.work.id,
                 },
             )
             .await
@@ -2320,7 +2320,7 @@ async fn test_pending_review_canonicalizes_merged_work_on_approve() {
 
         let b_detail: OriginWorkDetail = env
             .api
-            .get_query("/origin/work/detail", &IdQueryReq { id: work_b.work.id.0 })
+            .get_query("/origin/work/detail", &WorkIdReq { id: work_b.work.id })
             .await
             .parse_resp()
             .await
@@ -2329,7 +2329,7 @@ async fn test_pending_review_canonicalizes_merged_work_on_approve() {
 
         let b_songs: SongCursorListResp = env
             .api
-            .get_query("/origin/work/list_songs", &CursorListReq { id: work_b.work.id.0, cursor: None, limit: Some(10) })
+            .get_query("/origin/work/list_songs", &ByWorkCursorReq { id: work_b.work.id, cursor: None, limit: Some(10) })
             .await
             .parse_resp()
             .await
@@ -2904,14 +2904,14 @@ async fn test_concurrent_approve_recounts_accurately() {
 
         let work_after: OriginWorkDetail = env
             .api
-            .get_query("/origin/work/detail", &IdQueryReq { id: work.work.id.0 })
+            .get_query("/origin/work/detail", &WorkIdReq { id: work.work.id })
             .await
             .parse_resp()
             .await
             .unwrap();
         let artist_after: OriginArtistDetail = env
             .api
-            .get_query("/origin/artist/detail", &IdQueryReq { id: artist_id.0 })
+            .get_query("/origin/artist/detail", &ArtistIdReq { id: artist_id })
             .await
             .parse_resp()
             .await
@@ -2999,9 +2999,9 @@ async fn test_merge_works_preserves_artists_and_canonical_title_alias() {
             .api
             .post(
                 "/origin/work/merge",
-                &MergeReq {
-                    source_id: work_src.work.id.0,
-                    target_id: work_dst.work.id.0,
+                &WorkMergeReq {
+                    source_id: work_src.work.id,
+                    target_id: work_dst.work.id,
                 },
             )
             .await
@@ -3137,9 +3137,9 @@ async fn test_update_work_validates_url_preserves_omitted_fields_and_blocks_merg
             names: None,
             artist_ids: None,
         };
-        let merge_req = MergeReq {
-            source_id: work_src.work.id.0,
-            target_id: work_dst.work.id.0,
+        let merge_req = WorkMergeReq {
+            source_id: work_src.work.id,
+            target_id: work_dst.work.id,
         };
         let (u_res, m_res) = tokio::join!(
             env.api.post("/origin/work/update", &update_req),
@@ -3256,7 +3256,7 @@ async fn test_contributor_list_and_legacy_hybrid_matching_fallback() {
         env.api.set_token(contributor.token.access_token.clone());
         assert_is_ok(
             env.api
-                .post("/origin/work/verify", &IdBodyReq { id: existing_work.work.id.0 })
+                .post("/origin/work/verify", &WorkIdReq { id: existing_work.work.id })
                 .await,
         )
         .await;
@@ -3365,7 +3365,7 @@ async fn test_contributor_list_and_legacy_hybrid_matching_fallback() {
         let new_wid_1 = detail_reused.origin_infos[0].origin_work_id.unwrap();
         let new_work_1: OriginWorkDetail = env
             .api
-            .get_query("/origin/work/detail", &IdQueryReq { id: new_wid_1.0 })
+            .get_query("/origin/work/detail", &WorkIdReq { id: new_wid_1 })
             .await
             .parse_resp()
             .await
@@ -3385,7 +3385,7 @@ async fn test_contributor_list_and_legacy_hybrid_matching_fallback() {
         let new_wid_2 = detail_artistless.origin_infos[0].origin_work_id.unwrap();
         let new_work_2: OriginWorkDetail = env
             .api
-            .get_query("/origin/work/detail", &IdQueryReq { id: new_wid_2.0 })
+            .get_query("/origin/work/detail", &WorkIdReq { id: new_wid_2 })
             .await
             .parse_resp()
             .await
@@ -3476,7 +3476,7 @@ async fn import_work_as(env: &common::TestEnvironment, provider: &str, external_
 
 async fn get_work(env: &common::TestEnvironment, id: OriginWorkId) -> OriginWorkDetail {
     env.api
-        .get_query("/origin/work/detail", &IdQueryReq { id: id.0 })
+        .get_query("/origin/work/detail", &WorkIdReq { id })
         .await
         .parse_resp()
         .await
@@ -3485,7 +3485,7 @@ async fn get_work(env: &common::TestEnvironment, id: OriginWorkId) -> OriginWork
 
 async fn get_artist(env: &common::TestEnvironment, id: OriginArtistId) -> OriginArtistDetail {
     env.api
-        .get_query("/origin/artist/detail", &IdQueryReq { id: id.0 })
+        .get_query("/origin/artist/detail", &ArtistIdReq { id })
         .await
         .parse_resp()
         .await
@@ -3611,7 +3611,7 @@ async fn test_link_external_adopts_external_title_and_artists_for_unverified_wor
         assert_eq!(names, vec!["Adopt Artist", "Adopt Guest"]);
         assert!(linked.work.artists.iter().all(|a| a.id != typed_artist && a.song_count == 1));
         assert_is_err(
-            env.api.get_query("/origin/artist/detail", &IdQueryReq { id: typed_artist.0 }).await,
+            env.api.get_query("/origin/artist/detail", &ArtistIdReq { id: typed_artist }).await,
         )
         .await;
         // Still unverified, and the song keeps its work.
@@ -3637,7 +3637,7 @@ async fn test_link_external_adopts_external_title_and_artists_for_unverified_wor
         let kept_song = approve_legacy_song(&mut env, &contrib_tok, "kept song", Some("Kept Artist")).await;
         let kept_wid = song_origin_work_id(&env, kept_song).await.unwrap();
         env.api.set_token(contrib_tok.clone());
-        assert_is_ok(env.api.post("/origin/work/verify", &IdBodyReq { id: kept_wid.0 }).await).await;
+        assert_is_ok(env.api.post("/origin/work/verify", &WorkIdReq { id: kept_wid }).await).await;
         let linked: OriginWorkDetail =
             env.api.post("/origin/work/link_external", &link(kept_wid, "4104")).await.parse_resp().await.unwrap();
         assert_eq!(linked.work.canonical_title, "kept song");
@@ -3709,7 +3709,7 @@ async fn test_editing_work_artists_deletes_only_empty_unverified_artists() {
             .parse_resp()
             .await
             .unwrap();
-        assert_is_ok(env.api.post("/origin/artist/verify", &IdBodyReq { id: real.artist.id.0 }).await).await;
+        assert_is_ok(env.api.post("/origin/artist/verify", &ArtistIdReq { id: real.artist.id }).await).await;
         let update = |id: OriginWorkId, title: &str, artist_ids: Vec<OriginArtistId>| WorkUpdateReq {
             id,
             canonical_title: title.to_string(),
@@ -3728,7 +3728,7 @@ async fn test_editing_work_artists_deletes_only_empty_unverified_artists() {
         )
         .await;
         assert_is_err(
-            env.api.get_query("/origin/artist/detail", &IdQueryReq { id: typo.0 }).await,
+            env.api.get_query("/origin/artist/detail", &ArtistIdReq { id: typo }).await,
         )
         .await;
 
@@ -3797,10 +3797,10 @@ async fn test_legacy_fallback_leaves_ambiguous_names_unbound() {
         }
         env.api.set_token(contrib_tok.clone());
         for id in &twins {
-            assert_is_ok(env.api.post("/origin/artist/verify", &IdBodyReq { id: id.0 }).await).await;
+            assert_is_ok(env.api.post("/origin/artist/verify", &ArtistIdReq { id: *id }).await).await;
         }
         for id in &same_title {
-            assert_is_ok(env.api.post("/origin/work/verify", &IdBodyReq { id: id.0 }).await).await;
+            assert_is_ok(env.api.post("/origin/work/verify", &WorkIdReq { id: *id }).await).await;
         }
 
         // Each approval keeps the free text unbound instead of adding another namesake.
@@ -3812,7 +3812,7 @@ async fn test_legacy_fallback_leaves_ambiguous_names_unbound() {
         }
         let works: WorkCursorListResp = env
             .api
-            .get_query("/origin/artist/list_works", &CursorListReq { id: artist.artist.id.0, cursor: None, limit: Some(10) })
+            .get_query("/origin/artist/list_works", &ByArtistCursorReq { id: artist.artist.id, cursor: None, limit: Some(10) })
             .await
             .parse_resp()
             .await
@@ -3856,7 +3856,7 @@ async fn test_legacy_fallback_entries_are_not_verified_by_later_matches() {
 
         // A contributor still can.
         env.api.set_token(contrib_tok.clone());
-        assert_is_ok(env.api.post("/origin/work/verify", &IdBodyReq { id: wid.0 }).await).await;
+        assert_is_ok(env.api.post("/origin/work/verify", &WorkIdReq { id: wid }).await).await;
         assert_eq!(get_work(&env, wid).await.work.status, STATUS_VERIFIED);
     })
     .await;
@@ -3903,9 +3903,9 @@ async fn test_backfill_reuses_existing_entries_and_skips_ambiguous() {
             .await
             .unwrap();
         env.api.set_token(contrib_tok.clone());
-        assert_is_ok(env.api.post("/origin/work/verify", &IdBodyReq { id: existing.work.id.0 }).await).await;
+        assert_is_ok(env.api.post("/origin/work/verify", &WorkIdReq { id: existing.work.id }).await).await;
         for id in &twins {
-            assert_is_ok(env.api.post("/origin/artist/verify", &IdBodyReq { id: id.0 }).await).await;
+            assert_is_ok(env.api.post("/origin/artist/verify", &ArtistIdReq { id: *id }).await).await;
         }
 
         // Historical rows: approve placeholder songs, then rewrite their origin text and unbind them,
@@ -4010,7 +4010,7 @@ async fn test_search_ranks_verified_first_and_hides_empty_unverified() {
         // An unverified work with no songs, then a verified one with no songs.
         let empty_unverified = create_work(format!("{word} Empty")).await;
         let verified = create_work(format!("{word} Checked")).await;
-        assert_is_ok(env.api.post("/origin/work/verify", &IdBodyReq { id: verified.0 }).await).await;
+        assert_is_ok(env.api.post("/origin/work/verify", &WorkIdReq { id: verified }).await).await;
 
         // Index tasks run in order, so once the verified work shows up the earlier ones are indexed too.
         let hits = wait_for_work_search_hit(&env, &word, verified).await;
