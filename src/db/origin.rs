@@ -699,42 +699,21 @@ impl<'e> OriginArtistDao {
             .await
     }
 
-    /// Deletes the artists with their names and external IDs. Rows still linked to a work are kept.
-    pub async fn delete_unlinked_by_ids(
-        tx: &mut PgTransaction<'e>,
-        ids: &[OriginArtistId],
-    ) -> sqlx::Result<Vec<OriginArtistId>> {
+    /// Deletes the artists with their names and external IDs.
+    pub async fn delete_by_ids(tx: &mut PgTransaction<'e>, ids: &[OriginArtistId]) -> sqlx::Result<()> {
         if ids.is_empty() {
-            return Ok(vec![]);
+            return Ok(());
         }
-        let deleted = sqlx::query!(
-            r#"DELETE FROM origin_artists a
-            WHERE a.id = ANY($1)
-                AND NOT EXISTS (SELECT 1 FROM origin_work_artists wa WHERE wa.artist_id = a.id)
-            RETURNING a.id as "id: OriginArtistId""#,
-            ids as &[OriginArtistId],
-        )
-        .fetch_all(&mut **tx)
-        .await?
-        .into_iter()
-        .map(|r| r.id)
-        .collect::<Vec<_>>();
-        if deleted.is_empty() {
-            return Ok(deleted);
-        }
-        sqlx::query!(
-            "DELETE FROM origin_artist_names WHERE artist_id = ANY($1)",
-            &deleted as &[OriginArtistId],
-        )
-        .execute(&mut **tx)
-        .await?;
-        sqlx::query!(
-            "DELETE FROM origin_artist_external_ids WHERE artist_id = ANY($1)",
-            &deleted as &[OriginArtistId],
-        )
-        .execute(&mut **tx)
-        .await?;
-        Ok(deleted)
+        sqlx::query!("DELETE FROM origin_artist_names WHERE artist_id = ANY($1)", ids as &[OriginArtistId])
+            .execute(&mut **tx)
+            .await?;
+        sqlx::query!("DELETE FROM origin_artist_external_ids WHERE artist_id = ANY($1)", ids as &[OriginArtistId])
+            .execute(&mut **tx)
+            .await?;
+        sqlx::query!("DELETE FROM origin_artists WHERE id = ANY($1)", ids as &[OriginArtistId])
+            .execute(&mut **tx)
+            .await?;
+        Ok(())
     }
 
     pub async fn list_external_ids_by_artist_ids(
