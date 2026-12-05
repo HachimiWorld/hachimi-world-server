@@ -1,4 +1,5 @@
-use crate::db::origin::{OriginArtistDao, OriginArtistId, OriginWorkDao, OriginWorkId, STATUS_MERGED};
+use crate::db::origin::{OriginArtistId, OriginWorkId};
+use crate::search::origin_work::{self, OriginWorkDocument};
 use crate::db::song::{ISongDao, SongDao, SongId};
 use crate::db::CrudDao;
 use crate::db::user::UserId;
@@ -302,37 +303,13 @@ pub async fn get_documents_batch(
         .filter_map(|x| x.origin_work_id.map(OriginWorkId))
         .unique()
         .collect();
-    let origin_works_map: HashMap<OriginWorkId, _> = OriginWorkDao::list_by_ids(pool, &origin_work_ids)
-        .await?
-        .into_iter()
-        .filter(|w| w.status != STATUS_MERGED)
-        .map(|w| (w.id, w))
-        .collect();
-    let active_work_ids: Vec<OriginWorkId> = origin_works_map.keys().copied().collect();
-    let origin_work_names_map = OriginWorkDao::list_names_by_work_ids(pool, &active_work_ids)
-        .await?
-        .into_iter()
-        .into_group_map_by(|n| n.work_id);
-    let origin_work_artists_map = OriginWorkDao::list_artists_by_work_ids(pool, &active_work_ids)
-        .await?
-        .into_iter()
-        .into_group_map_by(|a| a.work_id);
-    let origin_artist_ids_all: Vec<OriginArtistId> = origin_work_artists_map
-        .values()
-        .flatten()
-        .map(|a| a.artist_id)
-        .unique()
-        .collect();
-    let origin_artists_map: HashMap<OriginArtistId, _> = OriginArtistDao::list_by_ids(pool, &origin_artist_ids_all)
-        .await?
-        .into_iter()
-        .filter(|a| a.status != STATUS_MERGED)
-        .map(|a| (a.id, a))
-        .collect();
-    let origin_artist_names_map = OriginArtistDao::list_names_by_artist_ids(pool, &origin_artist_ids_all)
-        .await?
-        .into_iter()
-        .into_group_map_by(|n| n.artist_id);
+    // The searchable text of each cited work, as the origin_works index has it.
+    let origin_work_docs: HashMap<OriginWorkId, OriginWorkDocument> =
+        origin_work::get_documents_batch(pool, &origin_work_ids)
+            .await?
+            .into_iter()
+            .map(|d| (d.id, d))
+            .collect();
 
     let mut tags: HashMap<SongId, _> = query!(
             // FIXME: Nullability inference bug workaround for sqlx
@@ -368,31 +345,13 @@ pub async fn get_documents_batch(
                     origin_artists.push(a);
                     added_artist = true;
                 }
-                if let Some(work_id) = x.origin_work_id.map(OriginWorkId) {
-                    if let Some(work) = origin_works_map.get(&work_id) {
-                        song_origin_work_ids.push(work.id);
-                        origin_titles.push(work.canonical_title.clone());
-                        added_title = true;
-                        if let Some(names) = origin_work_names_map.get(&work.id) {
-                            for n in names {
-                                origin_titles.push(n.name.clone());
-                            }
-                        }
-                        if let Some(links) = origin_work_artists_map.get(&work.id) {
-                            for link in links {
-                                if let Some(artist) = origin_artists_map.get(&link.artist_id) {
-                                    song_origin_artist_ids.push(artist.id);
-                                    origin_artists.push(artist.canonical_name.clone());
-                                    added_artist = true;
-                                    if let Some(anames) = origin_artist_names_map.get(&artist.id) {
-                                        for n in anames {
-                                            origin_artists.push(n.name.clone());
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
+                if let Some(work) = x.origin_work_id.and_then(|id| origin_work_docs.get(&OriginWorkId(id))) {
+                    song_origin_work_ids.push(work.id);
+                    origin_titles.extend(work.names.iter().cloned());
+                    added_title = true;
+                    song_origin_artist_ids.extend(work.artist_ids.iter().copied());
+                    origin_artists.extend(work.artist_names.iter().cloned());
+                    added_artist |= !work.artist_ids.is_empty();
                 }
                 if !added_title {
                     origin_titles.push("Unknown".to_string());
