@@ -5,7 +5,7 @@ use crate::db::origin::{
     OriginArtist, OriginArtistDao, OriginArtistId, OriginWork, OriginWorkArtist, OriginWorkDao, OriginWorkId,
     SongOriginQueryDao, CREATED_VIA_LEGACY_FALLBACK, CREATED_VIA_MANUAL, STATUS_UNVERIFIED,
 };
-use crate::db::song::SongOriginInfo;
+use crate::db::song::{SongOriginInfo, ORIGIN_TYPE_ORIGINAL};
 use super::{
     ORIGIN_MERGE_LOCK_KEY, ext_id_advisory_key, normalize_origin_key, pick_unique_artist_id, pick_unique_work_id,
     truncate_chars,
@@ -316,7 +316,7 @@ pub(super) async fn resolve_or_create_legacy_origins_tx(
         .iter()
         .enumerate()
         .filter(|(_, o)| {
-            o.origin_type == 0
+            o.origin_type == ORIGIN_TYPE_ORIGINAL
                 && o.origin_song_id.is_none()
                 && o.origin_work_id.is_none()
                 && trimmed_non_empty(o.origin_title.as_deref()).is_some()

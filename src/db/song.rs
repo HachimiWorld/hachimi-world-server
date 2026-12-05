@@ -263,6 +263,12 @@ pub struct Song {
     pub gain: Option<f32>,
 }
 
+/// Values of `song_origin_info.origin_type`.
+/// The original work the song is based on (`origin_info` / `origin_infos`); only these can bind an origin work.
+pub const ORIGIN_TYPE_ORIGINAL: i32 = 0;
+/// The song this one derives from (`derivative_info`).
+pub const ORIGIN_TYPE_DERIVATIVE: i32 = 1;
+
 #[derive(Debug, Clone, FromRow, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct SongOriginInfo {
     pub id: i64,

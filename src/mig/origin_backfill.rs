@@ -1,5 +1,5 @@
 use crate::db::origin::{OriginArtistId, OriginWorkId, SongOriginQueryDao, CREATED_VIA_BACKFILL, STATUS_UNVERIFIED};
-use crate::db::song::SongId;
+use crate::db::song::{SongId, ORIGIN_TYPE_ORIGINAL};
 use crate::service::origin::{
     clean_free_text_artist, clean_free_text_title, normalize_origin_key, recount_cited_works_tx,
     resolve_free_text_origin_tx, FreeTextOriginPolicy,
@@ -119,7 +119,7 @@ pub async fn plan_backfill(pool: &PgPool) -> anyhow::Result<BackfillPlan> {
             reason,
         };
 
-        if row.origin_type != 0 {
+        if row.origin_type != ORIGIN_TYPE_ORIGINAL {
             skipped.push(skip(BackfillSkipReason::OriginTypeNotOrigin));
             continue;
         }

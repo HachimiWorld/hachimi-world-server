@@ -5,7 +5,9 @@ use crate::audio::ParseError;
 use crate::config::Config;
 use crate::db::creator::{Creator, CreatorDao};
 use crate::db::origin::OriginWorkId;
-use crate::db::song::{ISongDao, Song, SongDao, SongExternalLink, SongId, SongOriginInfo, SongProductionCrew};
+use crate::db::song::{
+    ISongDao, Song, SongDao, SongExternalLink, SongId, SongOriginInfo, SongProductionCrew, ORIGIN_TYPE_ORIGINAL,
+};
 use crate::db::song_publishing_review::{ISongPublishingReviewDao, SongPublishingReview, SongPublishingReviewDao};
 use crate::db::song_publishing_review_history::{self, SongPublishingReviewHistory, SongPublishingReviewHistoryDao};
 use crate::db::song_tag::{ISongTagDao, SongTag, SongTagDao};
@@ -279,18 +281,18 @@ async fn build_internal_review_data(
     external_links_req: &[ExternalLink],
     existing_origins: Option<&[SongOriginInfo]>,
 ) -> Result<InternalSongPublishReviewData, WebError<CommonError>> {
-    let previous_type0: Vec<SongOriginInfo> = existing_origins
+    let previous_original: Vec<SongOriginInfo> = existing_origins
         .unwrap_or_default()
         .iter()
-        .filter(|o| o.origin_type == 0)
+        .filter(|o| o.origin_type == ORIGIN_TYPE_ORIGINAL)
         .cloned()
         .collect();
-    let previous_first_display_id = match previous_type0.first().and_then(|o| o.origin_song_id) {
+    let previous_first_display_id = match previous_original.first().and_then(|o| o.origin_song_id) {
         Some(sid) => SongDao::get_by_id(sql_pool, sid).await?.map(|s| s.display_id),
         None => None,
     };
-    let Type0Origins { from_request: origin_entries, kept: preserved_type0 } =
-        plan_type0_origins(creation_info, previous_type0, previous_first_display_id.as_deref())?;
+    let OriginalOrigins { from_request: origin_entries, kept: preserved_original } =
+        plan_original_origins(creation_info, previous_original, previous_first_display_id.as_deref())?;
 
     // Validate creation_type
     if creation_info.creation_type == 2 && creation_info.derivative_info.is_none() {
@@ -311,7 +313,7 @@ async fn build_internal_review_data(
 
     // Read-only legacy match at submit/modify time (never creates DB records before approval)
     for item in &mut all_origin_items {
-        if item.origin_type == 0
+        if item.origin_type == ORIGIN_TYPE_ORIGINAL
             && item.song_display_id.is_none()
             && item.origin_work_id.is_none()
             && item.title.as_deref().is_some_and(|t| !t.trim().is_empty())
@@ -332,7 +334,7 @@ async fn build_internal_review_data(
         err!("origin_work_not_found", "The origin work (ID={}) specified in origin info was not found", missing);
     }
 
-    let mut song_origin_infos = preserved_type0;
+    let mut song_origin_infos = preserved_original;
     for item in all_origin_items {
         // Validate, must set one of the id, origin_work_id, or title
         if item.song_display_id.is_none() && item.origin_work_id.is_none() && item.title.is_none() {
@@ -936,35 +938,35 @@ pub(crate) async fn refresh_song_search_and_caches(state: &AppState, song_id: So
 }
 
 
-/// Type-0 origins to write when publishing or modifying a song.
-struct Type0Origins {
+/// Original-work origins (`ORIGIN_TYPE_ORIGINAL`) to write when publishing or modifying a song.
+struct OriginalOrigins {
     /// Origins taken from the request.
     from_request: Vec<CreationTypeInfo>,
     /// Origins the song already has and keeps as they are, with their work bindings.
     kept: Vec<SongOriginInfo>,
 }
 
-/// Reads the request's type-0 origins. A new client sends them all in `origin_infos`. A legacy client sends
+/// Reads the request's original-work origins. A new client sends them all in `origin_infos`. A legacy client sends
 /// only the first, in `origin_info`, without an `origin_work_id`: when it sends that first origin back
 /// unchanged the song keeps all its origins, and when it changed it only the first is replaced.
-/// `previous` holds the song's current type-0 origins (empty when publishing), and
+/// `previous` holds the song's current original-work origins (empty when publishing), and
 /// `previous_first_display_id` the display ID of the song the first one cites, if any.
-fn plan_type0_origins(
+fn plan_original_origins(
     creation_info: &CreationInfo,
     previous: Vec<SongOriginInfo>,
     previous_first_display_id: Option<&str>,
-) -> Result<Type0Origins, WebError<CommonError>> {
+) -> Result<OriginalOrigins, WebError<CommonError>> {
     if let Some(list) = creation_info.origin_infos.as_ref().filter(|l| !l.is_empty()) {
-        return Ok(Type0Origins { from_request: list.clone(), kept: Vec::new() });
+        return Ok(OriginalOrigins { from_request: list.clone(), kept: Vec::new() });
     }
     let Some(single) = &creation_info.origin_info else {
         if creation_info.creation_type == 1 {
             err!("missing_origin_info", "Missing origin info for derivative song");
         }
-        return Ok(Type0Origins { from_request: Vec::new(), kept: Vec::new() });
+        return Ok(OriginalOrigins { from_request: Vec::new(), kept: Vec::new() });
     };
     let Some(first) = previous.first().filter(|_| single.origin_work_id.is_none()) else {
-        return Ok(Type0Origins { from_request: vec![single.clone()], kept: Vec::new() });
+        return Ok(OriginalOrigins { from_request: vec![single.clone()], kept: Vec::new() });
     };
 
     fn text(s: Option<&str>) -> Option<&str> {
@@ -975,14 +977,14 @@ fn plan_type0_origins(
         && text(single.artist.as_deref()) == text(first.origin_artist.as_deref())
         && text(single.url.as_deref()) == text(first.origin_url.as_deref());
     if unchanged {
-        Ok(Type0Origins { from_request: Vec::new(), kept: previous })
+        Ok(OriginalOrigins { from_request: Vec::new(), kept: previous })
     } else {
-        Ok(Type0Origins { from_request: vec![single.clone()], kept: previous.into_iter().skip(1).collect() })
+        Ok(OriginalOrigins { from_request: vec![single.clone()], kept: previous.into_iter().skip(1).collect() })
     }
 }
 
 #[cfg(test)]
-mod type0_origin_tests {
+mod original_origin_tests {
     use super::*;
 
     fn typed(title: &str) -> CreationTypeInfo {
@@ -993,7 +995,7 @@ mod type0_origin_tests {
             title: Some(title.to_string()),
             artist: Some("Artist".to_string()),
             url: None,
-            origin_type: 0,
+            origin_type: ORIGIN_TYPE_ORIGINAL,
         }
     }
 
@@ -1001,7 +1003,7 @@ mod type0_origin_tests {
         SongOriginInfo {
             id,
             song_id: SongId(1),
-            origin_type: 0,
+            origin_type: ORIGIN_TYPE_ORIGINAL,
             origin_song_id: None,
             origin_title: Some(title.to_string()),
             origin_artist: Some("Artist".to_string()),
@@ -1014,7 +1016,7 @@ mod type0_origin_tests {
         CreationInfo { creation_type, origin_info: single, origin_infos: list, derivative_info: None }
     }
 
-    fn titles(plan: &Type0Origins) -> (Vec<&str>, Vec<i64>) {
+    fn titles(plan: &OriginalOrigins) -> (Vec<&str>, Vec<i64>) {
         (
             plan.from_request.iter().filter_map(|o| o.title.as_deref()).collect(),
             plan.kept.iter().map(|o| o.id).collect(),
@@ -1024,27 +1026,27 @@ mod type0_origin_tests {
     #[test]
     fn new_client_list_replaces_everything() {
         let req = info(1, Some(typed("A")), Some(vec![typed("X"), typed("Y")]));
-        let plan = plan_type0_origins(&req, vec![stored(1, "A"), stored(2, "B")], None).unwrap();
+        let plan = plan_original_origins(&req, vec![stored(1, "A"), stored(2, "B")], None).unwrap();
         assert_eq!(titles(&plan), (vec!["X", "Y"], vec![]));
     }
 
     #[test]
     fn derivative_without_origin_is_rejected_and_original_is_not() {
-        assert!(plan_type0_origins(&info(1, None, Some(vec![])), vec![], None).is_err());
-        let plan = plan_type0_origins(&info(0, None, None), vec![stored(1, "A")], None).unwrap();
+        assert!(plan_original_origins(&info(1, None, Some(vec![])), vec![], None).is_err());
+        let plan = plan_original_origins(&info(0, None, None), vec![stored(1, "A")], None).unwrap();
         assert_eq!(titles(&plan), (vec![], vec![]));
     }
 
     #[test]
     fn legacy_client_sending_the_first_origin_back_keeps_all() {
-        let plan = plan_type0_origins(&info(1, Some(typed(" A ")), None), vec![stored(1, "A"), stored(2, "B")], None)
+        let plan = plan_original_origins(&info(1, Some(typed(" A ")), None), vec![stored(1, "A"), stored(2, "B")], None)
             .unwrap();
         assert_eq!(titles(&plan), (vec![], vec![1, 2]));
     }
 
     #[test]
     fn legacy_client_changing_the_first_origin_replaces_only_it() {
-        let plan = plan_type0_origins(&info(1, Some(typed("C")), None), vec![stored(1, "A"), stored(2, "B")], None)
+        let plan = plan_original_origins(&info(1, Some(typed("C")), None), vec![stored(1, "A"), stored(2, "B")], None)
             .unwrap();
         assert_eq!(titles(&plan), (vec!["C"], vec![2]));
     }
@@ -1053,9 +1055,9 @@ mod type0_origin_tests {
     fn single_origin_with_a_work_or_on_a_new_song_is_taken_as_is() {
         let mut bound = typed("A");
         bound.origin_work_id = Some(OriginWorkId(7));
-        let plan = plan_type0_origins(&info(1, Some(bound), None), vec![stored(1, "A")], None).unwrap();
+        let plan = plan_original_origins(&info(1, Some(bound), None), vec![stored(1, "A")], None).unwrap();
         assert_eq!(titles(&plan), (vec!["A"], vec![]));
-        let plan = plan_type0_origins(&info(1, Some(typed("A")), None), vec![], None).unwrap();
+        let plan = plan_original_origins(&info(1, Some(typed("A")), None), vec![], None).unwrap();
         assert_eq!(titles(&plan), (vec!["A"], vec![]));
     }
 }
