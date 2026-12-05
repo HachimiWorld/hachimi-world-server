@@ -10,6 +10,7 @@ CREATE TABLE origin_artists (
     status             SMALLINT    NOT NULL, -- 0=unverified, 1=verified, 2=merged
     merged_into_id     BIGINT,
     song_count         BIGINT      NOT NULL, -- derived: non-hidden published derivative songs count
+    created_via        TEXT,                 -- how it was first created: import / manual / legacy_fallback / backfill; never updated
     create_time        TIMESTAMPTZ NOT NULL,
     update_time        TIMESTAMPTZ NOT NULL
 );
@@ -59,6 +60,7 @@ CREATE TABLE origin_works (
     status           SMALLINT    NOT NULL, -- 0=unverified, 1=verified, 2=merged
     merged_into_id   BIGINT,
     song_count       BIGINT      NOT NULL, -- derived: non-hidden published derivative songs count
+    created_via      TEXT,                 -- how it was first created: import / manual / legacy_fallback / backfill; never updated
     create_time      TIMESTAMPTZ NOT NULL,
     update_time      TIMESTAMPTZ NOT NULL
 );
