@@ -8,3 +8,4 @@ pub mod service;
 pub mod file_hosting;
 pub mod audio;
 pub mod search;
+pub mod mig;

@@ -12,7 +12,7 @@ use axum::{Json, Router};
 use hachimi_world_server::db::origin::{OriginArtistId, OriginWorkId, STATUS_UNVERIFIED, STATUS_VERIFIED};
 use hachimi_world_server::db::song::{ISongDao, SongDao, SongId};
 use hachimi_world_server::db::CrudDao;
-use hachimi_world_server::service::origin::backfill::{apply_backfill, plan_backfill, BackfillSkipReason};
+use hachimi_world_server::mig::origin_backfill::{apply_backfill, plan_backfill, BackfillSkipReason};
 use hachimi_world_server::service::origin::config::OriginCfg;
 use hachimi_world_server::service::origin::external::OriginExternalEndpoints;
 use hachimi_world_server::service::origin::{FreeTextResolution, NameInput, OriginArtistDetail, OriginWorkDetail};

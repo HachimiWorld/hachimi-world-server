@@ -11,7 +11,7 @@
 
 use hachimi_world_server::config::Config;
 use hachimi_world_server::search::{self, SearchClient};
-use hachimi_world_server::service::origin::backfill::{apply_backfill, plan_backfill};
+use hachimi_world_server::mig::origin_backfill::{apply_backfill, plan_backfill};
 use hachimi_world_server::service::origin::FreeTextResolution;
 use serde::Deserialize;
 use std::collections::HashSet;

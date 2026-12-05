@@ -84,10 +84,6 @@ pub struct BackfillApplyResult {
     pub affected_song_ids: Vec<SongId>,
 }
 
-fn normalize_key(raw: &str) -> String {
-    normalize_origin_key(raw)
-}
-
 pub async fn plan_backfill(pool: &PgPool) -> anyhow::Result<BackfillPlan> {
     let rows = sqlx::query!(
         r#"SELECT o.id, o.song_id as "song_id: SongId", o.origin_type, o.origin_title, o.origin_artist, o.origin_url,
@@ -148,7 +144,7 @@ pub async fn plan_backfill(pool: &PgPool) -> anyhow::Result<BackfillPlan> {
         };
         let url = row.origin_url.as_deref().map(str::trim).filter(|u| !u.is_empty()).map(str::to_string);
 
-        let key = (normalize_key(&title), normalize_key(&artist));
+        let key = (normalize_origin_key(&title), normalize_origin_key(&artist));
         grouped.entry(key).or_default().push(PendingItem {
             row_id: row.id,
             song_id: row.song_id,
