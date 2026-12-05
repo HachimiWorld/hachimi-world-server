@@ -1,12 +1,12 @@
 use super::{
-    ExternalArtistBundle, ExternalFetchError, ExternalImportBundle, ExternalOriginProvider,
-    ExternalSearchRawItem,
+    parse_release_year, ExternalArtistBundle, ExternalFetchError, ExternalImportBundle,
+    ExternalOriginProvider, ExternalSearchRawItem,
 };
 use crate::service::origin::external::client::crosslink::{
     extract_artist_external_ids_from_urls, extract_work_external_ids_from_urls,
 };
 use crate::service::origin::external::client::musicbrainz::{
-    extract_wikidata_qid, parse_release_year, MbArtistRef, MbRecording, MbRelation, MbWork,
+    extract_wikidata_qid, MbArtistRef, MbRecording, MbRelation, MbWork,
     MusicBrainzClient,
 };
 use async_trait::async_trait;

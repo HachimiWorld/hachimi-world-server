@@ -4,6 +4,16 @@ pub mod vocadb;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
+/// Reads the year from a provider's ISO-like date ("2011", "2011-09", "2011-09-17").
+pub fn parse_release_year(date: Option<&str>) -> Option<i16> {
+    let s = date?.trim();
+    let prefix: String = s.chars().take(4).collect();
+    if prefix.chars().count() < 4 {
+        return None;
+    }
+    prefix.parse::<i16>().ok()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExternalSearchRawItem {
     pub provider: String,
@@ -60,4 +70,18 @@ pub trait ExternalOriginProvider: Send + Sync {
     fn provider_id(&self) -> &'static str;
     async fn search(&self, query: &str, limit: usize) -> anyhow::Result<Vec<ExternalSearchRawItem>>;
     async fn fetch_import_bundle(&self, external_id: &str) -> Result<ExternalImportBundle, ExternalFetchError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_release_year;
+
+    #[test]
+    fn parses_release_year_from_date_prefix() {
+        assert_eq!(parse_release_year(Some("2011-09-17")), Some(2011));
+        assert_eq!(parse_release_year(Some(" 2011")), Some(2011));
+        assert_eq!(parse_release_year(Some("２０１１-09")), None);
+        assert_eq!(parse_release_year(Some("201")), None);
+        assert_eq!(parse_release_year(None), None);
+    }
 }

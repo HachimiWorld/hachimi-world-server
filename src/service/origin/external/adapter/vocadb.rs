@@ -1,11 +1,10 @@
 use super::{
-    ExternalArtistBundle, ExternalFetchError, ExternalImportBundle, ExternalOriginProvider,
-    ExternalSearchRawItem,
+    parse_release_year, ExternalArtistBundle, ExternalFetchError, ExternalImportBundle,
+    ExternalOriginProvider, ExternalSearchRawItem,
 };
 use crate::service::origin::external::client::crosslink::{
     extract_artist_external_ids_from_urls, extract_work_external_ids_from_urls,
 };
-use crate::service::origin::external::client::musicbrainz::parse_release_year;
 use crate::service::origin::external::client::vocadb::{
     extract_pv_metadata, VocaDbClient, VocaDbName, VocaDbSongArtist,
 };

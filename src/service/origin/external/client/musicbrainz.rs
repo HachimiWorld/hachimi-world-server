@@ -239,15 +239,6 @@ pub fn extract_wikidata_qid(relations: &[MbRelation]) -> Option<String> {
     None
 }
 
-pub fn parse_release_year(date: Option<&str>) -> Option<i16> {
-    let s = date?.trim();
-    let prefix: String = s.chars().take(4).collect();
-    if prefix.chars().count() < 4 {
-        return None;
-    }
-    prefix.parse::<i16>().ok()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -267,8 +258,7 @@ mod tests {
         }"#;
         let rec: MbRecording = serde_json::from_str(json).unwrap();
         assert_eq!(rec.id, "rec-1");
-        assert_eq!(parse_release_year(rec.first_release_date.as_deref()), Some(2011));
-        assert_eq!(parse_release_year(Some("２０１１-09")), None);
+        assert_eq!(rec.first_release_date.as_deref(), Some("2011-09-17"));
         assert_eq!(extract_wikidata_qid(&rec.relations).as_deref(), Some("Q11404954"));
     }
 }
