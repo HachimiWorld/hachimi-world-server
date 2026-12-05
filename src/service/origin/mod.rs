@@ -282,28 +282,28 @@ fn is_placeholder_name(text: &str) -> bool {
 
 /// A typed origin title as an entry title: trimmed, with wrapping marks removed while they wrap the
 /// whole of it (《千本桜》 → 千本桜, but not 《A》与《B》). `None` when nothing or only a placeholder is left.
-pub fn clean_free_text_title(raw: Option<&str>) -> Option<String> {
-    let mut title = raw?.trim();
-    'strip: loop {
-        for &(open, close) in TITLE_WRAPPERS {
-            if let Some(inner) = title.strip_prefix(open).and_then(|t| t.strip_suffix(close)) {
-                let inner = inner.trim();
-                if !inner.is_empty() && !inner.contains(close) && (open == close || !inner.contains(open)) {
-                    title = inner;
-                    continue 'strip;
-                }
-            }
-        }
-        break;
+pub fn clean_free_text_title(raw: &str) -> Option<&str> {
+    let mut title = raw.trim();
+    while let Some(inner) = strip_title_wrapper(title) {
+        title = inner;
     }
-    (!is_placeholder_name(title)).then(|| title.to_string())
+    (!is_placeholder_name(title)).then_some(title)
+}
+
+/// The title inside one pair of [`TITLE_WRAPPERS`], when that pair wraps the whole title.
+fn strip_title_wrapper(title: &str) -> Option<&str> {
+    TITLE_WRAPPERS.iter().find_map(|&(open, close)| {
+        let inner = title.strip_prefix(open)?.strip_suffix(close)?.trim();
+        let wraps_whole = !inner.is_empty() && !inner.contains(close) && (open == close || !inner.contains(open));
+        wraps_whole.then_some(inner)
+    })
 }
 
 /// A typed origin artist as an artist name: trimmed, and `None` when it only says there is none
 /// ("N/A", "未知", "-"), so the text is treated as having no artist instead of creating one by that name.
-pub fn clean_free_text_artist(raw: Option<&str>) -> Option<String> {
-    let artist = raw?.trim();
-    (!is_placeholder_name(artist)).then(|| artist.to_string())
+pub fn clean_free_text_artist(raw: &str) -> Option<&str> {
+    let artist = raw.trim();
+    (!is_placeholder_name(artist)).then_some(artist)
 }
 
 pub fn truncate_chars(raw: &str, max_chars: usize) -> String {
@@ -2346,12 +2346,12 @@ pub async fn match_legacy_origin_readonly(
     artist: Option<&str>,
     url: Option<&str>,
 ) -> anyhow::Result<Option<OriginWorkId>> {
-    let Some(title) = clean_free_text_title(title) else {
+    let Some(title) = title.and_then(clean_free_text_title) else {
         return Ok(None);
     };
-    let artist = clean_free_text_artist(artist);
+    let artist = artist.and_then(clean_free_text_artist);
     let mut conn = pool.acquire().await?;
-    Ok(match match_free_text_origin(&mut conn, &title, artist.as_deref(), trimmed_non_empty(url)).await? {
+    Ok(match match_free_text_origin(&mut conn, title, artist, trimmed_non_empty(url)).await? {
         FreeTextMatch::Work(id) => Some(id),
         FreeTextMatch::Ambiguous | FreeTextMatch::NoWork { .. } => None,
     })
@@ -2359,8 +2359,8 @@ pub async fn match_legacy_origin_readonly(
 
 /// Advisory lock keys that serialize creation from the same free text. Lock them in ascending order.
 pub fn free_text_origin_lock_keys(title: &str, artist: Option<&str>) -> Vec<i64> {
-    let title_key = clean_free_text_title(Some(title)).map(|t| normalize_origin_key(&t)).unwrap_or_default();
-    let artist_key = clean_free_text_artist(artist).map(|a| normalize_origin_key(&a)).unwrap_or_default();
+    let title_key = clean_free_text_title(title).map(normalize_origin_key).unwrap_or_default();
+    let artist_key = artist.and_then(clean_free_text_artist).map(normalize_origin_key).unwrap_or_default();
     let mut keys = vec![ext_id_advisory_key("legacy_work", &artist_key, &title_key)];
     if !artist_key.is_empty() {
         keys.push(ext_id_advisory_key("legacy_artist", "name", &artist_key));
@@ -2382,12 +2382,10 @@ pub async fn resolve_free_text_origin_tx(
     policy: &FreeTextOriginPolicy,
     now: chrono::DateTime<Utc>,
 ) -> anyhow::Result<FreeTextResolution> {
-    let Some(title) = clean_free_text_title(Some(title)) else {
+    let Some(title) = clean_free_text_title(title) else {
         return Ok(FreeTextResolution::NotCreated);
     };
-    let title = title.as_str();
-    let artist = clean_free_text_artist(artist);
-    let artist = artist.as_deref();
+    let artist = artist.and_then(clean_free_text_artist);
     let url = trimmed_non_empty(url);
     let existing_artist = match match_free_text_origin(&mut **tx, title, artist, url).await? {
         FreeTextMatch::Work(id) => return Ok(FreeTextResolution::Matched(id)),
@@ -2599,12 +2597,12 @@ mod free_text_tests {
 
     #[test]
     fn titles_lose_wrappers_around_the_whole_title() {
-        let clean = |s: &str| clean_free_text_title(Some(s));
-        assert_eq!(clean(" 《千本桜》 ").as_deref(), Some("千本桜"));
-        assert_eq!(clean("“《Routine》”").as_deref(), Some("Routine"));
-        assert_eq!(clean("\"Cloud 9\"").as_deref(), Some("Cloud 9"));
-        assert_eq!(clean("《A》与《B》").as_deref(), Some("《A》与《B》"));
-        assert_eq!(clean("【初音ミク】千本桜").as_deref(), Some("【初音ミク】千本桜"));
+        let clean = clean_free_text_title;
+        assert_eq!(clean(" 《千本桜》 "), Some("千本桜"));
+        assert_eq!(clean("“《Routine》”"), Some("Routine"));
+        assert_eq!(clean("\"Cloud 9\""), Some("Cloud 9"));
+        assert_eq!(clean("《A》与《B》"), Some("《A》与《B》"));
+        assert_eq!(clean("【初音ミク】千本桜"), Some("【初音ミク】千本桜"));
         assert_eq!(clean("《》"), None);
         assert_eq!(clean("N/A"), None);
         assert_eq!(clean("???"), None);
@@ -2613,10 +2611,10 @@ mod free_text_tests {
     #[test]
     fn placeholder_artists_are_none() {
         for raw in ["N/A", " n/a ", "未知", "-", "——", "?", "提供", "Unknown", ""] {
-            assert_eq!(clean_free_text_artist(Some(raw)), None, "{raw:?}");
+            assert_eq!(clean_free_text_artist(raw), None, "{raw:?}");
         }
-        assert_eq!(clean_free_text_artist(Some(" Alan Walker ")).as_deref(), Some("Alan Walker"));
-        assert_eq!(clean_free_text_artist(Some("NA-Project")).as_deref(), Some("NA-Project"));
+        assert_eq!(clean_free_text_artist(" Alan Walker "), Some("Alan Walker"));
+        assert_eq!(clean_free_text_artist("NA-Project"), Some("NA-Project"));
     }
 }
 

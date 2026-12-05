@@ -134,23 +134,23 @@ pub async fn plan_backfill(pool: &PgPool) -> anyhow::Result<BackfillPlan> {
         }
 
         // Cleaned as the resolver cleans it, so 《X》 and X land in one cluster.
-        let Some(title) = clean_free_text_title(row.origin_title.as_deref()) else {
+        let Some(title) = row.origin_title.as_deref().and_then(clean_free_text_title) else {
             skipped.push(skip(BackfillSkipReason::MissingTitle));
             continue;
         };
-        let Some(artist) = clean_free_text_artist(row.origin_artist.as_deref()) else {
+        let Some(artist) = row.origin_artist.as_deref().and_then(clean_free_text_artist) else {
             skipped.push(skip(BackfillSkipReason::MissingArtist));
             continue;
         };
         let url = row.origin_url.as_deref().map(str::trim).filter(|u| !u.is_empty()).map(str::to_string);
 
-        let key = (normalize_origin_key(&title), normalize_origin_key(&artist));
+        let key = (normalize_origin_key(title), normalize_origin_key(artist));
         grouped.entry(key).or_default().push(PendingItem {
             row_id: row.id,
             song_id: row.song_id,
             display_id: row.display_id,
-            title,
-            artist,
+            title: title.to_string(),
+            artist: artist.to_string(),
             url,
         });
     }
