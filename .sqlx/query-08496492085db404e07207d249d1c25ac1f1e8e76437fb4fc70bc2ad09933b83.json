@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            SELECT\n                id as \"id: _\",\n                canonical_name,\n                normalized_name,\n                default_locale,\n                avatar_url,\n                avatar_license,\n                avatar_attribution,\n                status,\n                merged_into_id as \"merged_into_id: _\",\n                song_count,\n                created_via,\n                create_time,\n                update_time\n            FROM origin_artists\n            WHERE status != $1\n                AND (\n                    normalized_name = $2\n                    OR EXISTS (\n                        SELECT 1 FROM origin_artist_names n\n                        WHERE n.artist_id = origin_artists.id\n                          AND n.normalized_name = $2\n                    )\n                )\n            ORDER BY status DESC, id ASC",
+  "query": "\n            SELECT\n                id as \"id: _\",\n                canonical_name,\n                normalized_name,\n                default_locale,\n                avatar_url,\n                avatar_license,\n                avatar_attribution,\n                status,\n                merged_into_id as \"merged_into_id: _\",\n                song_count,\n                created_via,\n                create_time,\n                update_time\n            FROM origin_artists\n            WHERE status != $1\n                AND (\n                    normalized_name = $2\n                    OR EXISTS (\n                        SELECT 1 FROM origin_artist_names n\n                        WHERE n.artist_id = origin_artists.id\n                          AND n.normalized_name = $2\n                    )\n                )\n            ORDER BY id ASC",
   "describe": {
     "columns": [
       {
@@ -169,5 +169,5 @@
       false
     ]
   },
-  "hash": "9bf42cfdb78c464b4900ca37fdf597778ece8714c3f5a1f15d9ed1fe7aae8a8d"
+  "hash": "08496492085db404e07207d249d1c25ac1f1e8e76437fb4fc70bc2ad09933b83"
 }

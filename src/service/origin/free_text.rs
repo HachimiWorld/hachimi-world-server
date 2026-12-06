@@ -163,7 +163,7 @@ async fn match_free_text_origin(
 
     let normalized_title = normalize_origin_key(title);
     let Some(artist) = artist else {
-        let works = OriginWorkDao::find_active_artistless_by_normalized_title(&mut *conn, &normalized_title).await?;
+        let works = OriginWorkDao::list_unmerged_artistless_by_title_or_alias(&mut *conn, &normalized_title).await?;
         return Ok(match (works.is_empty(), pick_unique_work_id(&works)) {
             (true, _) => FreeTextMatch::NoWork { artist: None },
             (false, Some(id)) => FreeTextMatch::Work(id),
@@ -171,7 +171,7 @@ async fn match_free_text_origin(
         });
     };
 
-    let artists = OriginArtistDao::find_active_by_normalized_name(&mut *conn, &normalize_origin_key(artist)).await?;
+    let artists = OriginArtistDao::list_unmerged_by_name_or_alias(&mut *conn, &normalize_origin_key(artist)).await?;
     if artists.is_empty() {
         return Ok(FreeTextMatch::NoWork { artist: None });
     }
@@ -179,7 +179,7 @@ async fn match_free_text_origin(
         return Ok(FreeTextMatch::Ambiguous);
     };
     let works =
-        OriginWorkDao::find_active_by_artist_and_normalized_title(&mut *conn, artist_id, &normalized_title).await?;
+        OriginWorkDao::list_unmerged_by_artist_and_title_or_alias(&mut *conn, artist_id, &normalized_title).await?;
     Ok(match (works.is_empty(), pick_unique_work_id(&works)) {
         (true, _) => FreeTextMatch::NoWork { artist: Some(artist_id) },
         (false, Some(id)) => FreeTextMatch::Work(id),

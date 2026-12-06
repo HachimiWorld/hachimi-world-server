@@ -388,7 +388,8 @@ impl<'e> OriginArtistDao {
         .await
     }
 
-    pub async fn find_active_by_normalized_name(
+    /// Artists not merged away whose canonical name, or one of whose names, normalizes to `normalized_name`.
+    pub async fn list_unmerged_by_name_or_alias(
         executor: impl PgExecutor<'e>,
         normalized_name: &str,
     ) -> sqlx::Result<Vec<OriginArtist>> {
@@ -402,7 +403,7 @@ impl<'e> OriginArtistDao {
                           AND n.normalized_name = $2
                     )
                 )
-            ORDER BY status DESC, id ASC",
+            ORDER BY id ASC",
             STATUS_MERGED,
             normalized_name,
         )
@@ -792,7 +793,9 @@ impl<'e> OriginWorkDao {
         .await
     }
 
-    pub async fn find_active_by_artist_and_normalized_title(
+    /// Works not merged away, credited to `artist_id`, whose canonical title or one of whose names
+    /// normalizes to `normalized_title`.
+    pub async fn list_unmerged_by_artist_and_title_or_alias(
         executor: impl PgExecutor<'e>,
         artist_id: OriginArtistId,
         normalized_title: &str,
@@ -811,7 +814,7 @@ impl<'e> OriginWorkDao {
                           AND n.normalized_name = $3
                     )
                 )
-            ORDER BY status DESC, id ASC",
+            ORDER BY id ASC",
             STATUS_MERGED,
             artist_id as OriginArtistId,
             normalized_title,
@@ -820,7 +823,9 @@ impl<'e> OriginWorkDao {
         .await
     }
 
-    pub async fn find_active_artistless_by_normalized_title(
+    /// Works not merged away and credited to no artist, whose canonical title or one of whose names
+    /// normalizes to `normalized_title`.
+    pub async fn list_unmerged_artistless_by_title_or_alias(
         executor: impl PgExecutor<'e>,
         normalized_title: &str,
     ) -> sqlx::Result<Vec<OriginWork>> {
@@ -838,7 +843,7 @@ impl<'e> OriginWorkDao {
                           AND n.normalized_name = $2
                     )
                 )
-            ORDER BY status DESC, id ASC",
+            ORDER BY id ASC",
             STATUS_MERGED,
             normalized_title,
         )

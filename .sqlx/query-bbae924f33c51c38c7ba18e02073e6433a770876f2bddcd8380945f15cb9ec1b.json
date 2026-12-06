@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            SELECT\n                id as \"id: _\",\n                canonical_title,\n                normalized_title,\n                default_locale,\n                release_year,\n                reference_url,\n                status,\n                merged_into_id as \"merged_into_id: _\",\n                song_count,\n                created_via,\n                create_time,\n                update_time\n            FROM origin_works\n            WHERE status != $1\n                AND NOT EXISTS (\n                    SELECT 1 FROM origin_work_artists a\n                    WHERE a.work_id = origin_works.id\n                )\n                AND (\n                    normalized_title = $2\n                    OR EXISTS (\n                        SELECT 1 FROM origin_work_names n\n                        WHERE n.work_id = origin_works.id\n                          AND n.normalized_name = $2\n                    )\n                )\n            ORDER BY status DESC, id ASC",
+  "query": "\n            SELECT\n                id as \"id: _\",\n                canonical_title,\n                normalized_title,\n                default_locale,\n                release_year,\n                reference_url,\n                status,\n                merged_into_id as \"merged_into_id: _\",\n                song_count,\n                created_via,\n                create_time,\n                update_time\n            FROM origin_works\n            WHERE status != $1\n                AND NOT EXISTS (\n                    SELECT 1 FROM origin_work_artists a\n                    WHERE a.work_id = origin_works.id\n                )\n                AND (\n                    normalized_title = $2\n                    OR EXISTS (\n                        SELECT 1 FROM origin_work_names n\n                        WHERE n.work_id = origin_works.id\n                          AND n.normalized_name = $2\n                    )\n                )\n            ORDER BY id ASC",
   "describe": {
     "columns": [
       {
@@ -157,5 +157,5 @@
       false
     ]
   },
-  "hash": "f5cce3cea03e50c9229616d44e00a4edbd66c5c83e4c3cd7d6ae52548a47a063"
+  "hash": "bbae924f33c51c38c7ba18e02073e6433a770876f2bddcd8380945f15cb9ec1b"
 }

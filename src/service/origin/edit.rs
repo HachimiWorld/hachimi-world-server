@@ -27,7 +27,7 @@ use super::query::{
 };
 use chrono::Utc;
 use itertools::Itertools;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use tracing::warn;
 
 fn validate_reference_url(raw: Option<String>) -> ServiceResult<Option<String>, OriginError> {
@@ -48,12 +48,25 @@ fn validate_reference_url(raw: Option<String>) -> ServiceResult<Option<String>, 
 }
 
 fn validate_name_inputs(names: &[NameInput]) -> ServiceResult<(), OriginError> {
+    let mut primary_locales = HashSet::new();
     for n in names {
         let trimmed = n.name.trim();
-        if !trimmed.is_empty() && trimmed.chars().count() > 255 {
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.chars().count() > 255 {
             return Err(ServiceError::BusinessError(OriginError::InvalidInput(
                 "name must be at most 255 characters".to_string(),
             )));
+        }
+        // One primary name per locale; `zh-CN`, `zh-cn` and `zh_CN` count as the same locale.
+        let locale = n.locale.as_deref().map(str::trim).filter(|l| !l.is_empty());
+        if n.is_primary && let Some(locale) = locale {
+            if !primary_locales.insert(locale.replace('_', "-").to_ascii_lowercase()) {
+                return Err(ServiceError::BusinessError(OriginError::InvalidInput(format!(
+                    "only one primary name is allowed for locale {locale}"
+                ))));
+            }
         }
     }
     Ok(())
@@ -174,7 +187,7 @@ pub async fn create_work(
             continue;
         }
         let normalized_artist = normalize_origin_key(trimmed);
-        let existing_candidates = OriginArtistDao::find_active_by_normalized_name(&mut *tx, &normalized_artist).await?;
+        let existing_candidates = OriginArtistDao::list_unmerged_by_name_or_alias(&mut *tx, &normalized_artist).await?;
         if let Some(existing_aid) = pick_unique_artist_id(&existing_candidates) {
             resolved_artists.push(existing_aid);
             continue;
@@ -591,4 +604,29 @@ pub async fn merge_artists(
     refresh_affected_songs(state, &affected_songs).await;
 
     get_artist_detail(&state.sql_pool, canonical_target).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_name_inputs;
+    use crate::service::origin::NameInput;
+
+    fn name(locale: Option<&str>, name: &str, is_primary: bool) -> NameInput {
+        NameInput { locale: locale.map(str::to_string), name: name.to_string(), is_primary }
+    }
+
+    #[test]
+    fn one_primary_name_per_locale() {
+        assert!(validate_name_inputs(&[name(Some("zh-CN"), "千本樱", true), name(Some("ja"), "千本桜", true)]).is_ok());
+        // Non-primary names, primary names without a locale and blank names don't count.
+        assert!(validate_name_inputs(&[
+            name(Some("zh-CN"), "千本樱", true),
+            name(Some("zh-CN"), "千本樱花", false),
+            name(None, "a", true),
+            name(None, "b", true),
+            name(Some("zh-CN"), "  ", true),
+        ])
+        .is_ok());
+        assert!(validate_name_inputs(&[name(Some("zh-CN"), "千本樱", true), name(Some("zh_cn "), "千本樱花", true)]).is_err());
+    }
 }
