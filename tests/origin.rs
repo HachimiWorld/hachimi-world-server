@@ -1012,6 +1012,8 @@ async fn test_manual_create_search_detail_and_publish() {
         };
         let err = env.api.post("/publish/publish", &bad).await.parse_resp::<PublishResp>().await.unwrap_err();
         assert_eq!(err.code, "invalid_origin_info");
+        // The rejected publish's lock is released asynchronously.
+        tokio::time::sleep(Duration::from_millis(300)).await;
 
         let pub_resp: PublishResp = env
             .api
