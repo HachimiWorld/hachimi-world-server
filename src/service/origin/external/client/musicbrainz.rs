@@ -4,6 +4,9 @@ use reqwest::Client;
 use serde::Deserialize;
 use std::time::Duration;
 
+/// Waits before each retry of a busy (503) or timed-out request.
+const RETRY_DELAYS: [Duration; 2] = [Duration::from_millis(1500), Duration::from_millis(3000)];
+
 pub struct MusicBrainzClient {
     http: Client,
     base_url: String,
@@ -140,33 +143,24 @@ impl MusicBrainzClient {
         })
     }
 
-    /// Runs a Lucene `query` against the recording index. MusicBrainz answers 503 when it is
-    /// busy, which happens often enough that one retry after a short pause is worth it.
+    /// Runs a Lucene `query` against the recording index.
     pub async fn search_recordings(&self, query: &str, limit: usize) -> anyhow::Result<Vec<MbRecording>> {
         let url = format!("{}/recording", self.base_url);
         let limit = limit.clamp(1, 100).to_string();
-        let mut retried = false;
-        loop {
-            self.pacer.wait().await;
-            let resp = self
-                .http
-                .get(&url)
-                .query(&[("query", query), ("limit", limit.as_str()), ("fmt", "json")])
-                .send()
-                .await
-                .context("MusicBrainz search request failed")?;
-            let status = resp.status();
-            if status == reqwest::StatusCode::SERVICE_UNAVAILABLE && !retried {
-                retried = true;
-                tokio::time::sleep(Duration::from_millis(1500)).await;
-                continue;
-            }
-            if !status.is_success() {
-                anyhow::bail!("MusicBrainz search returned status {status}");
-            }
-            let body: MbRecordingSearchResp = resp.json().await?;
-            return Ok(body.recordings);
+        let resp = self
+            .send_with_retry(&url, || {
+                self.http
+                    .get(&url)
+                    .query(&[("query", query), ("limit", limit.as_str()), ("fmt", "json")])
+            })
+            .await
+            .context("MusicBrainz search request failed")?;
+        let status = resp.status();
+        if !status.is_success() {
+            anyhow::bail!("MusicBrainz search returned status {status}");
         }
+        let body: MbRecordingSearchResp = resp.json().await?;
+        Ok(body.recordings)
     }
 
     pub async fn get_recording(&self, mbid: &str) -> anyhow::Result<Option<MbRecording>> {
@@ -209,9 +203,35 @@ impl MusicBrainzClient {
         .await
     }
 
+    /// Sends a request built by `build`, waiting for the pacer before each attempt. MusicBrainz
+    /// answers 503 when it is busy and lookups with many `inc` parts can be slow, so a 503 or a
+    /// timeout is retried after [`RETRY_DELAYS`]. Any other status is returned to the caller.
+    async fn send_with_retry(
+        &self,
+        url: &str,
+        build: impl Fn() -> reqwest::RequestBuilder,
+    ) -> anyhow::Result<reqwest::Response> {
+        let mut attempt = 0;
+        loop {
+            self.pacer.wait().await;
+            let retryable = match build().send().await {
+                Ok(resp) if resp.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE => {
+                    Err(anyhow::anyhow!("MusicBrainz GET {url} returned status 503"))
+                }
+                Ok(resp) => return Ok(resp),
+                Err(e) if e.is_timeout() => Err(anyhow::Error::new(e).context(format!("MusicBrainz GET {url} timed out"))),
+                Err(e) => return Err(anyhow::Error::new(e).context(format!("MusicBrainz GET {url} failed"))),
+            };
+            let Some(delay) = RETRY_DELAYS.get(attempt) else {
+                return retryable;
+            };
+            attempt += 1;
+            tokio::time::sleep(*delay).await;
+        }
+    }
+
     async fn get_optional<T: serde::de::DeserializeOwned>(&self, url: &str) -> anyhow::Result<Option<T>> {
-        self.pacer.wait().await;
-        let resp = self.http.get(url).send().await?;
+        let resp = self.send_with_retry(url, || self.http.get(url)).await?;
         if resp.status() == reqwest::StatusCode::NOT_FOUND {
             return Ok(None);
         }
