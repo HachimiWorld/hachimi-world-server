@@ -1475,8 +1475,8 @@ async fn test_external_import_dedup_and_wikidata_avatar_enrichment() {
         assert!(enriched_artist.names.iter().all(|n| n.name != "黒うさP"), "{:?}", enriched_artist.names);
         assert!(enriched_artist.names.iter().any(|n| n.name == "黑兔P" && n.source == "wikidata"));
 
-        // A contributor clears the avatar and the names; importing the same artist again, even once the
-        // 24-hour dedup is over, does not enrich it again.
+        // A contributor clears the avatar and the names and takes the artist off the work; importing the
+        // same entry again, even once the 24-hour dedup is over, writes none of it back.
         let contributor = with_test_contributor_user(&mut env).await;
         env.api.set_token(contributor.token.access_token.clone());
         let _: OriginArtistDetail = env
@@ -1495,8 +1495,26 @@ async fn test_external_import_dedup_and_wikidata_avatar_enrichment() {
             .parse_resp()
             .await
             .unwrap();
+        let _: OriginWorkDetail = env
+            .api
+            .post(
+                "/origin/work/update",
+                &WorkUpdateReq {
+                    id: mb_work.work.id,
+                    canonical_title: mb_work.work.canonical_title.clone(),
+                    default_locale: mb_work.default_locale.clone(),
+                    release_year: mb_work.work.release_year,
+                    reference_url: mb_work.work.reference_url.clone(),
+                    names: Some(vec![]),
+                    artist_ids: Some(vec![]),
+                },
+            )
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
         let _: () = redis::AsyncCommands::del(&mut env.redis, "origin:wikidata:enrich:Q42001").await.unwrap();
-        let _: WorkImportResult = env
+        let reimported: OriginWorkDetail = env
             .api
             .post(
                 "/origin/work/import",
@@ -1506,9 +1524,13 @@ async fn test_external_import_dedup_and_wikidata_avatar_enrichment() {
                 },
             )
             .await
-            .parse_resp()
+            .parse_resp::<WorkImportResult>()
             .await
-            .unwrap();
+            .unwrap()
+            .imported();
+        assert_eq!(reimported.work.id, mb_work.work.id);
+        assert!(reimported.work.artists.is_empty(), "{:?}", reimported.work.artists);
+        assert!(reimported.names.is_empty(), "{:?}", reimported.names);
         tokio::time::sleep(Duration::from_millis(500)).await;
         let cleared: OriginArtistDetail = env
             .api
@@ -1518,8 +1540,7 @@ async fn test_external_import_dedup_and_wikidata_avatar_enrichment() {
             .await
             .unwrap();
         assert_eq!(cleared.artist.avatar_url, None);
-        // (MusicBrainz aliases come back with the import itself; only the Wikidata ones are checked here.)
-        assert!(cleared.names.iter().all(|n| n.source != "wikidata"), "{:?}", cleared.names);
+        assert!(cleared.names.is_empty(), "{:?}", cleared.names);
 
         // Search and import from VocaDB (extracts smid + bvid)
         let vocadb_search: ExternalSearchResp = env

@@ -348,6 +348,32 @@ async fn work_artist_names_index(
     Ok(index)
 }
 
+/// Whether every one of `external_ids` is already stored. False for an empty list.
+async fn all_work_external_ids_stored(
+    tx: &mut PgTransaction<'_>,
+    external_ids: &[(String, String)],
+) -> anyhow::Result<bool> {
+    let (providers, ids): (Vec<String>, Vec<String>) = external_ids.iter().cloned().unique().unzip();
+    if providers.is_empty() {
+        return Ok(false);
+    }
+    let stored = OriginWorkDao::find_external_ids_by_pairs(&mut **tx, &providers, &ids).await?;
+    Ok(stored.len() == providers.len())
+}
+
+/// [`all_work_external_ids_stored`] for artists.
+async fn all_artist_external_ids_stored(
+    tx: &mut PgTransaction<'_>,
+    external_ids: &[(String, String)],
+) -> anyhow::Result<bool> {
+    let (providers, ids): (Vec<String>, Vec<String>) = external_ids.iter().cloned().unique().unzip();
+    if providers.is_empty() {
+        return Ok(false);
+    }
+    let stored = OriginArtistDao::find_external_ids_by_pairs(&mut **tx, &providers, &ids).await?;
+    Ok(stored.len() == providers.len())
+}
+
 async fn import_external_work(
     state: &AppState,
     provider_id: &str,
@@ -434,6 +460,18 @@ async fn import_external_work(
     // external entry it lands on decides its title and artists, and vouches for it: it becomes verified. A
     // verified work only gains what it lacks.
     let adopt_external = existing_work.as_ref().is_some_and(|w| w.status == STATUS_UNVERIFIED);
+
+    // The external entry was imported before: all its IDs are already this work's. Nothing is written again, so
+    // names or artists a contributor took off the work stay off.
+    if let Some(work) = &existing_work
+        && !adopt_external
+        && all_work_external_ids_stored(&mut tx, &bundle.external_ids).await?
+    {
+        tx.rollback().await?;
+        info!(work_id = work.id.0, provider = provider_id, external_id, "Origin work already imported");
+        let work = get_work_detail(&state.sql_pool, work.id).await?;
+        return Ok(WorkImportResult::Imported { work });
+    }
     let (previous_artists, existing_work_artists) = match &existing_work {
         Some(work) => {
             let previous: Vec<OriginArtistId> = OriginWorkDao::list_artists_by_work_ids(&mut *tx, &[work.id])
@@ -488,7 +526,10 @@ async fn import_external_work(
         };
 
         let artist_id = if let Some(&existing_aid) = matched_artists.first() {
-            insert_artist_bundle_data_tx(&mut tx, existing_aid, artist_bundle, provider_id).await?;
+            // Names come with an external artist the first time it arrives, as for works above.
+            if !all_artist_external_ids_stored(&mut tx, &artist_bundle.external_ids).await? {
+                insert_artist_bundle_data_tx(&mut tx, existing_aid, artist_bundle, provider_id).await?;
+            }
             if adopt_external {
                 adopt_external_artist_name_tx(&mut tx, existing_aid, artist_bundle, now).await?;
             }
