@@ -3711,7 +3711,7 @@ async fn test_link_external_adopts_external_title_and_artists_for_unverified_wor
         };
 
         // Typed text: the title in other casing, two artists written in one field.
-        let song_id = approve_legacy_song(&mut env, &contrib_tok, "adopt  SONG", Some("adopt artist & guest")).await;
+        let song_id = approve_legacy_song(&mut env, &contrib_tok, "adopt sonng", Some("adopt artist & guest")).await;
         let wid = song_origin_work_id(&env, song_id).await.unwrap();
         let typed = get_work(&env, wid).await;
         // The canonical title and name are not repeated among the names.
@@ -3722,9 +3722,9 @@ async fn test_link_external_adopts_external_title_and_artists_for_unverified_wor
         env.api.set_token(contrib_tok.clone());
         let linked: OriginWorkDetail =
             env.api.post("/origin/work/link_external", &link(wid, "4102")).await.parse_resp::<WorkImportResult>().await.unwrap().imported();
-        // The external entry decides the title; the typed one stays as an alias.
+        // The external entry decides the title; the typed one, a different spelling, stays as an alias.
         assert_eq!(linked.work.canonical_title, "Adopt Song");
-        assert!(linked.names.iter().any(|n| n.name == "adopt  SONG" && !n.is_primary && n.source == "typed"));
+        assert!(linked.names.iter().any(|n| n.name == "adopt sonng" && !n.is_primary && n.source == "typed"));
         // ...and the artists: the typed combination leaves the work and, now empty, is deleted.
         let names: Vec<&str> = linked.work.artists.iter().map(|a| a.canonical_name.as_str()).collect();
         assert_eq!(names, vec!["Adopt Artist", "Adopt Guest"]);
@@ -3746,11 +3746,13 @@ async fn test_link_external_adopts_external_title_and_artists_for_unverified_wor
         let linked: OriginWorkDetail =
             env.api.post("/origin/work/link_external", &link(case_wid, "4103")).await.parse_resp::<WorkImportResult>().await.unwrap().imported();
         assert_eq!(linked.work.canonical_title, "Case Song");
+        // The typed title and artist differ only in case, so neither is kept as an alias.
+        assert!(linked.names.iter().all(|n| n.source != "typed"), "{:?}", linked.names);
         assert_eq!(linked.work.artists.len(), 1);
         assert_eq!(linked.work.artists[0].id, case_artist);
         assert_eq!(linked.work.artists[0].canonical_name, "Case Artist");
         let artist = get_artist(&env, case_artist).await;
-        assert!(artist.names.iter().any(|n| n.name == "case artist" && !n.is_primary && n.source == "typed"));
+        assert!(artist.names.iter().all(|n| n.source != "typed"), "{:?}", artist.names);
 
         // A verified work only gains what it lacks.
         let kept_song = approve_legacy_song(&mut env, &contrib_tok, "kept song", Some("Kept Artist")).await;

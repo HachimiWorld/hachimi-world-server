@@ -192,24 +192,28 @@ async fn adopt_external_work_tx(
     if !artist_ids.is_empty() {
         OriginWorkDao::replace_artists(tx, work.id, &work_artist_links(work.id, artist_ids)).await?;
     }
-    OriginWorkDao::insert_names_ignore(
-        tx,
-        &[OriginWorkName {
-            id: 0,
-            work_id: work.id,
-            locale: None,
-            name: work.canonical_title.clone(),
-            normalized_name: work.normalized_title.clone(),
-            is_primary: false,
-            source: NAME_SOURCE_TYPED.to_string(),
-        }],
-    )
-    .await?;
+    let normalized_title = normalize_origin_key(&bundle.canonical_title);
+    // The typed title stays as an alias unless it only differs from the new one in case or width.
+    if work.normalized_title != normalized_title {
+        OriginWorkDao::insert_names_ignore(
+            tx,
+            &[OriginWorkName {
+                id: 0,
+                work_id: work.id,
+                locale: None,
+                name: work.canonical_title.clone(),
+                normalized_name: work.normalized_title.clone(),
+                is_primary: false,
+                source: NAME_SOURCE_TYPED.to_string(),
+            }],
+        )
+        .await?;
+    }
     OriginWorkDao::update_metadata_by_id(
         &mut **tx,
         work.id,
         &bundle.canonical_title,
-        &normalize_origin_key(&bundle.canonical_title),
+        &normalized_title,
         bundle.default_locale.as_deref().or(work.default_locale.as_deref()),
         bundle.release_year.or(work.release_year),
         bundle.reference_url.as_deref().or(work.reference_url.as_deref()),
@@ -252,6 +256,7 @@ async fn fill_work_from_external_tx(
 
 /// Renames an unverified artist to the external artist it was matched with, keeping the typed name as an
 /// alias. Verified artists, and names that already agree, are left alone.
+/// A typed name that differs only in case or width is replaced without being kept.
 async fn adopt_external_artist_name_tx(
     tx: &mut PgTransaction<'_>,
     artist_id: OriginArtistId,
@@ -264,24 +269,28 @@ async fn adopt_external_artist_name_tx(
     if artist.status != STATUS_UNVERIFIED || artist.canonical_name == bundle.canonical_name {
         return Ok(());
     }
-    OriginArtistDao::insert_names_ignore(
-        tx,
-        &[OriginArtistName {
-            id: 0,
-            artist_id,
-            locale: None,
-            name: artist.canonical_name.clone(),
-            normalized_name: artist.normalized_name.clone(),
-            is_primary: false,
-            source: NAME_SOURCE_TYPED.to_string(),
-        }],
-    )
-    .await?;
+    let normalized_name = normalize_origin_key(&bundle.canonical_name);
+    // As for works: the external spelling wins, and the typed name is kept only if it is a different name.
+    if artist.normalized_name != normalized_name {
+        OriginArtistDao::insert_names_ignore(
+            tx,
+            &[OriginArtistName {
+                id: 0,
+                artist_id,
+                locale: None,
+                name: artist.canonical_name.clone(),
+                normalized_name: artist.normalized_name.clone(),
+                is_primary: false,
+                source: NAME_SOURCE_TYPED.to_string(),
+            }],
+        )
+        .await?;
+    }
     OriginArtistDao::update_metadata_by_id(
         &mut **tx,
         artist_id,
         &bundle.canonical_name,
-        &normalize_origin_key(&bundle.canonical_name),
+        &normalized_name,
         bundle.default_locale.as_deref().or(artist.default_locale.as_deref()),
         false,
         now,
