@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM origin_artist_external_ids WHERE artist_id = ANY($1)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4059d82d15e0fca067c009bee4d9f0a4858e2aec3683c7715a174af534b7ae86"
+}

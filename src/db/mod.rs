@@ -56,6 +56,7 @@ pub mod content_check;
 pub mod comment;
 pub mod content_review;
 pub mod moment;
+pub mod origin;
 
 pub trait CrudDao<'e, E>
 where E: PgExecutor<'e> {

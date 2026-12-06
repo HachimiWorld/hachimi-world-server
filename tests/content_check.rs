@@ -15,7 +15,7 @@ use reqwest::StatusCode;
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 
-const CHECKS_ON: TestOptions = TestOptions { content_check: true };
+const CHECKS_ON: TestOptions = TestOptions { content_check: true, origin_override: None };
 
 async fn update(api: &ApiClient, username: &str, bio: Option<&str>) -> Result<(), String> {
     api.post("/user/update_profile", &UpdateProfileReq {

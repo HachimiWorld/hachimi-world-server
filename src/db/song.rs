@@ -1,3 +1,4 @@
+use crate::db::origin::OriginWorkId;
 use crate::db::CrudDao;
 use chrono::{DateTime, Utc};
 use crate::db::user::UserId;
@@ -84,7 +85,8 @@ macro_rules! query_song_origin_info {
                 origin_song_id as "origin_song_id: _",
                 origin_title,
                 origin_artist,
-                origin_url
+                origin_url,
+                origin_work_id as "origin_work_id: _"
             FROM song_origin_info
             "#
         )
@@ -99,7 +101,8 @@ macro_rules! query_song_origin_info {
                 origin_song_id as "origin_song_id: _",
                 origin_title,
                 origin_artist,
-                origin_url
+                origin_url,
+                origin_work_id as "origin_work_id: _"
             FROM song_origin_info
             "# + $extra,
             $($arg),*
@@ -260,6 +263,12 @@ pub struct Song {
     pub gain: Option<f32>,
 }
 
+/// Values of `song_origin_info.origin_type`.
+/// The original work the song is based on (`origin_info` / `origin_infos`); only these can bind an origin work.
+pub const ORIGIN_TYPE_ORIGINAL: i32 = 0;
+/// The song this one derives from (`derivative_info`).
+pub const ORIGIN_TYPE_DERIVATIVE: i32 = 1;
+
 #[derive(Debug, Clone, FromRow, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct SongOriginInfo {
     pub id: i64,
@@ -269,6 +278,9 @@ pub struct SongOriginInfo {
     pub origin_title: Option<String>,
     pub origin_artist: Option<String>,
     pub origin_url: Option<String>,
+    /// @since 261128
+    #[serde(default)]
+    pub origin_work_id: Option<OriginWorkId>,
 }
 
 #[derive(Debug, Clone, FromRow, Serialize, Deserialize, schemars::JsonSchema)]
@@ -484,13 +496,13 @@ where
     }
 
     async fn list_origin_info_by_song_id(executor: E, song_id: SongId) -> sqlx::Result<Vec<SongOriginInfo>> {
-        query_song_origin_info!("WHERE song_id = $1", song_id as SongId)
+        query_song_origin_info!("WHERE song_id = $1 ORDER BY id ASC", song_id as SongId)
             .fetch_all(executor).await
     }
 
     async fn list_origin_info_by_song_ids(executor: E, song_ids: &[SongId]) -> sqlx::Result<Vec<SongOriginInfo>> {
         if song_ids.is_empty() { return Ok(vec![]); }
-        query_song_origin_info!("WHERE song_id = ANY($1)", song_ids as &[SongId])
+        query_song_origin_info!("WHERE song_id = ANY($1) ORDER BY id ASC", song_ids as &[SongId])
             .fetch_all(executor).await
     }
 
@@ -727,14 +739,16 @@ impl<'e> SongDao {
                     origin_song_id,
                     origin_title,
                     origin_artist,
-                    origin_url
-                ) VALUES ($1, $2, $3, $4, $5, $6)",
+                    origin_url,
+                    origin_work_id
+                ) VALUES ($1, $2, $3, $4, $5, $6, $7)",
                 song_id as SongId,
                 x.origin_type,
                 x.origin_song_id as std::option::Option<SongId>,
                 x.origin_title,
                 x.origin_artist,
-                x.origin_url
+                x.origin_url,
+                x.origin_work_id as std::option::Option<OriginWorkId>
             )
                 .execute(&mut **executor)
                 .await?;

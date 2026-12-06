@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO song_origin_info (\n                    song_id,\n                    origin_type,\n                    origin_song_id,\n                    origin_title,\n                    origin_artist,\n                    origin_url,\n                    origin_work_id\n                ) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int4",
+        "Int8",
+        "Text",
+        "Text",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a0531d199a98298b09927db81d6c38a82629282d87854cc07082b543dde47046"
+}

@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT DISTINCT o.song_id as \"song_id: SongId\"\n            FROM song_origin_info o\n            JOIN origin_work_artists a ON a.work_id = o.origin_work_id\n            WHERE a.artist_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "song_id: SongId",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "song_origin_info",
+            "name": "song_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "4b9c8d22fa68ec209bf9f8e570707f6404e55be25b68de0ad3c495c5a647ff9a"
+}

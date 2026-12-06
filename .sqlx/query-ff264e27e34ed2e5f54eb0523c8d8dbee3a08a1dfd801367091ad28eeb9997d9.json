@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE song_origin_info SET origin_work_id = $2 WHERE origin_work_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ff264e27e34ed2e5f54eb0523c8d8dbee3a08a1dfd801367091ad28eeb9997d9"
+}

@@ -18,6 +18,8 @@ use axum::http::HeaderMap;
 use hachimi_world_server::config::Config;
 use hachimi_world_server::file_hosting::{FileHost, MockFileHost, UploadResult};
 use hachimi_world_server::search::setup_meilisearch_indexes;
+use hachimi_world_server::service::origin::config::OriginCfg;
+use hachimi_world_server::service::origin::external::{OriginExternalEndpoints, OriginExternalRuntime};
 use hachimi_world_server::util::redlock::RedLock;
 use hachimi_world_server::web::result::CommonError;
 use hachimi_world_server::web::state::AppState;
@@ -45,10 +47,12 @@ pub struct TestEnvironment {
 
 
 /// Options for [with_test_environment_with].
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone)]
 pub struct TestOptions {
     /// Check usernames and bios with the example policy and a mock TypeSafe client; see [typesafe].
     pub content_check: bool,
+    /// Optional override for origin external providers & mock HTTP endpoints.
+    pub origin_override: Option<(OriginCfg, OriginExternalEndpoints)>,
 }
 
 /// This is used to start a black-box test environment. It will launch the web server and provide an API client, SQL pool and Redis connection for testing.
@@ -94,15 +98,27 @@ where
         None
     };
 
+    let config = get_test_config();
+    let origin_external = match options.origin_override {
+        Some((cfg, endpoints)) => Arc::new(
+            OriginExternalRuntime::from_cfg_with_endpoints(cfg, endpoints, redis_conn.clone()).unwrap(),
+        ),
+        None => {
+            let origin_cfg = OriginCfg::from_config(&config).unwrap();
+            Arc::new(OriginExternalRuntime::from_cfg(origin_cfg, redis_conn.clone()).unwrap())
+        }
+    };
+
     let app_state = AppState {
         sql_pool: sql_pool,
         file_host: Arc::new(get_test_file_host().await),
         meilisearch: Arc::new(ms_client.clone()),
         redis_conn: redis_conn.clone(),
-        config: Arc::new(get_test_config()),
+        config: Arc::new(config),
         red_lock: RedLock::new(redis_conn).unwrap(),
         bili_client: Arc::new(bilibili::get_mock_bili_client()),
         content_checker,
+        origin_external,
     };
 
     let random_listener = TcpListener::bind("localhost:0").await.unwrap(); // Use OS assigned port to avoid conflicts
