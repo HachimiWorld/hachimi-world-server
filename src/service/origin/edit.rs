@@ -27,6 +27,7 @@ use super::query::{
 };
 use chrono::Utc;
 use itertools::Itertools;
+use std::collections::HashMap;
 use tracing::warn;
 
 fn validate_reference_url(raw: Option<String>) -> ServiceResult<Option<String>, OriginError> {
@@ -56,6 +57,25 @@ fn validate_name_inputs(names: &[NameInput]) -> ServiceResult<(), OriginError> {
         }
     }
     Ok(())
+}
+
+/// Where an entry's current names came from, so an edit that sends a name back unchanged keeps its
+/// `source` (an import's provider, `wikidata`, `merge`, `typed`) instead of turning it into `contributor`.
+/// Keyed like the names' unique index: locale and the name as written.
+struct NameSources(HashMap<(Option<String>, String), String>);
+
+impl NameSources {
+    fn new(existing: impl IntoIterator<Item = (Option<String>, String, String)>) -> Self {
+        Self(existing.into_iter().map(|(locale, name, source)| ((locale, name), source)).collect())
+    }
+
+    /// The source of a name the contributor submitted: the existing one, or `contributor` for a new name.
+    fn source_of(&self, locale: &Option<String>, name: &str) -> String {
+        self.0
+            .get(&(locale.clone(), name.to_string()))
+            .cloned()
+            .unwrap_or_else(|| NAME_SOURCE_CONTRIBUTOR.to_string())
+    }
 }
 
 pub async fn create_artist(
@@ -295,19 +315,26 @@ pub async fn update_work(state: &AppState, input: UpdateWorkInput) -> ServiceRes
     .await?;
 
     if let Some(raw_names) = input.names {
+        let kept_sources = NameSources::new(
+            OriginWorkDao::list_names_by_work_ids(&mut *tx, &[canonical_id])
+                .await?
+                .into_iter()
+                .map(|n| (n.locale, n.name, n.source)),
+        );
         let names: Vec<OriginWorkName> = raw_names
             .into_iter()
             .filter(|n| !n.name.is_blank())
             .map(|n| {
                 let trimmed = n.name.trim().to_string();
+                let locale = n.locale.filter(|l| !l.is_blank());
                 OriginWorkName {
                     id: 0,
                     work_id: canonical_id,
-                    locale: n.locale.filter(|l| !l.is_blank()),
+                    source: kept_sources.source_of(&locale, &trimmed),
+                    locale,
                     normalized_name: normalize_origin_key(&trimmed),
                     name: trimmed,
                     is_primary: n.is_primary,
-                    source: NAME_SOURCE_CONTRIBUTOR.to_string(),
                 }
             })
             .collect();
@@ -381,19 +408,26 @@ pub async fn update_artist(
     .await?;
 
     if let Some(raw_names) = input.names {
+        let kept_sources = NameSources::new(
+            OriginArtistDao::list_names_by_artist_ids(&mut *tx, &[canonical_id])
+                .await?
+                .into_iter()
+                .map(|n| (n.locale, n.name, n.source)),
+        );
         let names: Vec<OriginArtistName> = raw_names
             .into_iter()
             .filter(|n| !n.name.is_blank())
             .map(|n| {
                 let trimmed = n.name.trim().to_string();
+                let locale = n.locale.filter(|l| !l.is_blank());
                 OriginArtistName {
                     id: 0,
                     artist_id: canonical_id,
-                    locale: n.locale.filter(|l| !l.is_blank()),
+                    source: kept_sources.source_of(&locale, &trimmed),
+                    locale,
                     normalized_name: normalize_origin_key(&trimmed),
                     name: trimmed,
                     is_primary: n.is_primary,
-                    source: NAME_SOURCE_CONTRIBUTOR.to_string(),
                 }
             })
             .collect();
@@ -430,6 +464,9 @@ pub async fn merge_works(
     if source_id == canonical_target {
         return Err(ServiceError::BusinessError(OriginError::CannotMergeSelf));
     }
+    let target = OriginWorkDao::get_by_id(&mut *tx, canonical_target)
+        .await?
+        .ok_or(ServiceError::BusinessError(OriginError::NotFound))?;
 
     let source_links = OriginWorkDao::list_artists_by_work_ids(&mut *tx, &[source_id, canonical_target]).await?;
     let affected_artists: Vec<OriginArtistId> = source_links.into_iter().map(|l| l.artist_id).unique().collect();
@@ -437,21 +474,40 @@ pub async fn merge_works(
     SongOriginQueryDao::repoint_song_origin_work(&mut tx, source_id, canonical_target).await?;
     OriginWorkDao::migrate_artists(&mut tx, source_id, canonical_target).await?;
     OriginWorkDao::migrate_external_ids(&mut tx, source_id, canonical_target).await?;
-    OriginWorkDao::migrate_names_as_aliases(&mut tx, source_id, canonical_target).await?;
-    OriginWorkDao::insert_names_ignore(
-        &mut tx,
-        &[OriginWorkName {
+
+    // The source's names and canonical title become aliases of the target, except those that only
+    // repeat the target's own canonical title (merging two same-named entries is the usual case).
+    let mut aliases: Vec<OriginWorkName> = OriginWorkDao::list_names_by_work_ids(&mut *tx, &[source_id])
+        .await?
+        .into_iter()
+        .map(|n| OriginWorkName {
             id: 0,
             work_id: canonical_target,
-            locale: source.default_locale.clone(),
-            name: source.canonical_title.clone(),
-            normalized_name: source.normalized_title.clone(),
             is_primary: false,
-            source: NAME_SOURCE_MERGE.to_string(),
-        }],
-    )
-    .await?;
+            ..n
+        })
+        .collect();
+    aliases.push(OriginWorkName {
+        id: 0,
+        work_id: canonical_target,
+        locale: source.default_locale.clone(),
+        name: source.canonical_title.clone(),
+        normalized_name: source.normalized_title.clone(),
+        is_primary: false,
+        source: NAME_SOURCE_MERGE.to_string(),
+    });
+    aliases.retain(|n| n.normalized_name != target.normalized_title);
+    OriginWorkDao::insert_names_ignore(&mut tx, &aliases).await?;
     OriginWorkDao::mark_merged(&mut *tx, source_id, canonical_target, now).await?;
+
+    // A verified source was vouched for by an import or a contributor; that carries over to the
+    // entry it becomes part of, the same way `verify_work` does.
+    if source.status == STATUS_VERIFIED && target.status == STATUS_UNVERIFIED {
+        OriginWorkDao::update_status_batch(&mut *tx, &[canonical_target], STATUS_UNVERIFIED, STATUS_VERIFIED, now)
+            .await?;
+        OriginArtistDao::update_status_batch(&mut *tx, &affected_artists, STATUS_UNVERIFIED, STATUS_VERIFIED, now)
+            .await?;
+    }
 
     recount_works_and_artists(&mut tx, &[canonical_target], &affected_artists, now).await?;
     let affected_songs = SongOriginQueryDao::list_song_ids_by_work_id(&mut *tx, canonical_target).await?;
@@ -487,24 +543,41 @@ pub async fn merge_artists(
     if source_id == canonical_target {
         return Err(ServiceError::BusinessError(OriginError::CannotMergeSelf));
     }
+    let target = OriginArtistDao::get_by_id(&mut *tx, canonical_target)
+        .await?
+        .ok_or(ServiceError::BusinessError(OriginError::NotFound))?;
 
     OriginWorkDao::repoint_artist(&mut tx, source_id, canonical_target).await?;
     OriginArtistDao::migrate_external_ids(&mut tx, source_id, canonical_target).await?;
-    OriginArtistDao::migrate_names_as_aliases(&mut tx, source_id, canonical_target).await?;
-    OriginArtistDao::insert_names_ignore(
-        &mut tx,
-        &[OriginArtistName {
+
+    // Same as `merge_works`: aliases that only repeat the target's canonical name are left out.
+    let mut aliases: Vec<OriginArtistName> = OriginArtistDao::list_names_by_artist_ids(&mut *tx, &[source_id])
+        .await?
+        .into_iter()
+        .map(|n| OriginArtistName {
             id: 0,
             artist_id: canonical_target,
-            locale: source.default_locale.clone(),
-            name: source.canonical_name.clone(),
-            normalized_name: source.normalized_name.clone(),
             is_primary: false,
-            source: NAME_SOURCE_MERGE.to_string(),
-        }],
-    )
-    .await?;
+            ..n
+        })
+        .collect();
+    aliases.push(OriginArtistName {
+        id: 0,
+        artist_id: canonical_target,
+        locale: source.default_locale.clone(),
+        name: source.canonical_name.clone(),
+        normalized_name: source.normalized_name.clone(),
+        is_primary: false,
+        source: NAME_SOURCE_MERGE.to_string(),
+    });
+    aliases.retain(|n| n.normalized_name != target.normalized_name);
+    OriginArtistDao::insert_names_ignore(&mut tx, &aliases).await?;
     OriginArtistDao::mark_merged(&mut *tx, source_id, canonical_target, now).await?;
+
+    if source.status == STATUS_VERIFIED && target.status == STATUS_UNVERIFIED {
+        OriginArtistDao::update_status_batch(&mut *tx, &[canonical_target], STATUS_UNVERIFIED, STATUS_VERIFIED, now)
+            .await?;
+    }
 
     recount_works_and_artists(&mut tx, &[], &[canonical_target], now).await?;
     let affected_works = OriginWorkDao::list_work_ids_by_artist_id(&mut *tx, canonical_target).await?;

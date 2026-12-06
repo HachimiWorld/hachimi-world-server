@@ -4121,3 +4121,169 @@ async fn test_provider_outage_returns_provider_unavailable() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn test_merge_carries_verification_skips_canonical_aliases_and_edit_keeps_name_source() {
+    with_test_environment(|mut env| async move {
+        let contributor = with_test_contributor_user(&mut env).await;
+        let user = with_new_random_test_user(&mut env).await;
+        let contrib_tok = contributor.token.access_token.clone();
+
+        // Free text makes an unverified work and artist.
+        approve_free_text_song(
+            &mut env,
+            &user.token.access_token,
+            &contrib_tok,
+            0,
+            "Merge Verify Title",
+            Some("Merge Verify Artist"),
+        )
+        .await;
+        env.api.set_token(contrib_tok.clone());
+        let unverified: WorkCursorListResp = env
+            .api
+            .get_query(
+                "/origin/work/list",
+                &ContributorListReq { status: Some(STATUS_UNVERIFIED), cursor: None, limit: Some(50) },
+            )
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+        let free_text_work = unverified
+            .items
+            .into_iter()
+            .find(|w| w.canonical_title == "Merge Verify Title")
+            .expect("free-text work");
+
+        // A contributor's entry with the same title, one alias repeating it and one that does not.
+        let manual: OriginWorkDetail = env
+            .api
+            .post(
+                "/origin/work/create",
+                &WorkCreateReq {
+                    canonical_title: "Merge Verify Title".to_string(),
+                    default_locale: Some("ja".to_string()),
+                    release_year: None,
+                    reference_url: None,
+                    names: vec![
+                        NameInput { locale: Some("en".to_string()), name: "merge verify title".to_string(), is_primary: false },
+                        NameInput { locale: Some("en".to_string()), name: "Merge Verify Alias".to_string(), is_primary: false },
+                    ],
+                    artist_ids: vec![],
+                    artist_names: vec![],
+                },
+            )
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+
+        // Merging the verified entry into the unverified one verifies it and its artists.
+        let merged: OriginWorkDetail = env
+            .api
+            .post(
+                "/origin/work/merge",
+                &WorkMergeReq { source_id: manual.work.id, target_id: free_text_work.id },
+            )
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+        assert_eq!(merged.work.id, free_text_work.id);
+        assert_eq!(merged.work.status, STATUS_VERIFIED);
+        assert!(!merged.work.artists.is_empty());
+        assert!(merged.work.artists.iter().all(|a| a.status == STATUS_VERIFIED), "{:?}", merged.work.artists);
+        // Names that only repeat the target's own title are not added as aliases.
+        assert!(
+            merged.names.iter().all(|n| n.name.to_lowercase() != "merge verify title"),
+            "{:?}",
+            merged.names
+        );
+        assert!(merged.names.iter().any(|n| n.name == "Merge Verify Alias" && n.source == "manual"));
+
+        // An edit that sends the names back keeps their source; a new name is the contributor's.
+        let mut names: Vec<NameInput> = merged
+            .names
+            .iter()
+            .map(|n| NameInput { locale: n.locale.clone(), name: n.name.clone(), is_primary: n.is_primary })
+            .collect();
+        names.push(NameInput { locale: None, name: "Merge Verify New".to_string(), is_primary: false });
+        let updated: OriginWorkDetail = env
+            .api
+            .post(
+                "/origin/work/update",
+                &WorkUpdateReq {
+                    id: merged.work.id,
+                    canonical_title: merged.work.canonical_title.clone(),
+                    default_locale: merged.default_locale.clone(),
+                    release_year: None,
+                    reference_url: None,
+                    names: Some(names),
+                    artist_ids: None,
+                },
+            )
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+        assert!(updated.names.iter().any(|n| n.name == "Merge Verify Alias" && n.source == "manual"), "{:?}", updated.names);
+        assert!(updated.names.iter().any(|n| n.name == "Merge Verify New" && n.source == "contributor"));
+
+        // Same for artists: a verified namesake merged into a free-text artist.
+        let user2 = with_new_random_test_user(&mut env).await;
+        approve_free_text_song(
+            &mut env,
+            &user2.token.access_token,
+            &contrib_tok,
+            0,
+            "Merge Verify Other Title",
+            Some("Merge Verify Artist Two"),
+        )
+        .await;
+        env.api.set_token(contrib_tok.clone());
+        let unverified_artists: ArtistCursorListResp = env
+            .api
+            .get_query(
+                "/origin/artist/list",
+                &ContributorListReq { status: Some(STATUS_UNVERIFIED), cursor: None, limit: Some(50) },
+            )
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+        let free_text_artist = unverified_artists
+            .items
+            .into_iter()
+            .find(|a| a.canonical_name == "Merge Verify Artist Two")
+            .expect("free-text artist");
+        let manual_artist: OriginArtistDetail = env
+            .api
+            .post(
+                "/origin/artist/create",
+                &ArtistCreateReq {
+                    canonical_name: "Merge Verify Artist Two".to_string(),
+                    default_locale: None,
+                    names: vec![],
+                },
+            )
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+        let merged_artist: OriginArtistDetail = env
+            .api
+            .post(
+                "/origin/artist/merge",
+                &ArtistMergeReq { source_id: manual_artist.artist.id, target_id: free_text_artist.id },
+            )
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+        assert_eq!(merged_artist.artist.id, free_text_artist.id);
+        assert_eq!(merged_artist.artist.status, STATUS_VERIFIED);
+        assert!(merged_artist.names.is_empty(), "{:?}", merged_artist.names);
+    })
+    .await;
+}

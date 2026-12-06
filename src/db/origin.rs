@@ -649,25 +649,6 @@ impl<'e> OriginArtistDao {
         Self::insert_names_ignore(tx, names).await
     }
 
-    pub async fn migrate_names_as_aliases(
-        tx: &mut PgTransaction<'e>,
-        source_id: OriginArtistId,
-        target_id: OriginArtistId,
-    ) -> sqlx::Result<()> {
-        sqlx::query!(
-            "INSERT INTO origin_artist_names (artist_id, locale, name, normalized_name, is_primary, source)
-            SELECT $2, locale, name, normalized_name, FALSE, source
-            FROM origin_artist_names
-            WHERE artist_id = $1
-            ON CONFLICT DO NOTHING",
-            source_id as OriginArtistId,
-            target_id as OriginArtistId,
-        )
-        .execute(&mut **tx)
-        .await?;
-        Ok(())
-    }
-
     pub async fn find_external_ids_by_pairs(
         executor: impl PgExecutor<'e>,
         providers: &[String],
@@ -1083,25 +1064,6 @@ impl<'e> OriginWorkDao {
             .execute(&mut **tx)
             .await?;
         Self::insert_names_ignore(tx, names).await
-    }
-
-    pub async fn migrate_names_as_aliases(
-        tx: &mut PgTransaction<'e>,
-        source_id: OriginWorkId,
-        target_id: OriginWorkId,
-    ) -> sqlx::Result<()> {
-        sqlx::query!(
-            "INSERT INTO origin_work_names (work_id, locale, name, normalized_name, is_primary, source)
-            SELECT $2, locale, name, normalized_name, FALSE, source
-            FROM origin_work_names
-            WHERE work_id = $1
-            ON CONFLICT DO NOTHING",
-            source_id as OriginWorkId,
-            target_id as OriginWorkId,
-        )
-        .execute(&mut **tx)
-        .await?;
-        Ok(())
     }
 
     pub async fn list_artists_by_work_ids(
