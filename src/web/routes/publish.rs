@@ -310,6 +310,10 @@ async fn build_internal_review_data(
     if let Some(ref derivative) = creation_info.derivative_info {
         all_origin_items.push(derivative.clone());
     }
+    // Only an original-work origin cites an origin work; a derivative source cites a song.
+    if all_origin_items.iter().any(|x| x.origin_type != ORIGIN_TYPE_ORIGINAL && x.origin_work_id.is_some()) {
+        err!("invalid_origin_info", "Only original-work origins may set origin_work_id");
+    }
 
     // Read-only legacy match at submit/modify time (never creates DB records before approval)
     for item in &mut all_origin_items {

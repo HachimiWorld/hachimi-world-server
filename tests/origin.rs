@@ -975,6 +975,26 @@ async fn test_manual_create_search_detail_and_auto_verify_on_publish() {
             origin_infos: None,
             derivative_info: None,
         };
+
+        // A derivative source cites a song, never an origin work.
+        let mut bad = req.clone();
+        bad.creation_info = CreationInfo {
+            creation_type: 2,
+            origin_info: None,
+            origin_infos: None,
+            derivative_info: Some(CreationTypeInfo {
+                song_display_id: None,
+                origin_work_id: Some(work.work.id),
+                origin_work: None,
+                title: Some("Some derivative".to_string()),
+                artist: None,
+                url: None,
+                origin_type: 1,
+            }),
+        };
+        let err = env.api.post("/publish/publish", &bad).await.parse_resp::<PublishResp>().await.unwrap_err();
+        assert_eq!(err.code, "invalid_origin_info");
+
         let pub_resp: PublishResp = env
             .api
             .post("/publish/publish", &req)
