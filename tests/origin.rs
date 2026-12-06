@@ -881,7 +881,7 @@ async fn wait_for_song_search_hit(
 }
 
 #[tokio::test]
-async fn test_manual_create_search_detail_and_auto_verify_on_publish() {
+async fn test_manual_create_search_detail_and_publish() {
     with_test_environment(|mut env| async move {
         let uploader = with_new_random_test_user(&mut env).await;
         let contributor = with_test_contributor_user(&mut env).await;
@@ -892,7 +892,7 @@ async fn test_manual_create_search_detail_and_auto_verify_on_publish() {
         let artist_alias_ja = format!("KurousaAlias{unique}");
         let work_alias_en = format!("SenbonAlias{unique}");
 
-        // Create unverified origin artist manually
+        // A contributor vouches for what they create, so manual entries start verified.
         let artist: OriginArtistDetail = env
             .api
             .post(
@@ -910,11 +910,11 @@ async fn test_manual_create_search_detail_and_auto_verify_on_publish() {
             .parse_resp()
             .await
             .unwrap();
-        assert_eq!(artist.artist.status, STATUS_UNVERIFIED);
+        assert_eq!(artist.artist.status, STATUS_VERIFIED);
         assert_eq!(artist.artist.display_name, "黑兔P");
         assert_eq!(artist.artist.song_count, 0);
 
-        // Create unverified origin work manually with both artist_ids and inline artist_names
+        // Create a work with both artist_ids and inline artist_names
         let work: OriginWorkDetail = env
             .api
             .post(
@@ -936,9 +936,10 @@ async fn test_manual_create_search_detail_and_auto_verify_on_publish() {
             .parse_resp()
             .await
             .unwrap();
-        assert_eq!(work.work.status, STATUS_UNVERIFIED);
+        assert_eq!(work.work.status, STATUS_VERIFIED);
         assert_eq!(work.work.display_title, "千本樱");
         assert_eq!(work.work.artists.len(), 2);
+        assert!(work.work.artists.iter().all(|a| a.status == STATUS_VERIFIED));
 
         let artist_works: WorkCursorListResp = env
             .api
@@ -1018,7 +1019,7 @@ async fn test_manual_create_search_detail_and_auto_verify_on_publish() {
         .await;
         env.api.clear_token();
 
-        // Approving auto-verifies both work and artist and increments song_count
+        // Approving increments song_count
         let work_after: OriginWorkDetail = env
             .api
             .get_query("/origin/work/detail", &WorkIdReq { id: work.work.id })
@@ -3572,8 +3573,8 @@ async fn test_link_external_binds_existing_work_and_rejects_conflict() {
         let linked: OriginWorkDetail =
             env.api.post("/origin/work/link_external", &link_req).await.parse_resp().await.unwrap();
         assert_eq!(linked.work.id, wid);
-        // Status is left to /verify
-        assert_eq!(linked.work.status, STATUS_UNVERIFIED);
+        // The external entry vouches for the work
+        assert_eq!(linked.work.status, STATUS_VERIFIED);
         // The external artist joins the existing same-named artist
         assert_eq!(linked.work.artists.len(), 1);
         assert_eq!(linked.work.artists[0].id, fallback_artist);
@@ -3638,8 +3639,8 @@ async fn test_link_external_adopts_external_title_and_artists_for_unverified_wor
             env.api.get_query("/origin/artist/detail", &ArtistIdReq { id: typed_artist }).await,
         )
         .await;
-        // Still unverified, and the song keeps its work.
-        assert_eq!(linked.work.status, STATUS_UNVERIFIED);
+        // Now verified, and the song keeps its work.
+        assert_eq!(linked.work.status, STATUS_VERIFIED);
         assert_eq!(linked.work.song_count, 1);
         assert_eq!(song_origin_work_id(&env, song_id).await, Some(wid));
 
@@ -3765,7 +3766,7 @@ async fn test_editing_work_artists_deletes_only_empty_unverified_artists() {
 }
 
 #[tokio::test]
-async fn test_legacy_fallback_leaves_ambiguous_names_unbound() {
+async fn test_free_text_leaves_ambiguous_names_unbound() {
     with_test_environment(|mut env| async move {
         let contributor = with_test_contributor_user(&mut env).await;
         let contrib_tok = contributor.token.access_token.clone();
@@ -3858,7 +3859,7 @@ async fn test_legacy_fallback_leaves_ambiguous_names_unbound() {
 }
 
 #[tokio::test]
-async fn test_legacy_fallback_entries_are_not_verified_by_later_matches() {
+async fn test_free_text_entries_are_not_verified_by_later_matches() {
     with_test_environment(|mut env| async move {
         let contributor = with_test_contributor_user(&mut env).await;
         let contrib_tok = contributor.token.access_token.clone();
@@ -4003,38 +4004,57 @@ async fn test_search_ranks_verified_first_and_hides_empty_unverified() {
         let unique = uuid::Uuid::new_v4().simple().to_string();
         let word = format!("Rank{unique}");
 
-        // An unverified work with one public song, from the legacy fallback.
+        // An unverified work with one public song, from the free-text fallback.
         let sid = approve_legacy_song(&mut env, &contrib_tok, &format!("{word} Fallback"), Some(&format!("{word} Artist A"))).await;
         let with_song = song_origin_work_id(&env, sid).await.unwrap();
 
+        // An unverified work whose only song is hidden: no public songs, so search hides it.
+        let hidden_sid =
+            approve_legacy_song(&mut env, &contrib_tok, &format!("{word} Empty"), Some(&format!("{word} Artist B"))).await;
+        let empty_unverified = song_origin_work_id(&env, hidden_sid).await.unwrap();
+        let mut tx = env.pool.begin().await.unwrap();
+        hachimi_world_server::service::song::set_hidden(&mut tx, hidden_sid, true).await.unwrap().unwrap();
+        tx.commit().await.unwrap();
+
         env.api.set_token(contrib_tok.clone());
-        let create_work = |title: String| {
-            let api = &env.api;
-            async move {
-                let w: OriginWorkDetail = api
-                    .post(
-                        "/origin/work/create",
-                        &WorkCreateReq {
-                            canonical_title: title,
-                            default_locale: None,
-                            release_year: None,
-                            reference_url: None,
-                            names: vec![],
-                            artist_ids: vec![],
-                            artist_names: vec![],
-                        },
-                    )
-                    .await
-                    .parse_resp()
-                    .await
-                    .unwrap();
-                w.work.id
-            }
-        };
-        // An unverified work with no songs, then a verified one with no songs.
-        let empty_unverified = create_work(format!("{word} Empty")).await;
-        let verified = create_work(format!("{word} Checked")).await;
-        assert_is_ok(env.api.post("/origin/work/verify", &WorkIdReq { id: verified }).await).await;
+        // Touching the work re-indexes it with its new song_count.
+        assert_is_ok(
+            env.api
+                .post(
+                    "/origin/work/update",
+                    &WorkUpdateReq {
+                        id: empty_unverified,
+                        canonical_title: format!("{word} Empty"),
+                        default_locale: None,
+                        release_year: None,
+                        reference_url: None,
+                        names: None,
+                        artist_ids: None,
+                    },
+                )
+                .await,
+        )
+        .await;
+        // A work a contributor created: verified, though it has no songs.
+        let verified: OriginWorkDetail = env
+            .api
+            .post(
+                "/origin/work/create",
+                &WorkCreateReq {
+                    canonical_title: format!("{word} Checked"),
+                    default_locale: None,
+                    release_year: None,
+                    reference_url: None,
+                    names: vec![],
+                    artist_ids: vec![],
+                    artist_names: vec![],
+                },
+            )
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+        let verified = verified.work.id;
 
         // Index tasks run in order, so once the verified work shows up the earlier ones are indexed too.
         let hits = wait_for_work_search_hit(&env, &word, verified).await;
@@ -4055,8 +4075,8 @@ async fn test_search_ranks_verified_first_and_hides_empty_unverified() {
         let pos = |id: OriginWorkId| queue.items.iter().position(|w| w.id == id).unwrap();
         assert!(pos(with_song) < pos(empty_unverified));
 
-        assert_eq!(get_work(&env, with_song).await.created_via, "legacy_fallback");
-        assert_eq!(get_work(&env, empty_unverified).await.created_via, "manual");
+        assert_eq!(get_work(&env, with_song).await.created_via, "free_text");
+        assert_eq!(get_work(&env, verified).await.created_via, "manual");
     })
     .await;
 }

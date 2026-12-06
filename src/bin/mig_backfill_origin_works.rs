@@ -1,6 +1,6 @@
 //! Binds eligible public legacy `song_origin_info` rows (`origin_work_id IS NULL`, `origin_type = 0`,
 //! non-hidden, non-private, with non-empty title and artist) to origin works. Rows are clustered by
-//! normalized (title, artist); each cluster goes through the same matching as the legacy fallback: an
+//! normalized (title, artist); each cluster goes through the same matching as the free-text fallback: an
 //! existing work is reused, ambiguous names are left unbound, and only text matching nothing creates
 //! works and artists (`created_via = backfill`). Then `song_count` is recalculated and Meilisearch updated.
 //!

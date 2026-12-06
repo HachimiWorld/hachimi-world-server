@@ -315,14 +315,14 @@ async fn build_internal_review_data(
         err!("invalid_origin_info", "Only original-work origins may set origin_work_id");
     }
 
-    // Read-only legacy match at submit/modify time (never creates DB records before approval)
+    // Read-only free-text match at submit/modify time (never creates DB records before approval)
     for item in &mut all_origin_items {
         if item.origin_type == ORIGIN_TYPE_ORIGINAL
             && item.song_display_id.is_none()
             && item.origin_work_id.is_none()
             && item.title.as_deref().is_some_and(|t| !t.trim().is_empty())
         {
-            item.origin_work_id = service::origin::match_legacy_origin_readonly(
+            item.origin_work_id = service::origin::match_free_text_origin_readonly(
                 sql_pool,
                 item.title.as_deref(),
                 item.artist.as_deref(),

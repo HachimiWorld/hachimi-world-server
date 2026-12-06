@@ -18,8 +18,8 @@ pub use edit::{
 };
 pub use error::OriginError;
 pub use free_text::{
-    FreeTextOriginPolicy, FreeTextResolution, LEGACY_FALLBACK_POLICY, clean_free_text_artist, clean_free_text_title,
-    free_text_origin_lock_keys, match_legacy_origin_readonly, resolve_free_text_origin_tx,
+    FreeTextOriginPolicy, FreeTextResolution, FREE_TEXT_POLICY, clean_free_text_artist, clean_free_text_title,
+    free_text_origin_lock_keys, match_free_text_origin_readonly, resolve_free_text_origin_tx,
 };
 pub use import::{import_work, link_external_work, search_external};
 pub use model::{

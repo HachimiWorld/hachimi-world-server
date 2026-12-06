@@ -3,7 +3,7 @@
 
 use crate::db::origin::{
     OriginArtist, OriginArtistDao, OriginArtistId, OriginWork, OriginWorkArtist, OriginWorkDao, OriginWorkId,
-    SongOriginQueryDao, CREATED_VIA_LEGACY_FALLBACK, CREATED_VIA_MANUAL, STATUS_UNVERIFIED,
+    SongOriginQueryDao, CREATED_VIA_FREE_TEXT, CREATED_VIA_MANUAL, STATUS_UNVERIFIED, STATUS_VERIFIED,
 };
 use crate::db::song::{SongOriginInfo, ORIGIN_TYPE_ORIGINAL};
 use super::{
@@ -74,17 +74,20 @@ pub struct FreeTextOriginPolicy {
     pub create_artistless: bool,
 }
 
-/// Legacy clients' free text, resolved when the song is approved. Created entries wait for a contributor.
-pub const LEGACY_FALLBACK_POLICY: FreeTextOriginPolicy = FreeTextOriginPolicy {
+/// Free text from a song's origins (a legacy client's, or a new client's manual entry), resolved when the song
+/// is approved. Nobody vouches for the entries it creates, so they stay unverified until a contributor
+/// verifies them or links them to an external entry.
+pub const FREE_TEXT_POLICY: FreeTextOriginPolicy = FreeTextOriginPolicy {
     new_status: STATUS_UNVERIFIED,
-    created_via: CREATED_VIA_LEGACY_FALLBACK,
+    created_via: CREATED_VIA_FREE_TEXT,
     default_locale: None,
     create_artistless: true,
 };
 
-/// Artists a contributor names while creating a work, when no existing artist has that name.
+/// Artists a contributor names while creating a work, when no existing artist has that name. The
+/// contributor vouches for them, so they start verified.
 pub(super) const INLINE_ARTIST_POLICY: FreeTextOriginPolicy = FreeTextOriginPolicy {
-    new_status: STATUS_UNVERIFIED,
+    new_status: STATUS_VERIFIED,
     created_via: CREATED_VIA_MANUAL,
     default_locale: None,
     create_artistless: true,
@@ -172,7 +175,7 @@ async fn match_free_text_origin(
 }
 
 /// Read-only match of a legacy client's free text at submit / modify time. Never creates anything.
-pub async fn match_legacy_origin_readonly(
+pub async fn match_free_text_origin_readonly(
     pool: &PgPool,
     title: Option<&str>,
     artist: Option<&str>,
@@ -193,9 +196,9 @@ pub async fn match_legacy_origin_readonly(
 pub fn free_text_origin_lock_keys(title: &str, artist: Option<&str>) -> Vec<i64> {
     let title_key = clean_free_text_title(title).map(normalize_origin_key).unwrap_or_default();
     let artist_key = artist.and_then(clean_free_text_artist).map(normalize_origin_key).unwrap_or_default();
-    let mut keys = vec![ext_id_advisory_key("legacy_work", &artist_key, &title_key)];
+    let mut keys = vec![ext_id_advisory_key("free_text_work", &artist_key, &title_key)];
     if !artist_key.is_empty() {
-        keys.push(ext_id_advisory_key("legacy_artist", "name", &artist_key));
+        keys.push(ext_id_advisory_key("free_text_artist", "name", &artist_key));
     }
     keys
 }
@@ -306,9 +309,9 @@ pub(super) async fn insert_artist_tx(
     Ok(id)
 }
 
-/// Approval step for legacy clients: binds each unbound free-text origin with [`LEGACY_FALLBACK_POLICY`].
+/// Approval step: binds each unbound free-text origin with [`FREE_TEXT_POLICY`].
 /// The works and artists it creates are linked to the origins, so the caller's recount covers them.
-pub(super) async fn resolve_or_create_legacy_origins_tx(
+pub(super) async fn resolve_or_create_free_text_origins_tx(
     tx: &mut PgTransaction<'_>,
     origins: &mut [SongOriginInfo],
 ) -> anyhow::Result<()> {
@@ -352,7 +355,7 @@ pub(super) async fn resolve_or_create_legacy_origins_tx(
             o.origin_title.as_deref().unwrap_or_default(),
             o.origin_artist.as_deref(),
             o.origin_url.as_deref(),
-            &LEGACY_FALLBACK_POLICY,
+            &FREE_TEXT_POLICY,
             now,
         )
         .await?;

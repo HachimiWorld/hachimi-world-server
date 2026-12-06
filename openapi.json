@@ -14770,7 +14770,7 @@
         "type": "object",
         "properties": {
           "created_via": {
-            "description": "How the entry was first created: `import`, `manual`, `legacy_fallback` or `backfill`. @since 261204",
+            "description": "How the entry was first created: `import`, `manual`, `free_text` or `backfill`. @since 261204",
             "type": "string"
           },
           "default_locale": {

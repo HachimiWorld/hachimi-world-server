@@ -385,9 +385,9 @@ async fn import_external_work(
         }
         None => None,
     };
-    // An unverified work holds only what someone typed (a legacy fallback, the backfill or a user's own
-    // entry), so the external entry it lands on decides its title and artists; a verified work only gains
-    // what it lacks.
+    // An unverified work holds only what someone typed (the free-text fallback or the backfill), so the
+    // external entry it lands on decides its title and artists, and vouches for it: it becomes verified. A
+    // verified work only gains what it lacks.
     let adopt_external = existing_work.as_ref().is_some_and(|w| w.status == STATUS_UNVERIFIED);
     let (previous_artists, existing_work_artists) = match &existing_work {
         Some(work) => {
@@ -467,6 +467,9 @@ async fn import_external_work(
         } else {
             fill_work_from_external_tx(&mut tx, work, &bundle, &artist_ids, now).await?;
         }
+        // The external entry vouches for the work and for every artist it brought or matched.
+        OriginWorkDao::update_status_batch(&mut *tx, &[work.id], STATUS_UNVERIFIED, STATUS_VERIFIED, now).await?;
+        OriginArtistDao::update_status_batch(&mut *tx, &artist_ids, STATUS_UNVERIFIED, STATUS_VERIFIED, now).await?;
         // Artists the work gained or lost change their derived counts.
         let touched: Vec<OriginArtistId> =
             previous_artists.iter().chain(artist_ids.iter()).copied().unique().collect();

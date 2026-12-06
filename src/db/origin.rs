@@ -20,7 +20,7 @@ pub const STATUS_MERGED: i16 = 2;
 /// Values of `origin_works.created_via` / `origin_artists.created_via`.
 pub const CREATED_VIA_IMPORT: &str = "import";
 pub const CREATED_VIA_MANUAL: &str = "manual";
-pub const CREATED_VIA_LEGACY_FALLBACK: &str = "legacy_fallback";
+pub const CREATED_VIA_FREE_TEXT: &str = "free_text";
 pub const CREATED_VIA_BACKFILL: &str = "backfill";
 
 macro_rules! query_origin_artists {

@@ -62,8 +62,8 @@ pub struct BackfillPlan {
     pub skipped: Vec<BackfillSkippedRow>,
 }
 
-/// Backfilled rows are text users typed, like the legacy fallback's, so new entries start unverified and
-/// only a contributor verifies them; later approvals do not (see `approval_may_verify`).
+/// Backfilled rows are text users typed, like [`FREE_TEXT_POLICY`]'s, so new entries start unverified until a
+/// contributor verifies them or links them to an external entry.
 pub const BACKFILL_POLICY: FreeTextOriginPolicy = FreeTextOriginPolicy {
     new_status: STATUS_UNVERIFIED,
     created_via: CREATED_VIA_BACKFILL,
