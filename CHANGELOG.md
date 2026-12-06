@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Importing from MusicBrainz failed with `provider_unavailable` whenever one lookup got a 503 or timed out. Every MusicBrainz request, lookups included, now retries a 503 or a timeout twice (after 1.5 s and 3 s) instead of only search retrying a 503 once
+
 ## 261206
 
 ### New
