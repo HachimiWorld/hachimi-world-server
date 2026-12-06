@@ -8,7 +8,6 @@ use crate::db::origin::{
 use crate::db::song::{SongOriginInfo, ORIGIN_TYPE_ORIGINAL};
 use super::{
     ORIGIN_MERGE_LOCK_KEY, ext_id_advisory_key, normalize_origin_key, pick_unique_artist_id, pick_unique_work_id,
-    truncate_chars,
 };
 use super::query::find_all_existing_works_by_external_ids_conn;
 use chrono::Utc;
@@ -30,18 +29,31 @@ const TITLE_WRAPPERS: &[(char, char)] = &[
     ('\'', '\''),
 ];
 
+/// Longest canonical title or name an entry stores, in characters.
+const MAX_NAME_CHARS: usize = 255;
+
 fn is_placeholder_name(text: &str) -> bool {
     !text.chars().any(char::is_alphanumeric) || PLACEHOLDER_NAMES.contains(&normalize_origin_key(text).as_str())
 }
 
 /// A typed origin title as an entry title: trimmed, with wrapping marks removed while they wrap the
-/// whole of it (《千本桜》 → 千本桜, but not 《A》与《B》). `None` when nothing or only a placeholder is left.
+/// whole of it (《千本桜》 → 千本桜, but not 《A》与《B》), and cut to what an entry stores, so the text
+/// matches the entry it creates. `None` when nothing or only a placeholder is left.
 pub fn clean_free_text_title(raw: &str) -> Option<&str> {
     let mut title = raw.trim();
     while let Some(inner) = strip_title_wrapper(title) {
         title = inner;
     }
+    let title = cut_to_entry_length(title);
     (!is_placeholder_name(title)).then_some(title)
+}
+
+/// `text` cut to [`MAX_NAME_CHARS`] characters, without trailing whitespace left by the cut.
+fn cut_to_entry_length(text: &str) -> &str {
+    match text.char_indices().nth(MAX_NAME_CHARS) {
+        Some((end, _)) => text[..end].trim_end(),
+        None => text,
+    }
 }
 
 /// The title inside one pair of [`TITLE_WRAPPERS`], when that pair wraps the whole title.
@@ -53,10 +65,11 @@ fn strip_title_wrapper(title: &str) -> Option<&str> {
     })
 }
 
-/// A typed origin artist as an artist name: trimmed, and `None` when it only says there is none
-/// ("N/A", "未知", "-"), so the text is treated as having no artist instead of creating one by that name.
+/// A typed origin artist as an artist name: trimmed and cut like a title, and `None` when it only says
+/// there is none ("N/A", "未知", "-"), so the text is treated as having no artist instead of creating one
+/// by that name.
 pub fn clean_free_text_artist(raw: &str) -> Option<&str> {
-    let artist = raw.trim();
+    let artist = cut_to_entry_length(raw.trim());
     (!is_placeholder_name(artist)).then_some(artist)
 }
 
@@ -235,14 +248,14 @@ pub async fn resolve_free_text_origin_tx(
     let artist_id = match (existing_artist, artist) {
         (Some(id), _) => Some(id),
         (None, Some(name)) => {
-            let id = insert_artist_tx(tx, &truncate_chars(name, 255), policy, now).await?;
+            let id = insert_artist_tx(tx, name, policy, now).await?;
             created_artist = Some(id);
             Some(id)
         }
         (None, None) => None,
     };
 
-    let canonical_title = truncate_chars(title, 255);
+    let canonical_title = title.to_string();
     let normalized_title = normalize_origin_key(&canonical_title);
     let reference_url = url
         .filter(|u| u.starts_with("https://") && u.chars().count() <= 500)
@@ -388,5 +401,15 @@ mod free_text_tests {
         }
         assert_eq!(clean_free_text_artist(" Alan Walker "), Some("Alan Walker"));
         assert_eq!(clean_free_text_artist("NA-Project"), Some("NA-Project"));
+    }
+
+    #[test]
+    fn long_text_is_cut_to_what_an_entry_stores() {
+        let long = format!("{} {}", "あ".repeat(254), "い".repeat(10));
+        let title = clean_free_text_title(&long).unwrap();
+        assert_eq!(title, "あ".repeat(254));
+        assert_eq!(clean_free_text_title(title), Some(title));
+        assert_eq!(clean_free_text_artist(&long), Some(title));
+        assert_eq!(clean_free_text_title(&"x".repeat(255)), Some("x".repeat(255).as_str()));
     }
 }
