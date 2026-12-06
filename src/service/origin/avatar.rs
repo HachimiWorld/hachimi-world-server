@@ -1,8 +1,13 @@
-use crate::db::origin::{OriginArtistDao, OriginArtistId, OriginArtistName, OriginWorkDao};
+use crate::db::origin::{
+    OriginArtist, OriginArtistDao, OriginArtistId, OriginArtistName, OriginWorkDao, SongOriginQueryDao,
+};
 use crate::service::upload::{scale_down_to_webp, ResizeType};
 use crate::web::state::AppState;
+use super::ORIGIN_MERGE_LOCK_KEY;
+use super::query::resolve_canonical_artist_id_conn;
 use chrono::Utc;
 use redis::AsyncCommands;
+use sqlx::PgTransaction;
 use tracing::{info, warn};
 
 /// Strictly allows CC0, Public Domain, CC BY, and CC BY-SA licenses.
@@ -69,6 +74,20 @@ pub fn spawn_artist_enrichment(state: AppState, artist_id: OriginArtistId, qid: 
     });
 }
 
+/// Holds the shared `ORIGIN_MERGE_LOCK_KEY` and a row lock on the entry `artist_id` now is, following merges.
+/// `None` when the artist is gone (deleted as an empty entry).
+async fn lock_current_artist(
+    tx: &mut PgTransaction<'_>,
+    artist_id: OriginArtistId,
+) -> anyhow::Result<Option<OriginArtist>> {
+    SongOriginQueryDao::advisory_xact_lock_shared(tx, ORIGIN_MERGE_LOCK_KEY).await?;
+    let Some(current_id) = resolve_canonical_artist_id_conn(&mut **tx, artist_id).await? else {
+        return Ok(None);
+    };
+    OriginArtistDao::lock_by_ids(tx, &[current_id]).await?;
+    Ok(OriginArtistDao::get_by_id(&mut **tx, current_id).await?)
+}
+
 pub async fn enrich_artist_from_wikidata(
     state: &AppState,
     artist_id: OriginArtistId,
@@ -95,28 +114,31 @@ pub async fn enrich_artist_from_wikidata(
         return Ok(());
     };
 
-    if !summary.labels.is_empty() {
-        let mut tx = state.sql_pool.begin().await?;
-        let names: Vec<OriginArtistName> = summary
-            .labels
-            .iter()
-            .map(|(locale, value)| OriginArtistName {
-                id: 0,
-                artist_id,
-                locale: Some(locale.clone()),
-                name: value.clone(),
-                normalized_name: super::normalize_origin_key(value),
-                is_primary: true,
-                source: super::NAME_SOURCE_WIKIDATA.to_string(),
-            })
-            .collect();
-        OriginArtistDao::insert_names_ignore(&mut tx, &names).await?;
-        tx.commit().await?;
-    }
+    // The import that asked for this ran a while ago; write to whatever entry the artist is now.
+    let mut tx = state.sql_pool.begin().await?;
+    let Some(artist) = lock_current_artist(&mut tx, artist_id).await? else {
+        return Ok(());
+    };
+    // Labels become each locale's primary name, except those that only repeat the canonical name.
+    let names: Vec<OriginArtistName> = summary
+        .labels
+        .iter()
+        .map(|(locale, value)| OriginArtistName {
+            id: 0,
+            artist_id: artist.id,
+            locale: Some(locale.clone()),
+            name: value.clone(),
+            normalized_name: super::normalize_origin_key(value),
+            is_primary: true,
+            source: super::NAME_SOURCE_WIKIDATA.to_string(),
+        })
+        .filter(|n| n.normalized_name != artist.normalized_name)
+        .collect();
+    OriginArtistDao::insert_names_ignore(&mut tx, &names).await?;
+    tx.commit().await?;
+    let mut artist_id = artist.id;
 
-    let artist = OriginArtistDao::get_by_id(&state.sql_pool, artist_id).await?;
-    let needs_avatar = artist.as_ref().is_some_and(|a| a.avatar_url.is_none());
-    if needs_avatar && let Some(ref filename) = summary.p18_filename {
+    if artist.avatar_url.is_none() && let Some(ref filename) = summary.p18_filename {
         if let Some(info) = state
             .origin_external
             .commons_client
@@ -146,16 +168,25 @@ pub async fn enrich_artist_from_wikidata(
                     (None, Some(c)) => Some(format!("{c} via Wikimedia Commons")),
                     (None, None) => Some("Wikimedia Commons".to_string()),
                 };
-                OriginArtistDao::update_avatar(
-                    &state.sql_pool,
-                    artist_id,
-                    Some(&upload_res.public_url),
-                    license.as_deref(),
-                    attribution.as_deref(),
-                    Utc::now(),
-                )
-                .await?;
-                info!(artist_id = artist_id.0, qid, "Uploaded CC artist avatar to R2");
+                // The download took a while too: look the artist up again, and keep an avatar set meanwhile.
+                let mut tx = state.sql_pool.begin().await?;
+                let Some(artist) = lock_current_artist(&mut tx, artist_id).await? else {
+                    return Ok(());
+                };
+                artist_id = artist.id;
+                if artist.avatar_url.is_none() {
+                    OriginArtistDao::update_avatar(
+                        &mut *tx,
+                        artist_id,
+                        Some(&upload_res.public_url),
+                        license.as_deref(),
+                        attribution.as_deref(),
+                        Utc::now(),
+                    )
+                    .await?;
+                    info!(artist_id = artist_id.0, qid, "Uploaded CC artist avatar to R2");
+                }
+                tx.commit().await?;
             } else {
                 info!(
                     artist_id = artist_id.0,

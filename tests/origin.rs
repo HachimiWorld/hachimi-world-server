@@ -1471,6 +1471,55 @@ async fn test_external_import_dedup_and_wikidata_avatar_enrichment() {
         assert!(enriched_artist.artist.avatar_url.unwrap().ends_with(".webp"));
         assert_eq!(enriched_artist.avatar_license.as_deref(), Some("CC BY-SA 4.0"));
         assert!(enriched_artist.avatar_attribution.unwrap().contains("MockPhotographer"));
+        // The ja label repeats the canonical name 黒うさP and is not stored; the zh-cn one is.
+        assert!(enriched_artist.names.iter().all(|n| n.name != "黒うさP"), "{:?}", enriched_artist.names);
+        assert!(enriched_artist.names.iter().any(|n| n.name == "黑兔P" && n.source == "wikidata"));
+
+        // A contributor clears the avatar and the names; importing the same artist again, even once the
+        // 24-hour dedup is over, does not enrich it again.
+        let contributor = with_test_contributor_user(&mut env).await;
+        env.api.set_token(contributor.token.access_token.clone());
+        let _: OriginArtistDetail = env
+            .api
+            .post(
+                "/origin/artist/update",
+                &ArtistUpdateReq {
+                    id: mb_artist_id,
+                    canonical_name: enriched_artist.artist.canonical_name.clone(),
+                    default_locale: enriched_artist.default_locale.clone(),
+                    names: Some(vec![]),
+                    clear_avatar: true,
+                },
+            )
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+        let _: () = redis::AsyncCommands::del(&mut env.redis, "origin:wikidata:enrich:Q42001").await.unwrap();
+        let _: WorkImportResult = env
+            .api
+            .post(
+                "/origin/work/import",
+                &WorkImportReq {
+                    provider: "musicbrainz".to_string(),
+                    external_id: "rec-mb-1".to_string(),
+                },
+            )
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let cleared: OriginArtistDetail = env
+            .api
+            .get_query("/origin/artist/detail", &ArtistIdReq { id: mb_artist_id })
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+        assert_eq!(cleared.artist.avatar_url, None);
+        // (MusicBrainz aliases come back with the import itself; only the Wikidata ones are checked here.)
+        assert!(cleared.names.iter().all(|n| n.source != "wikidata"), "{:?}", cleared.names);
 
         // Search and import from VocaDB (extracts smid + bvid)
         let vocadb_search: ExternalSearchResp = env

@@ -29,6 +29,9 @@ use sqlx::PgTransaction;
 use std::collections::HashMap;
 use tracing::info;
 
+/// The external ID provider an artist's Wikidata QID is stored under (see `crosslink`).
+const PROVIDER_WIKIDATA: &str = "wikidata";
+
 pub async fn search_external(
     state: &AppState,
     provider_id: &str,
@@ -461,6 +464,20 @@ async fn import_external_work(
             }
         }
 
+        // Wikidata labels and the avatar are added once, when the QID first comes to an artist. Later imports
+        // of the same artist leave them alone, so names or an avatar a contributor removed don't come back.
+        let new_qid = match &artist_bundle.wikidata_qid {
+            Some(qid) => OriginArtistDao::find_external_ids_by_pairs(
+                &mut *tx,
+                &[PROVIDER_WIKIDATA.to_string()],
+                std::slice::from_ref(qid),
+            )
+            .await?
+            .is_empty()
+            .then(|| qid.clone()),
+            None => None,
+        };
+
         let artist_id = if let Some(&existing_aid) = matched_artists.first() {
             insert_artist_bundle_data_tx(&mut tx, existing_aid, artist_bundle, provider_id).await?;
             if adopt_external {
@@ -488,8 +505,8 @@ async fn import_external_work(
             aid
         };
         artist_ids.push(artist_id);
-        if let Some(ref qid) = artist_bundle.wikidata_qid {
-            enrich_targets.push((artist_id, qid.clone()));
+        if let Some(qid) = new_qid {
+            enrich_targets.push((artist_id, qid));
         }
     }
 
