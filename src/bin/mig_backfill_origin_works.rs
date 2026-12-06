@@ -4,9 +4,10 @@
 //! existing work is reused, ambiguous names are left unbound, and only text matching nothing creates
 //! works and artists (`created_via = backfill`). Then `song_count` is recalculated and Meilisearch updated.
 //!
-//! Dry run by default: runs everything in a transaction that is rolled back, and prints each cluster's
+//! Dry run by default: runs each cluster in a transaction that is rolled back, and prints each cluster's
 //! outcome and every skipped row. Pass `--apply` to commit and update Meilisearch.
-//! The run holds the origin merge lock exclusively: approvals, imports and merges wait until it ends.
+//! Each cluster commits on its own and locks like a free-text approval (merge lock shared plus its text), so the
+//! site keeps running; a run that stops halfway is finished by running it again.
 //! Reads `db` and `meilisearch` from the config at `$CONFIG_PATH` (default `config.yaml`).
 
 use hachimi_world_server::config::Config;

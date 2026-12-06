@@ -1,11 +1,12 @@
 use crate::db::origin::{OriginArtistId, OriginWorkId, SongOriginQueryDao, CREATED_VIA_BACKFILL, STATUS_UNVERIFIED};
 use crate::db::song::{SongId, ORIGIN_TYPE_ORIGINAL};
 use crate::service::origin::{
-    clean_free_text_artist, clean_free_text_title, normalize_origin_key, recount_cited_works_tx,
+    clean_free_text_artist, clean_free_text_title, free_text_origin_lock_keys, normalize_origin_key, recount_cited_works_tx,
     resolve_free_text_origin_tx, FreeTextOriginPolicy,
     FreeTextResolution, ORIGIN_MERGE_LOCK_KEY,
 };
 use chrono::Utc;
+use itertools::Itertools;
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use std::collections::{BTreeMap, HashSet};
@@ -178,22 +179,33 @@ pub async fn plan_backfill(pool: &PgPool) -> anyhow::Result<BackfillPlan> {
 }
 
 /// Resolves each cluster with [`resolve_free_text_origin_tx`] and [`BACKFILL_POLICY`]: an existing work is
-/// reused, ambiguous names are left unbound, and only text that matches nothing creates entries. Runs in one
-/// transaction holding `ORIGIN_MERGE_LOCK_KEY` exclusively, so approvals, imports and merges wait for it.
-/// With `commit = false` the transaction is rolled back: a dry run that reports what would happen.
+/// reused, ambiguous names are left unbound, and only text that matches nothing creates entries.
+///
+/// Each cluster runs in its own transaction and locks the way a free-text approval does: `ORIGIN_MERGE_LOCK_KEY`
+/// shared plus [`free_text_origin_lock_keys`] of its text. Approvals of other text go on meanwhile, the same
+/// text queues behind the cluster, and merges wait for it. Only rows still unbound are written, so a run that
+/// stops halfway is finished by running it again.
+/// With `commit = false` every cluster's transaction is rolled back: a dry run that reports what would happen.
 pub async fn apply_backfill(pool: &PgPool, plan: &BackfillPlan, commit: bool) -> anyhow::Result<BackfillApplyResult> {
     let now = Utc::now();
-    let mut tx = pool.begin().await?;
-    SongOriginQueryDao::advisory_xact_lock(&mut tx, ORIGIN_MERGE_LOCK_KEY).await?;
-
     let mut resolutions = Vec::with_capacity(plan.clusters.len());
-    let mut bound_work_ids = Vec::new();
     let mut created_work_ids = Vec::new();
     let mut created_artist_ids = Vec::new();
+    let mut affected_work_ids = Vec::new();
+    let mut affected_artist_ids = Vec::new();
     let mut affected_song_set = HashSet::new();
     let mut affected_song_ids = Vec::new();
 
     for cluster in &plan.clusters {
+        let mut tx = pool.begin().await?;
+        SongOriginQueryDao::advisory_xact_lock_shared(&mut tx, ORIGIN_MERGE_LOCK_KEY).await?;
+        let mut lock_keys = free_text_origin_lock_keys(&cluster.canonical_title, Some(&cluster.canonical_artist));
+        lock_keys.sort_unstable();
+        lock_keys.dedup();
+        for key in lock_keys {
+            SongOriginQueryDao::advisory_xact_lock(&mut tx, key).await?;
+        }
+
         let resolution = resolve_free_text_origin_tx(
             &mut tx,
             &cluster.canonical_title,
@@ -209,10 +221,19 @@ pub async fn apply_backfill(pool: &PgPool, plan: &BackfillPlan, commit: bool) ->
             created_artist_ids.extend(artist);
         }
         let Some(work_id) = resolution.work_id() else {
+            tx.rollback().await?;
             continue;
         };
         SongOriginQueryDao::update_unbound_work_id_by_ids(&mut *tx, &cluster.origin_row_ids, work_id).await?;
-        bound_work_ids.push(work_id);
+        let affected = recount_cited_works_tx(&mut tx, &[work_id]).await?;
+        if commit {
+            tx.commit().await?;
+        } else {
+            tx.rollback().await?;
+        }
+
+        affected_work_ids.extend(affected.work_ids);
+        affected_artist_ids.extend(affected.artist_ids);
         for &sid in &cluster.song_ids {
             if affected_song_set.insert(sid) {
                 affected_song_ids.push(sid);
@@ -220,19 +241,12 @@ pub async fn apply_backfill(pool: &PgPool, plan: &BackfillPlan, commit: bool) ->
         }
     }
 
-    let affected = recount_cited_works_tx(&mut tx, &bound_work_ids).await?;
-    if commit {
-        tx.commit().await?;
-    } else {
-        tx.rollback().await?;
-    }
-
     Ok(BackfillApplyResult {
         resolutions,
         created_work_ids,
         created_artist_ids,
-        affected_work_ids: affected.work_ids,
-        affected_artist_ids: affected.artist_ids,
+        affected_work_ids: affected_work_ids.into_iter().unique().collect(),
+        affected_artist_ids: affected_artist_ids.into_iter().unique().collect(),
         affected_song_ids,
     })
 }
