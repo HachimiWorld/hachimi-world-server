@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            SELECT\n                id,\n                song_id as \"song_id: _\",\n                origin_type,\n                origin_song_id as \"origin_song_id: _\",\n                origin_title,\n                origin_artist,\n                origin_url\n            FROM song_origin_info\n            WHERE song_id = $1",
+  "query": "\n            SELECT\n                id,\n                song_id as \"song_id: _\",\n                origin_type,\n                origin_song_id as \"origin_song_id: _\",\n                origin_title,\n                origin_artist,\n                origin_url,\n                origin_work_id as \"origin_work_id: _\"\n            FROM song_origin_info\n            WHERE song_id = ANY($1) ORDER BY id ASC",
   "describe": {
     "columns": [
       {
@@ -50,7 +50,7 @@
       {
         "ordinal": 4,
         "name": "origin_title",
-        "type_info": "Varchar",
+        "type_info": "Text",
         "origin": {
           "Table": {
             "table": "song_origin_info",
@@ -61,7 +61,7 @@
       {
         "ordinal": 5,
         "name": "origin_artist",
-        "type_info": "Varchar",
+        "type_info": "Text",
         "origin": {
           "Table": {
             "table": "song_origin_info",
@@ -72,18 +72,29 @@
       {
         "ordinal": 6,
         "name": "origin_url",
-        "type_info": "Varchar",
+        "type_info": "Text",
         "origin": {
           "Table": {
             "table": "song_origin_info",
             "name": "origin_url"
           }
         }
+      },
+      {
+        "ordinal": 7,
+        "name": "origin_work_id: _",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "song_origin_info",
+            "name": "origin_work_id"
+          }
+        }
       }
     ],
     "parameters": {
       "Left": [
-        "Int8"
+        "Int8Array"
       ]
     },
     "nullable": [
@@ -93,8 +104,9 @@
       true,
       true,
       true,
+      true,
       true
     ]
   },
-  "hash": "dbee5f4904774bcf9c2ea8141bbaaee6629915b77ed91f77094096f50fc5459e"
+  "hash": "ca4c58232d3415f138b5f3082889b89275e5ff8ba18d534c7313ae613666d588"
 }

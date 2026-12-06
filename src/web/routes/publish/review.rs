@@ -1,5 +1,6 @@
 use crate::config::Config;
 use crate::db::creator::CreatorDao;
+use crate::db::origin::OriginWorkId;
 use crate::db::song::{Song, SongDao, SongProductionCrew};
 use crate::db::song_publishing_review::{ISongPublishingReviewDao, SongPublishingReview, SongPublishingReviewDao};
 use crate::db::song_publishing_review_comment::{ISongPublishingReviewCommentDao, SongPublishingReviewComment, SongPublishingReviewCommentDao};
@@ -183,9 +184,13 @@ async fn compose_publish_song_publish_review_data(
         }
     }
 
+    let origin_work_ids: Vec<OriginWorkId> = data.song_origin_infos.iter().filter_map(|x| x.origin_work_id).collect();
+    let origin_work_map = service::origin::build_work_briefs_following_merges(sql_pool, &origin_work_ids).await?;
+
     let origin_infos_mapped = data.song_origin_infos.into_iter().map(|x| {
         let id = x.origin_song_id;
-        CreationTypeInfo::from_song_origin_info(x, id.and_then(|x| id_display_map.get(&x).cloned()))
+        let work = x.origin_work_id.and_then(|wid| origin_work_map.get(&wid).cloned());
+        CreationTypeInfo::from_song_origin_info(x, id.and_then(|x| id_display_map.get(&x).cloned()), work)
     }).collect();
 
     Ok(PublishSongPublishReviewData {
@@ -353,6 +358,7 @@ pub async fn review_modify(
         &req.creation_info,
         &req.production_crew,
         &req.external_links,
+        Some(&current_data.song_origin_infos),
     ).await?;
 
     let mut tx = state.sql_pool.begin().await?;
@@ -800,7 +806,8 @@ pub async fn review_approve(
 
         // Update corresponding data
         let tag_ids = data.song_tags.iter().map(|x| x.id).collect();
-        SongDao::update_song_origin_info(&mut tx, song_id, &data.song_origin_infos).await?;
+        let affected_origins =
+            service::origin::apply_approved_song_origins_tx(&mut tx, song_id, &mut data.song_origin_infos).await?;
         SongDao::update_song_production_crew(&mut tx, song_id, &data.song_production_crew).await?;
         SongDao::update_song_external_links(&mut tx, song_id, &data.song_external_links).await?;
         SongDao::update_song_tags(&mut tx, song_id, tag_ids).await?;
@@ -828,6 +835,7 @@ pub async fn review_approve(
         email_outbox::wake_relay();
 
         refresh_song_search_and_caches(&state, song_id).await;
+        service::origin::refresh_origin_search(&state, &affected_origins.work_ids, &affected_origins.artist_ids).await;
     } else if review.r#type == song_publishing_review::TYPE_MODIFY {
         // Update existing song
         let song_id = data.song_info.id;
@@ -861,7 +869,8 @@ pub async fn review_approve(
         SongDao::update_by_id(&mut *tx, &new_song).await?;
         // Update corresponding data
         let tag_ids = data.song_tags.iter().map(|x| x.id).collect();
-        SongDao::update_song_origin_info(&mut tx, song_id, &data.song_origin_infos).await?;
+        let affected_origins =
+            service::origin::apply_approved_song_origins_tx(&mut tx, song_id, &mut data.song_origin_infos).await?;
         SongDao::update_song_production_crew(&mut tx, song_id, &data.song_production_crew).await?;
         SongDao::update_song_external_links(&mut tx, song_id, &data.song_external_links).await?;
         SongDao::update_song_tags(&mut tx, song_id, tag_ids).await?;
@@ -886,6 +895,7 @@ pub async fn review_approve(
         if let Some(song) = unhidden {
             service::song::refresh_after_visibility_change(&state, &song).await;
         }
+        service::origin::refresh_origin_search(&state, &affected_origins.work_ids, &affected_origins.artist_ids).await;
     }
     ok!(())
 }

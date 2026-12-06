@@ -1,7 +1,9 @@
+use crate::db::origin::{OriginArtistId, OriginWorkDao, OriginWorkId};
 use crate::db::song::{ISongDao, Song, SongDao, SongId, SongOriginInfo, SongProductionCrew};
 use crate::db::song_tag::{ISongTagDao, SongTagDao};
 use crate::db::user::{IUserDao, UserDao, UserId};
 use crate::db::CrudDao;
+use crate::service::origin::{self, OriginWorkBrief};
 use crate::service::song_like;
 use crate::web::routes::song::TagItem;
 use chrono::{DateTime, Utc};
@@ -56,6 +58,12 @@ pub struct PublicSongDetail {
 pub struct CreationTypeInfo {
     // If `song_id` is Some, the rest fields could be None
     pub song_display_id: Option<String>,
+    /// @since 261128
+    #[serde(default)]
+    pub origin_work_id: Option<OriginWorkId>,
+    /// @since 261128
+    #[serde(default)]
+    pub origin_work: Option<OriginWorkBrief>,
     pub title: Option<String>,
     pub artist: Option<String>,
     pub url: Option<String>,
@@ -69,9 +77,15 @@ pub struct ExternalLink {
 }
 
 impl CreationTypeInfo {
-    pub fn from_song_origin_info(x: SongOriginInfo, song_display_id: Option<String>) -> Self {
+    pub fn from_song_origin_info(
+        x: SongOriginInfo,
+        song_display_id: Option<String>,
+        origin_work: Option<OriginWorkBrief>,
+    ) -> Self {
         CreationTypeInfo {
             song_display_id,
+            origin_work_id: x.origin_work_id,
+            origin_work,
             title: x.origin_title.clone(),
             artist: x.origin_artist.clone(),
             url: x.origin_url.clone(),
@@ -359,10 +373,15 @@ async fn assemble_from_db_batch(
             ).await?
                 .into_iter().map(|x| (x.id, x))
                 .collect::<HashMap<_, _>>();
+            let origin_work_ids: Vec<OriginWorkId> = origin_infos
+                .iter()
+                .filter_map(|x| x.origin_work_id)
+                .collect();
+            let origin_work_map = origin::build_work_briefs(&sql_pool, &origin_work_ids).await?;
 
             let origin_info_map = origin_infos
                 .into_iter().into_group_map_by(|x| x.song_id);
-            Ok::<_, anyhow::Error>((origin_info_ref, origin_info_map))
+            Ok::<_, anyhow::Error>((origin_info_ref, origin_work_map, origin_info_map))
         }
     });
 
@@ -394,7 +413,7 @@ async fn assemble_from_db_batch(
     let (
         (mut tag_id_map, _tag_ids, tags_ref),
         uploader_users_map,
-        (origin_info_ref, mut origin_info_map),
+        (origin_info_ref, origin_work_map, mut origin_info_map),
         mut external_links_map,
         mut play_counts_map,
         mut production_crew,
@@ -417,7 +436,8 @@ async fn assemble_from_db_batch(
             .into_iter().map(|info| {
             let id = info.origin_song_id;
             let display_id = id.and_then(|x| origin_info_ref.get(&x).map(|x| x.display_id.clone()));
-            CreationTypeInfo::from_song_origin_info(info, display_id)
+            let origin_work = info.origin_work_id.and_then(|wid| origin_work_map.get(&wid).cloned());
+            CreationTypeInfo::from_song_origin_info(info, display_id, origin_work)
         }).collect_vec();
         let play_count = play_counts_map.remove(&song.id).unwrap_or(0);
         let like_count = like_counts_map.remove(&song.id).unwrap_or(0);
@@ -491,9 +511,16 @@ async fn assemble_from_db(
         }
     }
 
+    let origin_work_ids: Vec<OriginWorkId> = origin_infos
+        .iter()
+        .filter_map(|x| x.origin_work_id)
+        .collect();
+    let origin_work_map = origin::build_work_briefs(sql_pool, &origin_work_ids).await?;
+
     let origin_infos_mapped = origin_infos.into_iter().map(|x| {
         let id = x.origin_song_id;
-        CreationTypeInfo::from_song_origin_info(x, id.and_then(|x| id_display_map.get(&x).cloned()))
+        let origin_work = x.origin_work_id.and_then(|wid| origin_work_map.get(&wid).cloned());
+        CreationTypeInfo::from_song_origin_info(x, id.and_then(|x| id_display_map.get(&x).cloned()), origin_work)
     }).collect();
 
     let production_crew = SongDao::list_production_crew_by_song_id(sql_pool, song.id).await?;
@@ -557,6 +584,12 @@ pub async fn set_hidden(tx: &mut sqlx::PgTransaction<'_>, song_id: SongId, hidde
     if !SongDao::set_hidden(&mut **tx, song_id, hidden).await? {
         return Ok(None);
     }
+    crate::db::origin::SongOriginQueryDao::advisory_xact_lock_shared(tx, origin::ORIGIN_MERGE_LOCK_KEY).await?;
+    let origins = SongDao::list_origin_info_by_song_id(&mut **tx, song_id).await?;
+    let work_ids: Vec<OriginWorkId> = origins.into_iter().filter_map(|o| o.origin_work_id).collect();
+    if !work_ids.is_empty() {
+        origin::recount_cited_works_tx(tx, &work_ids).await?;
+    }
     Ok(SongDao::get_by_id(&mut **tx, song_id).await?)
 }
 
@@ -571,6 +604,16 @@ pub async fn refresh_after_visibility_change(state: &crate::web::state::AppState
     };
     if let Err(e) = index_result {
         warn!(song_id = song.id.0, "Failed to update the song search index: {e:?}");
+    }
+    if let Ok(origins) = SongDao::list_origin_info_by_song_id(&state.sql_pool, song.id).await {
+        let work_ids: Vec<OriginWorkId> = origins.into_iter().filter_map(|o| o.origin_work_id).collect();
+        if !work_ids.is_empty() {
+            let links = OriginWorkDao::list_artists_by_work_ids(&state.sql_pool, &work_ids)
+                .await
+                .unwrap_or_default();
+            let artist_ids: Vec<OriginArtistId> = links.into_iter().map(|l| l.artist_id).collect();
+            origin::refresh_origin_search(state, &work_ids, &artist_ids).await;
+        }
     }
     let mut redis = state.redis_conn.clone();
     let keys = [format!("song:detail:{}", song.id), format!("song:detail:{}", song.display_id)];

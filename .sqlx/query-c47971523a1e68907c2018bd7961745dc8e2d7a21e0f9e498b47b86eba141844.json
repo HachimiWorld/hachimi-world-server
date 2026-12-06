@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT COUNT(DISTINCT s.id) AS count\n            FROM song_origin_info o\n            JOIN origin_work_artists a ON a.work_id = o.origin_work_id\n            JOIN songs s ON s.id = o.song_id\n            WHERE a.artist_id = $1\n              AND NOT s.is_hidden\n              AND NOT s.is_private",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "count",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "c47971523a1e68907c2018bd7961745dc8e2d7a21e0f9e498b47b86eba141844"
+}

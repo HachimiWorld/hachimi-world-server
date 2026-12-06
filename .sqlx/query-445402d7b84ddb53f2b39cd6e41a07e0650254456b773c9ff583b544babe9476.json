@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE origin_works SET status = $1, update_time = $2 WHERE id = ANY($3) AND status = $4",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Timestamptz",
+        "Int8Array",
+        "Int2"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "445402d7b84ddb53f2b39cd6e41a07e0650254456b773c9ff583b544babe9476"
+}

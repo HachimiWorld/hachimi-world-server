@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT\n                work_id as \"work_id: _\",\n                artist_id as \"artist_id: _\",\n                sort_order\n            FROM origin_work_artists\n            WHERE work_id = ANY($1) ORDER BY sort_order ASC, artist_id ASC",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "work_id: _",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "origin_work_artists",
+            "name": "work_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "artist_id: _",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "origin_work_artists",
+            "name": "artist_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "sort_order",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "origin_work_artists",
+            "name": "sort_order"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8Array"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "454d82961f312c47f15b78ade2990577f12eec0af95e81077b3558d4e694bfd1"
+}

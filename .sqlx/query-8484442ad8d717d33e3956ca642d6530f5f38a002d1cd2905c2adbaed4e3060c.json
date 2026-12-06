@@ -17,7 +17,7 @@
       {
         "ordinal": 1,
         "name": "username",
-        "type_info": "Varchar",
+        "type_info": "Text",
         "origin": {
           "Table": {
             "table": "users",
@@ -28,7 +28,7 @@
       {
         "ordinal": 2,
         "name": "avatar_url",
-        "type_info": "Varchar",
+        "type_info": "Text",
         "origin": {
           "Table": {
             "table": "users",

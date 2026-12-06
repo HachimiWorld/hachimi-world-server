@@ -17,7 +17,7 @@
       {
         "ordinal": 1,
         "name": "display_id",
-        "type_info": "Varchar",
+        "type_info": "Text",
         "origin": {
           "Table": {
             "table": "songs",
@@ -28,7 +28,7 @@
       {
         "ordinal": 2,
         "name": "title",
-        "type_info": "Varchar",
+        "type_info": "Text",
         "origin": {
           "Table": {
             "table": "songs",
@@ -39,7 +39,7 @@
       {
         "ordinal": 3,
         "name": "file_url",
-        "type_info": "Varchar",
+        "type_info": "Text",
         "origin": {
           "Table": {
             "table": "songs",

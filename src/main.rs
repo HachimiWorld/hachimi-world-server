@@ -2,6 +2,8 @@ extern crate hachimi_world_server as app;
 
 use app::config::Config;
 use app::service::{content_review, email_change, email_outbox, notification};
+use app::service::origin::config::OriginCfg;
+use app::service::origin::external::OriginExternalRuntime;
 use app::service::sitemap::{self, SitemapCfg};
 use app::service::content_check::{self, ContentCheckCfg, ContentChecker};
 use app::file_hosting::{FileHost, S3FileHost};
@@ -54,6 +56,8 @@ async fn main() -> anyhow::Result<()> {
     let state = tokio::select! {
         (redis_conn, file_host, meilisearch_client) = all => {
             let redis_conn = redis_conn?;
+            let origin_cfg = OriginCfg::from_config(&config)?;
+            let origin_external = Arc::new(OriginExternalRuntime::from_cfg(origin_cfg, redis_conn.clone())?);
             AppState {
                 redis_conn: redis_conn.clone(),
                 config: Arc::new(config),
@@ -63,6 +67,7 @@ async fn main() -> anyhow::Result<()> {
                 red_lock: RedLock::new(redis_conn)?,
                 bili_client: Arc::new(BilibiliClientImpl::new()),
                 content_checker,
+                origin_external,
             }
         }
         _ = cancel_token.cancelled() => {
