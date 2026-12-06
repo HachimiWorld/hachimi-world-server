@@ -85,6 +85,8 @@ pub struct MbWork {
     pub id: String,
     pub title: String,
     #[serde(default)]
+    pub disambiguation: Option<String>,
+    #[serde(default)]
     pub language: Option<String>,
     #[serde(default)]
     pub iswcs: Vec<String>,
@@ -169,7 +171,7 @@ impl MusicBrainzClient {
 
     pub async fn get_recording(&self, mbid: &str) -> anyhow::Result<Option<MbRecording>> {
         self.get_optional(&format!(
-            "{}/recording/{}?inc=artist-credits+work-rels+url-rels+isrcs&fmt=json",
+            "{}/recording/{}?inc=artist-credits+work-rels+url-rels+isrcs+artist-rels+work-level-rels&fmt=json",
             self.base_url,
             urlencoding::encode(mbid)
         ))

@@ -10255,7 +10255,7 @@
                       "type": "object",
                       "properties": {
                         "data": {
-                          "$ref": "#/components/schemas/OriginWorkDetail"
+                          "$ref": "#/components/schemas/WorkImportResult"
                         },
                         "ok": {
                           "const": true
@@ -11072,7 +11072,7 @@
                       "type": "object",
                       "properties": {
                         "data": {
-                          "$ref": "#/components/schemas/OriginWorkDetail"
+                          "$ref": "#/components/schemas/WorkImportResult"
                         },
                         "ok": {
                           "const": true
@@ -13150,6 +13150,50 @@
         },
         "required": [
           "items"
+        ]
+      },
+      "ExternalWorkChoice": {
+        "description": "One of several works an external entry points at. Import it by sending `external_id` back. @since 261206",
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "artist_names": {
+            "description": "Composers and lyricists.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "disambiguation": {
+            "description": "The provider's note telling same-named works apart.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "external_id": {
+            "description": "Names exactly this work, such as `work:<mbid>`.",
+            "type": "string"
+          },
+          "local_work_id": {
+            "description": "Set when the work is already imported.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "provider": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "external_id",
+          "title",
+          "artist_names"
         ]
       },
       "FavoritePlaylistItem": {
@@ -18176,6 +18220,48 @@
         "required": [
           "provider",
           "external_id"
+        ]
+      },
+      "WorkImportResult": {
+        "description": "Result of importing or linking an external entry. @since 261206",
+        "oneOf": [
+          {
+            "description": "The entry was imported into (or linked to) this work.",
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "imported"
+              },
+              "work": {
+                "$ref": "#/components/schemas/OriginWorkDetail"
+              }
+            },
+            "required": [
+              "type",
+              "work"
+            ]
+          },
+          {
+            "description": "The entry points at several works, as a medley recording does. Nothing was written; import (or link)\n the chosen ones by their `external_id`.",
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "choose_works"
+              },
+              "choices": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ExternalWorkChoice"
+                }
+              }
+            },
+            "required": [
+              "type",
+              "choices"
+            ]
+          }
         ]
       },
       "WorkLinkExternalReq": {

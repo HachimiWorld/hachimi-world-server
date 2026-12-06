@@ -59,12 +59,32 @@ pub struct ExternalImportBundle {
     pub artists: Vec<ExternalArtistBundle>,
 }
 
+/// One of several works an external entry points at, offered for the user to choose. @since 261206
+#[derive(Debug, Clone)]
+pub struct ExternalWorkChoice {
+    /// Imports exactly this work when sent back, such as `work:<mbid>`.
+    pub external_id: String,
+    pub title: String,
+    /// Composers and lyricists, so that same-titled works can be told apart.
+    pub artist_names: Vec<String>,
+    pub disambiguation: Option<String>,
+    /// `(provider, external_id)` known for the work, used to find it locally.
+    pub candidate_external_ids: Vec<(String, String)>,
+}
+
+/// What an external ID resolves to. @since 261206
+#[derive(Debug, Clone)]
+pub enum ExternalFetchOutcome {
+    /// One work to import.
+    Bundle(ExternalImportBundle),
+    /// The entry (a MusicBrainz recording, for example a medley) points at several works; the user picks.
+    ChooseWorks(Vec<ExternalWorkChoice>),
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum ExternalFetchError {
     #[error("{0}")]
     NotFound(String),
-    #[error("{0}")]
-    MultipleWorks(String),
     #[error("{0}")]
     InvalidInput(String),
     #[error(transparent)]
@@ -75,7 +95,7 @@ pub enum ExternalFetchError {
 pub trait ExternalOriginProvider: Send + Sync {
     fn provider_id(&self) -> &'static str;
     async fn search(&self, query: &str, limit: usize) -> anyhow::Result<Vec<ExternalSearchRawItem>>;
-    async fn fetch_import_bundle(&self, external_id: &str) -> Result<ExternalImportBundle, ExternalFetchError>;
+    async fn fetch_import_bundle(&self, external_id: &str) -> Result<ExternalFetchOutcome, ExternalFetchError>;
 }
 
 #[cfg(test)]

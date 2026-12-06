@@ -1,5 +1,5 @@
 use super::{
-    parse_release_year, ExternalArtistBundle, ExternalFetchError, ExternalImportBundle, ExternalName,
+    parse_release_year, ExternalArtistBundle, ExternalFetchError, ExternalFetchOutcome, ExternalImportBundle, ExternalName,
     ExternalOriginProvider, ExternalSearchRawItem,
 };
 use crate::service::origin::external::client::crosslink::{
@@ -150,7 +150,7 @@ impl ExternalOriginProvider for VocaDbProvider {
         Ok(items)
     }
 
-    async fn fetch_import_bundle(&self, external_id: &str) -> Result<ExternalImportBundle, ExternalFetchError> {
+    async fn fetch_import_bundle(&self, external_id: &str) -> Result<ExternalFetchOutcome, ExternalFetchError> {
         let song_id: i64 = external_id
             .trim()
             .parse()
@@ -216,7 +216,7 @@ impl ExternalOriginProvider for VocaDbProvider {
             }
         }
 
-        Ok(ExternalImportBundle {
+        Ok(ExternalFetchOutcome::Bundle(ExternalImportBundle {
             canonical_title,
             default_locale: None,
             release_year: parse_release_year(song.publish_date.as_deref()),
@@ -224,7 +224,7 @@ impl ExternalOriginProvider for VocaDbProvider {
             names,
             external_ids,
             artists,
-        })
+        }))
     }
 }
 

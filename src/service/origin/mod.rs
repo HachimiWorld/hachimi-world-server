@@ -23,7 +23,7 @@ pub use free_text::{
 };
 pub use import::{import_work, link_external_work, search_external};
 pub use model::{
-    CreateArtistInput, CreateWorkInput, ExternalSearchCandidate, NameInput, OriginArtistBrief, OriginArtistDetail,
+    CreateArtistInput, CreateWorkInput, ExternalSearchCandidate, ExternalWorkChoice, WorkImportResult, NameInput, OriginArtistBrief, OriginArtistDetail,
     OriginNameItem, OriginWorkBrief, OriginWorkDetail, UpdateArtistInput, UpdateWorkInput,
 };
 pub use query::{

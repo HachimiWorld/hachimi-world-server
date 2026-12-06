@@ -68,6 +68,32 @@ pub struct ExternalSearchCandidate {
     pub disambiguation: Option<String>,
 }
 
+/// One of several works an external entry points at. Import it by sending `external_id` back. @since 261206
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ExternalWorkChoice {
+    pub provider: String,
+    /// Names exactly this work, such as `work:<mbid>`.
+    pub external_id: String,
+    pub title: String,
+    /// Composers and lyricists.
+    pub artist_names: Vec<String>,
+    /// The provider's note telling same-named works apart.
+    pub disambiguation: Option<String>,
+    /// Set when the work is already imported.
+    pub local_work_id: Option<OriginWorkId>,
+}
+
+/// Result of importing or linking an external entry. @since 261206
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum WorkImportResult {
+    /// The entry was imported into (or linked to) this work.
+    Imported { work: OriginWorkDetail },
+    /// The entry points at several works, as a medley recording does. Nothing was written; import (or link)
+    /// the chosen ones by their `external_id`.
+    ChooseWorks { choices: Vec<ExternalWorkChoice> },
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct NameInput {
     pub locale: Option<String>,

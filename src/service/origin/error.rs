@@ -23,8 +23,6 @@ pub enum OriginError {
     AlreadyMerged,
     #[error("operation in progress")]
     OperationInProgress,
-    #[error("{0}")]
-    MultipleWorks(String),
     #[error("external IDs conflict across multiple existing entries: {0:?}")]
     ExternalIdConflict(Vec<i64>),
     /// The external provider failed or answered with something unusable (rate limit, outage,
@@ -42,9 +40,6 @@ pub(super) fn provider_unavailable(provider_id: &str, err: anyhow::Error) -> Ser
 pub(super) fn map_fetch_error(provider_id: &str, err: ExternalFetchError) -> ServiceError<OriginError> {
     match err {
         ExternalFetchError::NotFound(_) => ServiceError::BusinessError(OriginError::NotFound),
-        ExternalFetchError::MultipleWorks(m) => {
-            ServiceError::BusinessError(OriginError::MultipleWorks(m))
-        }
         ExternalFetchError::InvalidInput(m) => {
             ServiceError::BusinessError(OriginError::InvalidInput(m))
         }
@@ -65,7 +60,6 @@ impl From<ServiceError<OriginError>> for WebError<CommonError> {
                     OriginError::CannotMergeSelf => ("invalid_merge", "Cannot merge an entry into itself".to_string()),
                     OriginError::AlreadyMerged => ("already_merged", "Source entry has already been merged".to_string()),
                     OriginError::OperationInProgress => ("operation_in_progress", "Operation in progress".to_string()),
-                    OriginError::MultipleWorks(m) => ("multiple_works_found", m),
                     OriginError::ExternalIdConflict(ids) => (
                         "external_id_conflict",
                         format!("External IDs conflict across multiple existing entries: {ids:?}"),

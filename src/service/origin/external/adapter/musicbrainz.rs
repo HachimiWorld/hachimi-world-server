@@ -1,5 +1,5 @@
 use super::{
-    parse_release_year, ExternalArtistBundle, ExternalFetchError, ExternalImportBundle, ExternalName,
+    parse_release_year, ExternalArtistBundle, ExternalFetchError, ExternalFetchOutcome, ExternalImportBundle, ExternalWorkChoice, ExternalName,
     ExternalOriginProvider, ExternalSearchRawItem,
 };
 use crate::service::origin::external::client::crosslink::{
@@ -283,7 +283,7 @@ impl ExternalOriginProvider for MusicBrainzProvider {
         Ok(items)
     }
 
-    async fn fetch_import_bundle(&self, external_id: &str) -> Result<ExternalImportBundle, ExternalFetchError> {
+    async fn fetch_import_bundle(&self, external_id: &str) -> Result<ExternalFetchOutcome, ExternalFetchError> {
         let trimmed = external_id.trim();
         if let Some(work_mbid) = trimmed.strip_prefix("work:") {
             let work = self
@@ -292,7 +292,7 @@ impl ExternalOriginProvider for MusicBrainzProvider {
                 .await
                 .map_err(ExternalFetchError::Other)?
                 .ok_or_else(|| ExternalFetchError::NotFound(format!("MusicBrainz work {work_mbid} not found")))?;
-            return Ok(self.build_bundle_from_work(work, None, false).await);
+            return Ok(ExternalFetchOutcome::Bundle(self.build_bundle_from_work(work, None, false).await));
         }
 
         let rec_mbid = trimmed.strip_prefix("recording:").unwrap_or(trimmed);
@@ -303,29 +303,35 @@ impl ExternalOriginProvider for MusicBrainzProvider {
             .map_err(ExternalFetchError::Other)?
             .ok_or_else(|| ExternalFetchError::NotFound(format!("MusicBrainz recording {rec_mbid} not found")))?;
 
-        let mut work_rels: HashMap<String, (&MbWork, bool)> = HashMap::new();
+        // Works in relation order, deduplicated; a work is a cover only if every relation to it says so.
+        let mut work_rels: Vec<(&MbWork, bool)> = Vec::new();
         for rel in &rec.relations {
             if let Some(ref w) = rel.work {
                 let rel_is_cover = is_cover_relation(rel);
-                work_rels
-                    .entry(w.id.clone())
-                    .and_modify(|(_, existing_cover)| *existing_cover &= rel_is_cover)
-                    .or_insert((w, rel_is_cover));
+                match work_rels.iter_mut().find(|(existing, _)| existing.id == w.id) {
+                    Some((_, existing_cover)) => *existing_cover &= rel_is_cover,
+                    None => work_rels.push((w, rel_is_cover)),
+                }
             }
         }
 
+        // A medley (or a recording MusicBrainz linked to several works) is not ours to split: the user picks.
+        // `work-level-rels` on the recording lookup brings each work's composers and lyricists along.
         if work_rels.len() > 1 {
-            let candidates: Vec<String> = work_rels
+            let choices = work_rels
                 .into_iter()
-                .map(|(id, (w, _))| format!("work:{id} ({})", w.title))
+                .map(|(w, _)| ExternalWorkChoice {
+                    external_id: format!("work:{}", w.id),
+                    title: w.title.clone(),
+                    artist_names: extract_canonical_work_creators(w).into_iter().map(|a| a.name).collect(),
+                    disambiguation: w.disambiguation.clone().filter(|d| !d.trim().is_empty()),
+                    candidate_external_ids: vec![("mb_work".to_string(), w.id.clone())],
+                })
                 .collect();
-            return Err(ExternalFetchError::MultipleWorks(format!(
-                "MusicBrainz recording {rec_mbid} references multiple works; import one explicitly: {}",
-                candidates.join(", ")
-            )));
+            return Ok(ExternalFetchOutcome::ChooseWorks(choices));
         }
 
-        if let Some((w_id, (_, is_cover))) = work_rels.into_iter().next() {
+        if let Some((w_id, is_cover)) = work_rels.first().map(|(w, c)| (w.id.clone(), *c)) {
             let work = self
                 .client
                 .get_work(&w_id)
@@ -334,7 +340,7 @@ impl ExternalOriginProvider for MusicBrainzProvider {
                 .ok_or_else(|| {
                     ExternalFetchError::NotFound(format!("MusicBrainz work {w_id} not found"))
                 })?;
-            return Ok(self.build_bundle_from_work(work, Some(rec), is_cover).await);
+            return Ok(ExternalFetchOutcome::Bundle(self.build_bundle_from_work(work, Some(rec), is_cover).await));
         }
 
         // Recording has no associated Work entity: build standalone recording bundle
@@ -357,7 +363,7 @@ impl ExternalOriginProvider for MusicBrainzProvider {
         let artist_refs: Vec<MbArtistRef> = rec.artist_credit.iter().map(|c| c.artist.clone()).collect();
         let artists = self.enrich_artists(artist_refs).await;
 
-        Ok(ExternalImportBundle {
+        Ok(ExternalFetchOutcome::Bundle(ExternalImportBundle {
             canonical_title: rec.title,
             default_locale: None,
             release_year: parse_release_year(rec.first_release_date.as_deref()),
@@ -365,7 +371,7 @@ impl ExternalOriginProvider for MusicBrainzProvider {
             names: Vec::new(),
             external_ids,
             artists,
-        })
+        }))
     }
 }
 

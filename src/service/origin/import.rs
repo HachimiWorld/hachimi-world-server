@@ -7,7 +7,9 @@ use crate::db::origin::{
 };
 use crate::service::errors::{ServiceError, ServiceResult};
 use crate::service::origin::avatar::spawn_artist_enrichment;
-use crate::service::origin::external::adapter::{ExternalArtistBundle, ExternalImportBundle};
+use crate::service::origin::external::adapter::{
+    ExternalArtistBundle, ExternalFetchOutcome, ExternalImportBundle, ExternalWorkChoice as RawWorkChoice,
+};
 use crate::util::IsBlank;
 use crate::web::state::AppState;
 use super::{
@@ -16,7 +18,7 @@ use super::{
 };
 use super::derived::{recount_works_and_artists, refresh_origin_search, refresh_songs_for_work_ids};
 use super::error::{OriginError, map_fetch_error, provider_unavailable};
-use super::model::{ExternalSearchCandidate, OriginWorkDetail};
+use super::model::{ExternalSearchCandidate, ExternalWorkChoice, WorkImportResult};
 use super::query::{
     find_all_existing_artists_by_external_ids_conn, find_all_existing_works_by_external_ids_conn, get_work_detail,
     resolve_canonical_work_id, resolve_canonical_work_id_conn,
@@ -47,20 +49,8 @@ pub async fn search_external(
         .search(q, limit.clamp(1, 25))
         .await
         .map_err(|e| provider_unavailable(provider_id, e))?;
-    let mut all_pairs: Vec<(String, String)> = Vec::new();
-    for item in &raw_items {
-        all_pairs.extend(item.candidate_external_ids.iter().cloned());
-    }
-    let providers: Vec<String> = all_pairs.iter().map(|(p, _)| p.clone()).collect();
-    let ext_ids: Vec<String> = all_pairs.iter().map(|(_, e)| e.clone()).collect();
-    let existing = OriginWorkDao::find_external_ids_by_pairs(&state.sql_pool, &providers, &ext_ids).await?;
-
-    let mut pair_to_work: HashMap<(String, String), OriginWorkId> = HashMap::new();
-    for row in existing {
-        if let Some(canonical_id) = resolve_canonical_work_id(&state.sql_pool, row.work_id).await? {
-            pair_to_work.insert((row.provider, row.external_id), canonical_id);
-        }
-    }
+    let pair_to_work =
+        local_works_by_external_ids(state, raw_items.iter().flat_map(|i| i.candidate_external_ids.iter())).await?;
 
     let candidates = raw_items
         .into_iter()
@@ -82,6 +72,41 @@ pub async fn search_external(
         })
         .collect();
     Ok(candidates)
+}
+
+/// Maps each `(provider, external_id)` already on a local work to that work (following merges).
+async fn local_works_by_external_ids<'a>(
+    state: &AppState,
+    pairs: impl Iterator<Item = &'a (String, String)>,
+) -> anyhow::Result<HashMap<(String, String), OriginWorkId>> {
+    let (providers, ext_ids): (Vec<String>, Vec<String>) = pairs.cloned().unzip();
+    let existing = OriginWorkDao::find_external_ids_by_pairs(&state.sql_pool, &providers, &ext_ids).await?;
+    let mut pair_to_work = HashMap::new();
+    for row in existing {
+        if let Some(canonical_id) = resolve_canonical_work_id(&state.sql_pool, row.work_id).await? {
+            pair_to_work.insert((row.provider, row.external_id), canonical_id);
+        }
+    }
+    Ok(pair_to_work)
+}
+
+async fn to_work_choices(
+    state: &AppState,
+    provider_id: &str,
+    raw: Vec<RawWorkChoice>,
+) -> anyhow::Result<Vec<ExternalWorkChoice>> {
+    let pair_to_work = local_works_by_external_ids(state, raw.iter().flat_map(|c| c.candidate_external_ids.iter())).await?;
+    Ok(raw
+        .into_iter()
+        .map(|c| ExternalWorkChoice {
+            provider: provider_id.to_string(),
+            local_work_id: c.candidate_external_ids.iter().find_map(|p| pair_to_work.get(p).copied()),
+            external_id: c.external_id,
+            title: c.title,
+            artist_names: c.artist_names,
+            disambiguation: c.disambiguation,
+        })
+        .collect())
 }
 
 /// Adds an external entry's IDs and names to a work. Rows the work already has are kept.
@@ -266,19 +291,20 @@ pub async fn import_work(
     state: &AppState,
     provider_id: &str,
     external_id: &str,
-) -> ServiceResult<OriginWorkDetail, OriginError> {
+) -> ServiceResult<WorkImportResult, OriginError> {
     import_external_work(state, provider_id, external_id, None).await
 }
 
 /// Links an external entry to an existing origin work: its external IDs, names, year, link and artists are
 /// merged into `work_id` instead of creating a new work. Fails with `ExternalIdConflict` when any of those
-/// external IDs already belongs to another work (merge the two first). Status is not changed.
+/// external IDs already belongs to another work (merge the two first). An unverified work becomes verified.
+/// An entry that points at several works writes nothing and returns them to choose one from.
 pub async fn link_external_work(
     state: &AppState,
     work_id: OriginWorkId,
     provider_id: &str,
     external_id: &str,
-) -> ServiceResult<OriginWorkDetail, OriginError> {
+) -> ServiceResult<WorkImportResult, OriginError> {
     import_external_work(state, provider_id, external_id, Some(work_id)).await
 }
 
@@ -315,7 +341,7 @@ async fn import_external_work(
     provider_id: &str,
     external_id: &str,
     target_work_id: Option<OriginWorkId>,
-) -> ServiceResult<OriginWorkDetail, OriginError> {
+) -> ServiceResult<WorkImportResult, OriginError> {
     if external_id.is_blank() {
         return Err(ServiceError::BusinessError(OriginError::InvalidInput(
             "external_id must not be blank".to_string(),
@@ -326,10 +352,17 @@ async fn import_external_work(
         .get_provider(provider_id)
         .ok_or(ServiceError::BusinessError(OriginError::ProviderNotFound))?;
 
-    let bundle = provider
+    let bundle = match provider
         .fetch_import_bundle(external_id)
         .await
-        .map_err(|e| map_fetch_error(provider_id, e))?;
+        .map_err(|e| map_fetch_error(provider_id, e))?
+    {
+        ExternalFetchOutcome::Bundle(bundle) => bundle,
+        ExternalFetchOutcome::ChooseWorks(raw) => {
+            let choices = to_work_choices(state, provider_id, raw).await?;
+            return Ok(WorkImportResult::ChooseWorks { choices });
+        }
+    };
 
     let mut lock_keys: Vec<i64> = bundle
         .external_ids
@@ -515,5 +548,6 @@ async fn import_external_work(
     }
 
     info!(work_id = work_id.0, provider = provider_id, external_id, linked = target_work_id.is_some(), "Imported origin work");
-    get_work_detail(&state.sql_pool, work_id).await
+    let work = get_work_detail(&state.sql_pool, work_id).await?;
+    Ok(WorkImportResult::Imported { work })
 }

@@ -4,7 +4,7 @@ use crate::service::contributor::ensure_contributor;
 use crate::service::origin::{
     self, CreateArtistInput, CreateWorkInput, ExternalSearchCandidate, NameInput,
     OriginArtistBrief, OriginArtistDetail, OriginWorkBrief, OriginWorkDetail, UpdateArtistInput,
-    UpdateWorkInput,
+    UpdateWorkInput, WorkImportResult,
 };
 use crate::service::song::PublicSongDetail;
 use crate::web::jwt::{Claims, OptionalClaims};
@@ -146,13 +146,15 @@ pub struct WorkImportReq {
     pub external_id: String,
 }
 
+/// Imports an external entry as a work, or finds the work it already is. A MusicBrainz recording linked to
+/// several works (a medley) returns `choose_works` and writes nothing; import the chosen works one by one.
 async fn work_import(
     _claims: Claims,
     state: State<AppState>,
     Json(req): Json<WorkImportReq>,
-) -> WebResult<OriginWorkDetail> {
-    let detail = origin::import_work(&state, &req.provider, &req.external_id).await?;
-    ok!(detail)
+) -> WebResult<WorkImportResult> {
+    let result = origin::import_work(&state, &req.provider, &req.external_id).await?;
+    ok!(result)
 }
 
 /// Links an external MusicBrainz / VocaDB entry to an existing origin work.
@@ -167,15 +169,16 @@ pub struct WorkLinkExternalReq {
     pub external_id: String,
 }
 
-/// Contributor only. Returns `external_id_conflict` when the external entry already belongs to another work.
+/// Contributor only. Returns `external_id_conflict` when the external entry already belongs to another work,
+/// and `choose_works` (writing nothing) when it points at several works; link one of them instead.
 async fn work_link_external(
     claims: Claims,
     state: State<AppState>,
     Json(req): Json<WorkLinkExternalReq>,
-) -> WebResult<OriginWorkDetail> {
+) -> WebResult<WorkImportResult> {
     ensure_contributor(&state, claims.uid()).await?;
-    let detail = origin::link_external_work(&state, req.work_id, &req.provider, &req.external_id).await?;
-    ok!(detail)
+    let result = origin::link_external_work(&state, req.work_id, &req.provider, &req.external_id).await?;
+    ok!(result)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]

@@ -15,7 +15,9 @@ use hachimi_world_server::db::CrudDao;
 use hachimi_world_server::mig::origin_backfill::{apply_backfill, plan_backfill, BackfillSkipReason};
 use hachimi_world_server::service::origin::config::OriginCfg;
 use hachimi_world_server::service::origin::external::OriginExternalEndpoints;
-use hachimi_world_server::service::origin::{FreeTextResolution, NameInput, OriginArtistDetail, OriginWorkDetail};
+use hachimi_world_server::service::origin::{
+    FreeTextResolution, NameInput, OriginArtistDetail, OriginWorkDetail, WorkImportResult,
+};
 use hachimi_world_server::service::song::{CreationTypeInfo, PublicSongDetail};
 use hachimi_world_server::web::routes::origin::{
     ArtistCreateReq, ArtistCursorListResp, ArtistIdReq, ArtistMergeReq, ArtistSearchResp, ArtistUpdateReq,
@@ -33,6 +35,19 @@ use serde_json::json;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
+
+trait Imported {
+    fn imported(self) -> OriginWorkDetail;
+}
+
+impl Imported for WorkImportResult {
+    fn imported(self) -> OriginWorkDetail {
+        match self {
+            WorkImportResult::Imported { work } => work,
+            WorkImportResult::ChooseWorks { choices } => panic!("expected an imported work, got choices {choices:?}"),
+        }
+    }
+}
 
 async fn spawn_mock_external_server() -> (String, tokio::task::JoinHandle<()>) {
     let png_bytes = generate_test_image(300, 300, ImageFormat::Png);
@@ -281,7 +296,9 @@ async fn spawn_mock_external_server() -> (String, tokio::task::JoinHandle<()>) {
                             "id": "rec-medley",
                             "title": "Vocaloid Medley",
                             "relations": [
-                                { "target-type": "work", "type": "performance", "work": { "id": "work-medley-1", "title": "Medley Part 1" } },
+                                { "target-type": "work", "type": "performance", "work": { "id": "work-medley-1", "title": "Medley Part 1", "relations": [
+                                    { "target-type": "artist", "type": "composer", "artist": { "id": "art-medley-composer", "name": "MedleyComposer" } }
+                                ] } },
                                 { "target-type": "work", "type": "performance", "work": { "id": "work-medley-2", "title": "Medley Part 2" } }
                             ]
                         })),
@@ -1393,9 +1410,9 @@ async fn test_external_import_dedup_and_wikidata_avatar_enrichment() {
                 },
             )
             .await
-            .parse_resp()
+            .parse_resp::<WorkImportResult>()
             .await
-            .unwrap();
+            .unwrap().imported();
         assert_eq!(mb_work.work.status, STATUS_VERIFIED);
         assert_eq!(mb_work.work.display_title, "千本樱");
         assert_eq!(mb_work.work.release_year, Some(2011));
@@ -1429,9 +1446,9 @@ async fn test_external_import_dedup_and_wikidata_avatar_enrichment() {
                 },
             )
             .await
-            .parse_resp()
+            .parse_resp::<WorkImportResult>()
             .await
-            .unwrap();
+            .unwrap().imported();
         assert_eq!(mb_work_repeat.work.id, mb_work.work.id);
 
         // Wait for async Wikidata + Commons CC-BY-SA P18 avatar enrichment to finish
@@ -1483,9 +1500,9 @@ async fn test_external_import_dedup_and_wikidata_avatar_enrichment() {
                 },
             )
             .await
-            .parse_resp()
+            .parse_resp::<WorkImportResult>()
             .await
-            .unwrap();
+            .unwrap().imported();
         assert_eq!(
             vocadb_work_1.work.reference_url.as_deref(),
             Some("https://www.nicovideo.jp/watch/sm1715919")
@@ -1502,9 +1519,9 @@ async fn test_external_import_dedup_and_wikidata_avatar_enrichment() {
                 },
             )
             .await
-            .parse_resp()
+            .parse_resp::<WorkImportResult>()
             .await
-            .unwrap();
+            .unwrap().imported();
         assert_eq!(vocadb_work_2.work.id, vocadb_work_1.work.id);
 
         // Fair Use image for Q42002 (ryo) must NOT be uploaded as avatar
@@ -1881,9 +1898,9 @@ async fn test_merge_preserves_external_ids_on_reimport() {
                 },
             )
             .await
-            .parse_resp()
+            .parse_resp::<WorkImportResult>()
             .await
-            .unwrap();
+            .unwrap().imported();
         let work_b: OriginWorkDetail = env
             .api
             .post(
@@ -1894,9 +1911,9 @@ async fn test_merge_preserves_external_ids_on_reimport() {
                 },
             )
             .await
-            .parse_resp()
+            .parse_resp::<WorkImportResult>()
             .await
-            .unwrap();
+            .unwrap().imported();
         assert_ne!(work_a.work.id, work_b.work.id);
 
         let art_a = work_a.work.artists[0].id;
@@ -1943,9 +1960,9 @@ async fn test_merge_preserves_external_ids_on_reimport() {
                     },
                 )
                 .await
-                .parse_resp()
+                .parse_resp::<WorkImportResult>()
                 .await
-                .unwrap();
+                .unwrap().imported();
             assert_eq!(reimported.work.id, work_b.work.id);
             assert!(reimported.work.artists.iter().any(|a| a.id == art_b));
             assert!(reimported.work.artists.iter().all(|a| a.id != art_a));
@@ -2380,8 +2397,8 @@ async fn test_concurrent_recording_import_dedups_and_detects_conflict() {
             env.api.post("/origin/work/import", &req_shared_1),
             env.api.post("/origin/work/import", &req_shared_2),
         );
-        let w1: OriginWorkDetail = r1.parse_resp().await.unwrap();
-        let w2: OriginWorkDetail = r2.parse_resp().await.unwrap();
+        let w1 = r1.parse_resp::<WorkImportResult>().await.unwrap().imported();
+        let w2 = r2.parse_resp::<WorkImportResult>().await.unwrap().imported();
         assert_eq!(w1.work.id, w2.work.id);
 
         // Both rec-shared-1 and rec-shared-2 map to that single work
@@ -2406,9 +2423,9 @@ async fn test_concurrent_recording_import_dedups_and_detects_conflict() {
                 },
             )
             .await
-            .parse_resp()
+            .parse_resp::<WorkImportResult>()
             .await
-            .unwrap();
+            .unwrap().imported();
         let c2: OriginWorkDetail = env
             .api
             .post(
@@ -2419,9 +2436,9 @@ async fn test_concurrent_recording_import_dedups_and_detects_conflict() {
                 },
             )
             .await
-            .parse_resp()
+            .parse_resp::<WorkImportResult>()
             .await
-            .unwrap();
+            .unwrap().imported();
         assert_ne!(c1.work.id, c2.work.id);
 
         let err = env
@@ -2434,7 +2451,7 @@ async fn test_concurrent_recording_import_dedups_and_detects_conflict() {
                 },
             )
             .await
-            .parse_resp::<OriginWorkDetail>()
+            .parse_resp::<WorkImportResult>()
             .await
             .unwrap_err();
         assert_eq!(err.code, "external_id_conflict");
@@ -2460,9 +2477,9 @@ async fn test_cross_provider_import_both_orders_and_title_no_automerge() {
                 },
             )
             .await
-            .parse_resp()
+            .parse_resp::<WorkImportResult>()
             .await
-            .unwrap();
+            .unwrap().imported();
         let vdb_second: OriginWorkDetail = env
             .api
             .post(
@@ -2473,9 +2490,9 @@ async fn test_cross_provider_import_both_orders_and_title_no_automerge() {
                 },
             )
             .await
-            .parse_resp()
+            .parse_resp::<WorkImportResult>()
             .await
-            .unwrap();
+            .unwrap().imported();
         assert_eq!(mb_first.work.id, vdb_second.work.id);
         assert_eq!(mb_first.work.artists[0].id, vdb_second.work.artists[0].id);
 
@@ -2490,9 +2507,9 @@ async fn test_cross_provider_import_both_orders_and_title_no_automerge() {
                 },
             )
             .await
-            .parse_resp()
+            .parse_resp::<WorkImportResult>()
             .await
-            .unwrap();
+            .unwrap().imported();
         let mb_second: OriginWorkDetail = env
             .api
             .post(
@@ -2503,9 +2520,9 @@ async fn test_cross_provider_import_both_orders_and_title_no_automerge() {
                 },
             )
             .await
-            .parse_resp()
+            .parse_resp::<WorkImportResult>()
             .await
-            .unwrap();
+            .unwrap().imported();
         assert_eq!(vdb_first.work.id, mb_second.work.id);
         assert_eq!(vdb_first.work.artists[0].id, mb_second.work.artists[0].id);
 
@@ -2520,9 +2537,9 @@ async fn test_cross_provider_import_both_orders_and_title_no_automerge() {
                 },
             )
             .await
-            .parse_resp()
+            .parse_resp::<WorkImportResult>()
             .await
-            .unwrap();
+            .unwrap().imported();
         let col_vdb: OriginWorkDetail = env
             .api
             .post(
@@ -2533,9 +2550,9 @@ async fn test_cross_provider_import_both_orders_and_title_no_automerge() {
                 },
             )
             .await
-            .parse_resp()
+            .parse_resp::<WorkImportResult>()
             .await
-            .unwrap();
+            .unwrap().imported();
         assert_ne!(col_mb.work.id, col_vdb.work.id);
     })
     .await;
@@ -2559,9 +2576,9 @@ async fn test_cover_vs_original_import_order_and_multi_work_error() {
                 },
             )
             .await
-            .parse_resp()
+            .parse_resp::<WorkImportResult>()
             .await
-            .unwrap();
+            .unwrap().imported();
         let then_orig: OriginWorkDetail = env
             .api
             .post(
@@ -2572,9 +2589,9 @@ async fn test_cover_vs_original_import_order_and_multi_work_error() {
                 },
             )
             .await
-            .parse_resp()
+            .parse_resp::<WorkImportResult>()
             .await
-            .unwrap();
+            .unwrap().imported();
         assert_eq!(first_cover.work.id, then_orig.work.id);
         assert_eq!(first_cover.work.release_year, Some(2011));
         assert_eq!(first_cover.work.artists.len(), 1);
@@ -2591,9 +2608,9 @@ async fn test_cover_vs_original_import_order_and_multi_work_error() {
                 },
             )
             .await
-            .parse_resp()
+            .parse_resp::<WorkImportResult>()
             .await
-            .unwrap();
+            .unwrap().imported();
         let then_cover: OriginWorkDetail = env
             .api
             .post(
@@ -2604,16 +2621,16 @@ async fn test_cover_vs_original_import_order_and_multi_work_error() {
                 },
             )
             .await
-            .parse_resp()
+            .parse_resp::<WorkImportResult>()
             .await
-            .unwrap();
+            .unwrap().imported();
         assert_eq!(first_orig.work.id, then_cover.work.id);
         assert_eq!(then_cover.work.release_year, Some(2011));
         assert_eq!(then_cover.work.artists.len(), 1);
         assert_eq!(then_cover.work.artists[0].canonical_name, "OriginalComposer");
 
-        // Multi-work recording returns `multiple_works_found`, while explicit `work:<id>` works
-        let medley_err = env
+        // A recording linked to several works (a medley) offers them to choose from and writes nothing
+        let medley = env
             .api
             .post(
                 "/origin/work/import",
@@ -2623,10 +2640,17 @@ async fn test_cover_vs_original_import_order_and_multi_work_error() {
                 },
             )
             .await
-            .parse_resp::<OriginWorkDetail>()
+            .parse_resp::<WorkImportResult>()
             .await
-            .unwrap_err();
-        assert_eq!(medley_err.code, "multiple_works_found");
+            .unwrap();
+        let WorkImportResult::ChooseWorks { choices } = medley else {
+            panic!("expected choices, got {medley:?}");
+        };
+        let ids: Vec<&str> = choices.iter().map(|c| c.external_id.as_str()).collect();
+        assert_eq!(ids, ["work:work-medley-1", "work:work-medley-2"]);
+        assert_eq!(choices[0].title, "Medley Part 1");
+        assert_eq!(choices[0].artist_names, ["MedleyComposer"]);
+        assert!(choices.iter().all(|c| c.provider == "musicbrainz" && c.local_work_id.is_none()));
 
         let explicit_work: OriginWorkDetail = env
             .api
@@ -2638,10 +2662,30 @@ async fn test_cover_vs_original_import_order_and_multi_work_error() {
                 },
             )
             .await
-            .parse_resp()
+            .parse_resp::<WorkImportResult>()
+            .await
+            .unwrap().imported();
+        assert_eq!(explicit_work.work.canonical_title, "Medley Part 1");
+
+        // Once imported, the choice points at the local work
+        let again = env
+            .api
+            .post(
+                "/origin/work/import",
+                &WorkImportReq {
+                    provider: "musicbrainz".to_string(),
+                    external_id: "rec-medley".to_string(),
+                },
+            )
+            .await
+            .parse_resp::<WorkImportResult>()
             .await
             .unwrap();
-        assert_eq!(explicit_work.work.canonical_title, "Medley Part 1");
+        let WorkImportResult::ChooseWorks { choices } = again else {
+            panic!("expected choices, got {again:?}");
+        };
+        assert_eq!(choices[0].local_work_id, Some(explicit_work.work.id));
+        assert_eq!(choices[1].local_work_id, None);
     })
     .await;
 }
@@ -3490,16 +3534,17 @@ async fn import_work_as(env: &common::TestEnvironment, provider: &str, external_
             },
         )
         .await
-        .parse_resp()
+        .parse_resp::<WorkImportResult>()
         .await
         .unwrap()
+        .imported()
 }
 
 async fn get_work(env: &common::TestEnvironment, id: OriginWorkId) -> OriginWorkDetail {
     env.api
         .get_query("/origin/work/detail", &WorkIdReq { id })
         .await
-        .parse_resp()
+        .parse_resp::<OriginWorkDetail>()
         .await
         .unwrap()
 }
@@ -3508,7 +3553,7 @@ async fn get_artist(env: &common::TestEnvironment, id: OriginArtistId) -> Origin
     env.api
         .get_query("/origin/artist/detail", &ArtistIdReq { id })
         .await
-        .parse_resp()
+        .parse_resp::<OriginArtistDetail>()
         .await
         .unwrap()
 }
@@ -3571,7 +3616,7 @@ async fn test_link_external_binds_existing_work_and_rejects_conflict() {
 
         env.api.set_token(contrib_tok.clone());
         let linked: OriginWorkDetail =
-            env.api.post("/origin/work/link_external", &link_req).await.parse_resp().await.unwrap();
+            env.api.post("/origin/work/link_external", &link_req).await.parse_resp::<WorkImportResult>().await.unwrap().imported();
         assert_eq!(linked.work.id, wid);
         // The external entry vouches for the work
         assert_eq!(linked.work.status, STATUS_VERIFIED);
@@ -3627,7 +3672,7 @@ async fn test_link_external_adopts_external_title_and_artists_for_unverified_wor
 
         env.api.set_token(contrib_tok.clone());
         let linked: OriginWorkDetail =
-            env.api.post("/origin/work/link_external", &link(wid, "4102")).await.parse_resp().await.unwrap();
+            env.api.post("/origin/work/link_external", &link(wid, "4102")).await.parse_resp::<WorkImportResult>().await.unwrap().imported();
         // The external entry decides the title; the typed one stays as an alias.
         assert_eq!(linked.work.canonical_title, "Adopt Song");
         assert!(linked.names.iter().any(|n| n.name == "adopt  SONG" && !n.is_primary && n.source == "typed"));
@@ -3650,7 +3695,7 @@ async fn test_link_external_adopts_external_title_and_artists_for_unverified_wor
         let case_artist = get_work(&env, case_wid).await.work.artists[0].id;
         env.api.set_token(contrib_tok.clone());
         let linked: OriginWorkDetail =
-            env.api.post("/origin/work/link_external", &link(case_wid, "4103")).await.parse_resp().await.unwrap();
+            env.api.post("/origin/work/link_external", &link(case_wid, "4103")).await.parse_resp::<WorkImportResult>().await.unwrap().imported();
         assert_eq!(linked.work.canonical_title, "Case Song");
         assert_eq!(linked.work.artists.len(), 1);
         assert_eq!(linked.work.artists[0].id, case_artist);
@@ -3664,7 +3709,7 @@ async fn test_link_external_adopts_external_title_and_artists_for_unverified_wor
         env.api.set_token(contrib_tok.clone());
         assert_is_ok(env.api.post("/origin/work/verify", &WorkIdReq { id: kept_wid }).await).await;
         let linked: OriginWorkDetail =
-            env.api.post("/origin/work/link_external", &link(kept_wid, "4104")).await.parse_resp().await.unwrap();
+            env.api.post("/origin/work/link_external", &link(kept_wid, "4104")).await.parse_resp::<WorkImportResult>().await.unwrap().imported();
         assert_eq!(linked.work.canonical_title, "kept song");
         let names: Vec<&str> = linked.work.artists.iter().map(|a| a.canonical_name.as_str()).collect();
         assert_eq!(names, vec!["Kept Artist", "Other Artist"]);
@@ -4102,7 +4147,7 @@ async fn test_provider_outage_returns_provider_unavailable() {
                 },
             )
             .await
-            .parse_resp::<OriginWorkDetail>()
+            .parse_resp::<WorkImportResult>()
             .await
             .unwrap_err();
         assert_eq!(err.code, "provider_unavailable");
@@ -4114,7 +4159,7 @@ async fn test_provider_outage_returns_provider_unavailable() {
                 &WorkImportReq { provider: "vocadb".to_string(), external_id: "9503".to_string() },
             )
             .await
-            .parse_resp::<OriginWorkDetail>()
+            .parse_resp::<WorkImportResult>()
             .await
             .unwrap_err();
         assert_eq!(err.code, "provider_unavailable");
