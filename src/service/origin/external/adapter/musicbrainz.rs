@@ -76,6 +76,20 @@ fn extract_canonical_work_creators(work: &MbWork) -> Vec<MbArtistRef> {
     composers
 }
 
+/// The work's artists: its composers and lyricists, then the performers of the picked recording when that
+/// recording is an original performance. A cover's performers are never attributed to the work.
+fn canonical_artist_refs(work: &MbWork, rec: Option<&MbRecording>, is_cover_recording: bool) -> Vec<MbArtistRef> {
+    let mut refs = extract_canonical_work_creators(work);
+    if !is_cover_recording && let Some(rec) = rec {
+        for credit in &rec.artist_credit {
+            if !refs.iter().any(|a| a.id == credit.artist.id) {
+                refs.push(credit.artist.clone());
+            }
+        }
+    }
+    refs
+}
+
 fn extract_work_earliest_non_cover_year(work: &MbWork) -> Option<i16> {
     work.relations
         .iter()
@@ -211,19 +225,9 @@ impl MusicBrainzProvider {
             });
         }
 
-        // Canonical artists: Work creators take strict precedence; never attribute a cover performer to the Work.
-        let canonical_creators = extract_canonical_work_creators(&work);
-        let artist_refs = if !canonical_creators.is_empty() {
-            canonical_creators
-        } else if !is_cover_recording {
-            rec_opt
-                .as_ref()
-                .map(|r| r.artist_credit.iter().map(|c| c.artist.clone()).collect())
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
-        let artists = self.enrich_artists(artist_refs).await;
+        let artists = self
+            .enrich_artists(canonical_artist_refs(&work, rec_opt.as_ref(), is_cover_recording))
+            .await;
 
         // Canonical release_year: earliest non-cover performance on the Work; fallback to rec only if not a cover.
         let release_year = extract_work_earliest_non_cover_year(&work).or_else(|| {
@@ -522,6 +526,42 @@ mod tests {
         let ids: Vec<&str> = folded[0].candidate_external_ids.iter().map(|(_, id)| id.as_str()).collect();
         assert_eq!(ids, ["a", "c", "d"]);
         assert_eq!(folded[1].external_id, "b");
+    }
+
+    fn work_by(creators: &[(&str, &str, &str)]) -> MbWork {
+        let relations: Vec<_> = creators
+            .iter()
+            .map(|(role, id, name)| serde_json::json!({"type": role, "artist": {"id": id, "name": name}}))
+            .collect();
+        serde_json::from_value(serde_json::json!({"id": "w", "title": "華爛漫 -Flowers-", "relations": relations}))
+            .unwrap()
+    }
+
+    fn artist_ids(refs: Vec<MbArtistRef>) -> Vec<String> {
+        refs.into_iter().map(|a| a.id).collect()
+    }
+
+    #[test]
+    fn original_performer_follows_the_work_creators() {
+        let work = work_by(&[("composer", "jun", "jun"), ("lyricist", "jun", "jun")]);
+        let rec = recording("r", "華爛漫 -Flowers-", "TЁЯRA", Some("2007-01-25"), None);
+        assert_eq!(artist_ids(canonical_artist_refs(&work, Some(&rec), false)), ["jun", "art"]);
+    }
+
+    #[test]
+    fn cover_performer_is_never_attributed() {
+        let work = work_by(&[("composer", "luo", "羅大佑")]);
+        let rec = recording("r", "野百合也有春天", "孟庭葦", Some("2005"), None);
+        assert_eq!(artist_ids(canonical_artist_refs(&work, Some(&rec), true)), ["luo"]);
+        assert!(canonical_artist_refs(&work_by(&[]), Some(&rec), true).is_empty());
+    }
+
+    #[test]
+    fn performer_who_is_also_a_creator_is_listed_once() {
+        let work = work_by(&[("composer", "art", "Alan Walker")]);
+        let rec = recording("r", "Routine", "Alan Walker", None, None);
+        assert_eq!(artist_ids(canonical_artist_refs(&work, Some(&rec), false)), ["art"]);
+        assert_eq!(artist_ids(canonical_artist_refs(&work_by(&[]), Some(&rec), false)), ["art"]);
     }
 }
 

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Changed
+
+- A work imported or linked from a MusicBrainz recording now keeps that recording's performers after the work's composers and lyricists, when the recording is an original performance. Before, a work with known creators listed only them, so a song like 華爛漫 -Flowers- showed its composer jun but not TЁЯRA. A cover's performers are still never attributed to the work. Existing works keep their artists until they are linked again
+
 ### Fixed
 
 - Importing from MusicBrainz failed with `provider_unavailable` whenever one lookup got a 503 or timed out. Every MusicBrainz request, lookups included, now retries a 503 or a timeout twice (after 1.5 s and 3 s) instead of only search retrying a 503 once
