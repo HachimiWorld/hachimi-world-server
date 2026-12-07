@@ -8,6 +8,10 @@
   - `/origin/external/search_artists` (GET, login): `provider`, `q`, `limit` (1..=25, default 10), the same as `/origin/external/search`. Response: `items`, each `provider`, `external_id`, `name`, `disambiguation` (MusicBrainz's note telling namesakes apart, or VocaDB's other names), `artist_type` (the provider's own kind, such as `Person`, `Group` or `Producer`), `country` (MusicBrainz only), `local_artist_id` (the artist that already has it, or null). Errors: `invalid_input`, `provider_not_found`, `provider_unavailable`
   - `/origin/artist/link_external` (POST, contributor): `artist_id`, `provider`, `external_id`. Adds the external artist's IDs (including its Wikidata QID) and names to the artist. An unverified artist takes the external name, keeps the typed one as an alias, and becomes verified; a verified one keeps its name. Wikidata labels and an avatar the artist lacks follow in the background, as on import. Response: the artist's detail. Errors: `external_id_conflict` (another artist already has one of those IDs; merge the two instead), `not_found`, `invalid_input`, `provider_not_found`, `provider_unavailable`
 
+### Changed
+
+- A work imported or linked from a MusicBrainz recording now keeps that recording's performers after the work's composers and lyricists, when the recording is an original performance. Before, a work with known creators listed only them, so a song like 華爛漫 -Flowers- showed its composer jun but not TЁЯRA. A cover's performers are still never attributed to the work. Existing works keep their artists until they are linked again
+
 ### Fixed
 
 - Importing from MusicBrainz failed with `provider_unavailable` whenever one lookup got a 503 or timed out. Every MusicBrainz request, lookups included, now retries a 503 or a timeout twice (after 1.5 s and 3 s) instead of only search retrying a 503 once
