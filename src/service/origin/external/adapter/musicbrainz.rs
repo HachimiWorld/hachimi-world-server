@@ -1,5 +1,6 @@
 use super::{
-    parse_release_year, ExternalArtistBundle, ExternalFetchError, ExternalFetchOutcome, ExternalImportBundle, ExternalWorkChoice, ExternalName,
+    known_site, parse_release_year, site_label, ExternalArtistBundle, ExternalCredit, ExternalEntryDetails, ExternalFact,
+    ExternalFetchError, ExternalFetchOutcome, ExternalImportBundle, ExternalLink, ExternalWorkChoice, ExternalName,
     ExternalOriginProvider, ExternalSearchRawItem, ExternalArtistSearchRawItem,
 };
 use crate::service::origin::external::client::crosslink::{
@@ -104,12 +105,144 @@ fn extract_work_earliest_non_cover_year(work: &MbWork) -> Option<i16> {
         .min()
 }
 
+const MB_SITE: &str = "https://musicbrainz.org";
+
+fn mb_link(kind: &str, entity: &str, mbid: &str) -> ExternalLink {
+    ExternalLink {
+        kind: kind.to_string(),
+        label: "MusicBrainz".to_string(),
+        url: format!("{MB_SITE}/{entity}/{mbid}"),
+    }
+}
+
+/// URL relation types worth showing whatever the site. Library catalogues ("other databases", "VIAF"), stores,
+/// streaming services and the like are shown only when they are on a [`known_site`], such as VocaDB or Spotify.
+const SHOWN_URL_RELATIONS: &[&str] = &[
+    "official homepage",
+    "social network",
+    "video channel",
+    "youtube",
+    "wikidata",
+    "wikipedia",
+    "lyrics",
+    "blog",
+    "bandcamp",
+    "soundcloud",
+];
+
+/// Appends the URL relations of `relations` worth showing as `web` links: see [`SHOWN_URL_RELATIONS`]. One link
+/// per known site is kept, so a store's pages for each country don't crowd the list.
+fn push_url_links(links: &mut Vec<ExternalLink>, relations: &[MbRelation]) {
+    for rel in relations {
+        let Some(url) = rel.url.as_ref().map(|u| u.resource.as_str()) else {
+            continue;
+        };
+        let rel_type = rel.rel_type.as_deref().unwrap_or("").to_ascii_lowercase();
+        let known = known_site(url);
+        if known.is_none() && !SHOWN_URL_RELATIONS.contains(&rel_type.as_str()) {
+            continue;
+        }
+        let label = site_label(url);
+        let duplicate = links.iter().any(|l| l.url == url || (known.is_some() && l.kind == "web" && l.label == label));
+        if !duplicate {
+            links.push(ExternalLink {
+                kind: "web".to_string(),
+                label,
+                url: url.to_string(),
+            });
+        }
+    }
+}
+
+fn fact(key: &str, value: impl Into<String>) -> ExternalFact {
+    ExternalFact {
+        key: key.to_string(),
+        value: value.into(),
+    }
+}
+
+fn non_blank(value: Option<&String>) -> Option<String> {
+    value.map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
+}
+
+/// Credits in first-seen order, one per artist, with each artist's roles merged.
+#[derive(Default)]
+struct MbCredits(Vec<ExternalCredit>);
+
+impl MbCredits {
+    fn add(&mut self, artist: &MbArtistRef, role: String, imported: bool) {
+        let key = ("mb_artist".to_string(), artist.id.clone());
+        match self.0.iter_mut().find(|c| c.external_id.as_ref() == Some(&key)) {
+            Some(credit) => {
+                if !credit.roles.contains(&role) {
+                    credit.roles.push(role);
+                }
+                credit.imported |= imported;
+            }
+            None => self.0.push(ExternalCredit {
+                name: artist.name.clone(),
+                roles: vec![role],
+                imported,
+                external_id: Some(key),
+                url: Some(format!("{MB_SITE}/artist/{}", artist.id)),
+            }),
+        }
+    }
+
+    /// The artist relations of a work or a recording: "composer", "lyricist", "vocal (lead vocals)" and so on.
+    fn add_relations(&mut self, relations: &[MbRelation], imported: &HashSet<&str>) {
+        for rel in relations {
+            let Some(ref artist) = rel.artist else {
+                continue;
+            };
+            let kind = rel.rel_type.clone().unwrap_or_else(|| "related".to_string());
+            let role = if rel.attributes.is_empty() {
+                kind
+            } else {
+                format!("{kind} ({})", rel.attributes.join(", "))
+            };
+            self.add(artist, role, imported.contains(artist.id.as_str()));
+        }
+    }
+}
+
+/// Facts and links of the recording an import was reached from.
+fn recording_details(rec: &MbRecording, details: &mut ExternalEntryDetails) {
+    details.length_seconds = rec.length.and_then(|ms| i32::try_from(ms / 1000).ok());
+    details.date = non_blank(rec.first_release_date.as_ref());
+    if !rec.isrcs.is_empty() {
+        details.facts.push(fact("isrc", rec.isrcs.join(", ")));
+    }
+}
+
 /// An artist's bundle: its MusicBrainz ID, and the aliases, linked IDs and Wikidata QID of its `detail` when
 /// that could be fetched.
 fn mb_artist_bundle(canonical_name: String, mbid: &str, detail: Option<MbArtist>) -> ExternalArtistBundle {
     let mut external_ids = vec![("mb_artist".to_string(), mbid.to_string())];
+    let mut details = ExternalEntryDetails {
+        links: vec![mb_link("entry", "artist", mbid)],
+        ..Default::default()
+    };
     let (names, wikidata_qid) = match detail {
         Some(detail) => {
+            push_url_links(&mut details.links, &detail.relations);
+            details.disambiguation = non_blank(detail.disambiguation.as_ref());
+            details.entry_type = non_blank(detail.artist_type.as_ref());
+            if let Some(ref span) = detail.life_span {
+                details.date = non_blank(span.begin.as_ref());
+                if let Some(end) = non_blank(span.end.as_ref()) {
+                    details.facts.push(fact("end_date", end));
+                }
+            }
+            if let Some(country) = non_blank(detail.country.as_ref()) {
+                details.facts.push(fact("country", country));
+            }
+            if let Some(ref area) = detail.area {
+                details.facts.push(fact("area", area.name.clone()));
+            }
+            if let Some(gender) = non_blank(detail.gender.as_ref()) {
+                details.facts.push(fact("gender", gender));
+            }
             let (url_ext, mut qid) = extract_artist_external_ids_from_urls(url_strs_from_relations(&detail.relations));
             if qid.is_none() {
                 qid = extract_wikidata_qid(&detail.relations);
@@ -135,6 +268,7 @@ fn mb_artist_bundle(canonical_name: String, mbid: &str, detail: Option<MbArtist>
         names,
         external_ids,
         wikidata_qid,
+        details,
     }
 }
 
@@ -228,9 +362,9 @@ impl MusicBrainzProvider {
             });
         }
 
-        let artists = self
-            .enrich_artists(canonical_artist_refs(&work, rec_opt.as_ref(), is_cover_recording))
-            .await;
+        let artist_refs = canonical_artist_refs(&work, rec_opt.as_ref(), is_cover_recording);
+        let details = work_details(&work, rec_opt.as_ref(), is_cover_recording, &artist_refs);
+        let artists = self.enrich_artists(artist_refs).await;
 
         // Canonical release_year: earliest non-cover performance on the Work; fallback to rec only if not a cover.
         let release_year = extract_work_earliest_non_cover_year(&work).or_else(|| {
@@ -257,8 +391,55 @@ impl MusicBrainzProvider {
             names,
             external_ids,
             artists,
+            details,
         }
     }
+}
+
+/// The details of a work import: the recording it was reached from (if any) first, then the work.
+fn work_details(
+    work: &MbWork,
+    rec: Option<&MbRecording>,
+    is_cover_recording: bool,
+    imported: &[MbArtistRef],
+) -> ExternalEntryDetails {
+    let imported: HashSet<&str> = imported.iter().map(|a| a.id.as_str()).collect();
+    let mut details = ExternalEntryDetails {
+        disambiguation: non_blank(work.disambiguation.as_ref()),
+        entry_type: non_blank(work.work_type.as_ref()),
+        ..Default::default()
+    };
+    let mut credits = MbCredits::default();
+    credits.add_relations(&work.relations, &imported);
+    if let Some(rec) = rec {
+        details.links.push(mb_link("recording", "recording", &rec.id));
+        recording_details(rec, &mut details);
+        let label = match non_blank(rec.disambiguation.as_ref()) {
+            Some(d) => format!("{} ({d})", rec.title),
+            None => rec.title.clone(),
+        };
+        details.facts.insert(0, fact("recording", label));
+        if is_cover_recording {
+            details.facts.push(fact("cover_recording", "true"));
+        }
+        for credit in &rec.artist_credit {
+            credits.add(&credit.artist, "performer".to_string(), imported.contains(credit.artist.id.as_str()));
+        }
+        credits.add_relations(&rec.relations, &imported);
+    }
+    details.links.push(mb_link("work", "work", &work.id));
+    if let Some(language) = non_blank(work.language.as_ref()) {
+        details.facts.push(fact("language", language));
+    }
+    if !work.iswcs.is_empty() {
+        details.facts.push(fact("iswc", work.iswcs.join(", ")));
+    }
+    push_url_links(&mut details.links, &work.relations);
+    if let Some(rec) = rec {
+        push_url_links(&mut details.links, &rec.relations);
+    }
+    details.credits = credits.0;
+    details
 }
 
 #[async_trait]
@@ -368,6 +549,20 @@ impl ExternalOriginProvider for MusicBrainzProvider {
         }
 
         let artist_refs: Vec<MbArtistRef> = rec.artist_credit.iter().map(|c| c.artist.clone()).collect();
+        let mut details = ExternalEntryDetails {
+            disambiguation: non_blank(rec.disambiguation.as_ref()),
+            links: vec![mb_link("recording", "recording", &rec.id)],
+            ..Default::default()
+        };
+        recording_details(&rec, &mut details);
+        push_url_links(&mut details.links, &rec.relations);
+        let imported: HashSet<&str> = artist_refs.iter().map(|a| a.id.as_str()).collect();
+        let mut credits = MbCredits::default();
+        for credit in &rec.artist_credit {
+            credits.add(&credit.artist, "performer".to_string(), true);
+        }
+        credits.add_relations(&rec.relations, &imported);
+        details.credits = credits.0;
         let artists = self.enrich_artists(artist_refs).await;
 
         Ok(ExternalFetchOutcome::Bundle(ExternalImportBundle {
@@ -378,6 +573,7 @@ impl ExternalOriginProvider for MusicBrainzProvider {
             names: Vec::new(),
             external_ids,
             artists,
+            details,
         }))
     }
 

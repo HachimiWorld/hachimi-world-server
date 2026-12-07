@@ -7,6 +7,23 @@
 - Linking an origin artist to a MusicBrainz or VocaDB artist, as works already can
   - `/origin/external/search_artists` (GET, login): `provider`, `q`, `limit` (1..=25, default 10), the same as `/origin/external/search`. Response: `items`, each `provider`, `external_id`, `name`, `disambiguation` (MusicBrainz's note telling namesakes apart, or VocaDB's other names), `artist_type` (the provider's own kind, such as `Person`, `Group` or `Producer`), `country` (MusicBrainz only), `local_artist_id` (the artist that already has it, or null). Errors: `invalid_input`, `provider_not_found`, `provider_unavailable`
   - `/origin/artist/link_external` (POST, contributor): `artist_id`, `provider`, `external_id`. Adds the external artist's IDs (including its Wikidata QID) and names to the artist. An unverified artist takes the external name, keeps the typed one as an alias, and becomes verified; a verified one keeps its name. Wikidata labels and an avatar the artist lacks follow in the background, as on import. Response: the artist's detail. Errors: `external_id_conflict` (another artist already has one of those IDs; merge the two instead), `not_found`, `invalid_input`, `provider_not_found`, `provider_unavailable`
+- Previewing an external entry before linking or importing it. Nothing is written. What was fetched is kept for 10 minutes, and linking or importing the same entry in that time reuses it instead of fetching again
+  - `/origin/external/preview` (GET, login): `provider`, `external_id` (as a search returned it). Response, tagged by `type`: `choose_works` with `choices` (as `/origin/work/import`), or `preview` with `preview`:
+    - `provider`, `external_id`, `title`, `names` (`locale`, `name`), `release_year`, `reference_url`
+    - `external_ids` (`provider`, `external_id`): the IDs an import adds
+    - `local_work_id`: the work that already has one of them, or null
+    - `details`:
+      - `links` (`kind`, `label`, `url`), the entry's own page first. `kind` is `entry`, `work` or `recording` (MusicBrainz), `original` (the original of a VocaDB derivative), or `web` (a link the provider lists)
+      - `disambiguation`
+      - `entry_type`: the provider's own name for the kind of entry, such as `Song`, `Original`, `Cover` or `Person`
+      - `length_seconds`
+      - `date`: as the provider gives it, possibly partial
+      - `facts` (`key`, `value`). Keys: `recording`, `cover_recording`, `language`, `iswc`, `isrc`, `country`, `area`, `gender`, `end_date`
+      - `credits` (`name`, `roles`, `imported`, `url`, `local_artist_id`): everyone the entry credits. `imported` is false for those an import leaves out, such as supporting credits or a cover's performers
+      - `picture_url`: VocaDB artists only
+    - Errors: `not_found`, `invalid_input`, `provider_not_found`, `provider_unavailable`
+  - `/origin/external/preview_artist` (GET, login): the same for an artist from `/origin/external/search_artists`. Response: `provider`, `external_id`, `name`, `names`, `external_ids`, `local_artist_id`, `details`
+
 
 ### Changed
 

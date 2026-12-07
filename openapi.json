@@ -10318,6 +10318,164 @@
         }
       }
     },
+    "/origin/external/preview": {
+      "get": {
+        "tags": [
+          "origin"
+        ],
+        "description": "@since 261208",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "external_id",
+            "description": "As a search returned it.",
+            "required": true,
+            "schema": {
+              "description": "As a search returned it.",
+              "type": "string"
+            },
+            "style": "form"
+          },
+          {
+            "in": "query",
+            "name": "provider",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "style": "form"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/ExternalWorkPreviewResult"
+                        },
+                        "ok": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "ok",
+                        "data"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/CommonError"
+                        },
+                        "ok": {
+                          "const": false
+                        }
+                      },
+                      "required": [
+                        "ok",
+                        "data"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "text/plain; charset=utf-8": {}
+            }
+          }
+        }
+      }
+    },
+    "/origin/external/preview_artist": {
+      "get": {
+        "tags": [
+          "origin"
+        ],
+        "description": "@since 261208",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "external_id",
+            "description": "As a search returned it.",
+            "required": true,
+            "schema": {
+              "description": "As a search returned it.",
+              "type": "string"
+            },
+            "style": "form"
+          },
+          {
+            "in": "query",
+            "name": "provider",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "style": "form"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/ExternalArtistPreview"
+                        },
+                        "ok": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "ok",
+                        "data"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/CommonError"
+                        },
+                        "ok": {
+                          "const": false
+                        }
+                      },
+                      "required": [
+                        "ok",
+                        "data"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "text/plain; charset=utf-8": {}
+            }
+          }
+        }
+      }
+    },
     "/origin/work/import": {
       "post": {
         "tags": [
@@ -13263,6 +13421,52 @@
           "name"
         ]
       },
+      "ExternalArtistPreview": {
+        "description": "What linking an external artist would bring, read without writing anything. @since 261208",
+        "type": "object",
+        "properties": {
+          "details": {
+            "$ref": "#/components/schemas/ExternalEntryPreview"
+          },
+          "external_id": {
+            "type": "string"
+          },
+          "external_ids": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExternalIdPreview"
+            }
+          },
+          "local_artist_id": {
+            "description": "The local artist that already has one of these external IDs.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "name": {
+            "type": "string"
+          },
+          "names": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExternalNamePreview"
+            }
+          },
+          "provider": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "external_id",
+          "name",
+          "names",
+          "external_ids",
+          "details"
+        ]
+      },
       "ExternalArtistSearchResp": {
         "description": "@since 261207",
         "type": "object",
@@ -13278,6 +13482,146 @@
           "items"
         ]
       },
+      "ExternalCreditPreview": {
+        "description": "An artist an external entry credits. @since 261208",
+        "type": "object",
+        "properties": {
+          "imported": {
+            "description": "Whether linking or importing brings this artist to the work.",
+            "type": "boolean"
+          },
+          "local_artist_id": {
+            "description": "The local artist that already has this external artist.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "name": {
+            "type": "string"
+          },
+          "roles": {
+            "description": "The provider's roles as it names them, such as \"composer\" or \"performer\" (MusicBrainz), or\n \"Producer\", \"Vocalist\" and \"Support\" (VocaDB).",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "url": {
+            "description": "The artist's page on the provider.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "name",
+          "roles",
+          "imported"
+        ]
+      },
+      "ExternalEntryPreview": {
+        "description": "What a provider says about an entry beyond what is imported. @since 261208",
+        "type": "object",
+        "properties": {
+          "credits": {
+            "description": "Everyone the entry credits, including those not imported.",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExternalCreditPreview"
+            }
+          },
+          "date": {
+            "description": "A date as the provider gives it, possibly partial (\"2018\", \"2018-03-09\"): the first release of a\n MusicBrainz recording, the publish date of a VocaDB song, or the start of a MusicBrainz artist's life span.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "disambiguation": {
+            "description": "The provider's note telling same-named entries apart.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "entry_type": {
+            "description": "The provider's kind of entry as it names it: a MusicBrainz work type (\"Song\"), a VocaDB song type\n (\"Original\", \"Cover\", \"Remaster\"), or an artist type (\"Person\", \"Group\", \"Producer\", \"Vocaloid\").",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "facts": {
+            "description": "Other facts. Keys: `recording` (the MusicBrainz recording the work was reached from),\n `cover_recording` (\"true\" when that recording is a cover, so its performers aren't imported),\n `language` (ISO 639-3), `iswc`, `isrc`, `country` (ISO 3166-1), `area`, `gender`, `end_date`.",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExternalFact"
+            }
+          },
+          "length_seconds": {
+            "description": "Length of the recording or song, in seconds.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "links": {
+            "description": "Pages to check, the entry's own first.",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExternalLink2"
+            }
+          },
+          "picture_url": {
+            "description": "A picture of the artist. VocaDB only.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "links",
+          "facts",
+          "credits"
+        ]
+      },
+      "ExternalFact": {
+        "description": "A fact about an entry, see [`ExternalEntryDetails::facts`]. @since 261208",
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "value"
+        ]
+      },
+      "ExternalIdPreview": {
+        "description": "An external ID an import would add, such as `mb_work`, `vocadb_song` or `niconico_smid`. @since 261208",
+        "type": "object",
+        "properties": {
+          "external_id": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "external_id"
+        ]
+      },
       "ExternalLink": {
         "type": "object",
         "properties": {
@@ -13291,6 +13635,63 @@
         "required": [
           "platform",
           "url"
+        ]
+      },
+      "ExternalLink2": {
+        "description": "A page about an entry. @since 261208",
+        "type": "object",
+        "properties": {
+          "kind": {
+            "description": "`entry` (the entry itself), `work` and `recording` (on MusicBrainz, the two entries an import from a\n recording reads), `original` (the original of a VocaDB derivative), or `web` (a link the provider lists).",
+            "type": "string"
+          },
+          "label": {
+            "description": "The site, or the provider's description of the link.",
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "label",
+          "url"
+        ]
+      },
+      "ExternalNamePreview": {
+        "description": "A name an external entry gives. @since 261208",
+        "type": "object",
+        "properties": {
+          "locale": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ]
+      },
+      "ExternalPreviewReq": {
+        "description": "@since 261208",
+        "type": "object",
+        "properties": {
+          "external_id": {
+            "description": "As a search returned it.",
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "external_id"
         ]
       },
       "ExternalProvidersResp": {
@@ -13441,6 +13842,108 @@
           "external_id",
           "title",
           "artist_names"
+        ]
+      },
+      "ExternalWorkPreview": {
+        "description": "What importing or linking an external entry would bring, read without writing anything. @since 261208",
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "details": {
+            "$ref": "#/components/schemas/ExternalEntryPreview"
+          },
+          "external_id": {
+            "type": "string"
+          },
+          "external_ids": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExternalIdPreview"
+            }
+          },
+          "local_work_id": {
+            "description": "The local work that already has one of these external IDs.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "names": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExternalNamePreview"
+            }
+          },
+          "provider": {
+            "type": "string"
+          },
+          "reference_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "release_year": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int16",
+            "maximum": 32767,
+            "minimum": -32768
+          }
+        },
+        "required": [
+          "provider",
+          "external_id",
+          "title",
+          "names",
+          "external_ids",
+          "details"
+        ]
+      },
+      "ExternalWorkPreviewResult": {
+        "description": "Result of previewing an external entry. @since 261208",
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "preview"
+              },
+              "preview": {
+                "$ref": "#/components/schemas/ExternalWorkPreview"
+              }
+            },
+            "required": [
+              "type",
+              "preview"
+            ]
+          },
+          {
+            "description": "The entry points at several works, as a medley recording does; preview the chosen one by its `external_id`.",
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "choose_works"
+              },
+              "choices": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ExternalWorkChoice"
+                }
+              }
+            },
+            "required": [
+              "type",
+              "choices"
+            ]
+          }
         ]
       },
       "FavoritePlaylistItem": {

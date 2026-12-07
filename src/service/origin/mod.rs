@@ -7,6 +7,7 @@ pub mod external;
 mod free_text;
 mod import;
 mod model;
+mod preview;
 mod query;
 mod song_origins;
 
@@ -22,8 +23,11 @@ pub use free_text::{
     free_text_origin_lock_keys, match_free_text_origin_readonly, resolve_free_text_origin_tx,
 };
 pub use import::{import_work, link_external_artist, link_external_work, search_external, search_external_artists};
+pub use preview::{preview_external_artist, preview_external_work};
 pub use model::{
-    CreateArtistInput, CreateWorkInput, ExternalArtistCandidate, ExternalSearchCandidate, ExternalWorkChoice, WorkImportResult, NameInput, OriginArtistBrief, OriginArtistDetail,
+    CreateArtistInput, CreateWorkInput, ExternalArtistCandidate, ExternalArtistPreview, ExternalCreditPreview,
+    ExternalEntryPreview, ExternalIdPreview, ExternalNamePreview, ExternalSearchCandidate, ExternalWorkChoice,
+    ExternalWorkPreview, ExternalWorkPreviewResult, WorkImportResult, NameInput, OriginArtistBrief, OriginArtistDetail,
     OriginNameItem, OriginWorkBrief, OriginWorkDetail, UpdateArtistInput, UpdateWorkInput,
 };
 pub use query::{

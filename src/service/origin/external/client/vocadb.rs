@@ -43,6 +43,12 @@ pub struct VocaDbSong {
     pub pvs: Vec<VocaDbPv>,
     #[serde(rename = "webLinks", default)]
     pub web_links: Vec<VocaDbWebLink>,
+    /// @since 261208
+    #[serde(rename = "lengthSeconds", default)]
+    pub length_seconds: Option<i32>,
+    /// The song this one derives from (a cover's original), or 0. @since 261208
+    #[serde(rename = "originalVersionId", default)]
+    pub original_version_id: Option<i64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -80,6 +86,21 @@ pub struct VocaDbArtist {
     pub names: Vec<VocaDbName>,
     #[serde(rename = "webLinks", default)]
     pub web_links: Vec<VocaDbWebLink>,
+    /// Such as "Producer", "Vocaloid" or "Circle". @since 261208
+    #[serde(rename = "artistType", default)]
+    pub artist_type: Option<String>,
+    /// @since 261208
+    #[serde(rename = "mainPicture", default)]
+    pub main_picture: Option<VocaDbPicture>,
+}
+
+/// @since 261208
+#[derive(Debug, Clone, Deserialize)]
+pub struct VocaDbPicture {
+    #[serde(rename = "urlThumb", default)]
+    pub url_thumb: Option<String>,
+    #[serde(rename = "urlOriginal", default)]
+    pub url_original: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -201,7 +222,7 @@ impl VocaDbClient {
     }
 
     pub async fn get_artist(&self, id: i64) -> anyhow::Result<Option<VocaDbArtist>> {
-        self.get_optional(&format!("{}/artists/{}?fields=Names,WebLinks", self.base_url, id))
+        self.get_optional(&format!("{}/artists/{}?fields=Names,WebLinks,MainPicture", self.base_url, id))
             .await
     }
 
