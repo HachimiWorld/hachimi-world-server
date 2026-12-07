@@ -1,12 +1,12 @@
 use super::{
     parse_release_year, ExternalArtistBundle, ExternalFetchError, ExternalFetchOutcome, ExternalImportBundle, ExternalWorkChoice, ExternalName,
-    ExternalOriginProvider, ExternalSearchRawItem,
+    ExternalOriginProvider, ExternalSearchRawItem, ExternalArtistSearchRawItem,
 };
 use crate::service::origin::external::client::crosslink::{
     extract_artist_external_ids_from_urls, extract_work_external_ids_from_urls,
 };
 use crate::service::origin::external::client::musicbrainz::{
-    extract_wikidata_qid, MbAlias, MbArtistRef, MbRecording, MbRelation, MbWork,
+    extract_wikidata_qid, MbAlias, MbArtist, MbArtistRef, MbArtistSearchItem, MbRecording, MbRelation, MbWork,
     MusicBrainzClient,
 };
 use async_trait::async_trait;
@@ -104,6 +104,40 @@ fn extract_work_earliest_non_cover_year(work: &MbWork) -> Option<i16> {
         .min()
 }
 
+/// An artist's bundle: its MusicBrainz ID, and the aliases, linked IDs and Wikidata QID of its `detail` when
+/// that could be fetched.
+fn mb_artist_bundle(canonical_name: String, mbid: &str, detail: Option<MbArtist>) -> ExternalArtistBundle {
+    let mut external_ids = vec![("mb_artist".to_string(), mbid.to_string())];
+    let (names, wikidata_qid) = match detail {
+        Some(detail) => {
+            let (url_ext, mut qid) = extract_artist_external_ids_from_urls(url_strs_from_relations(&detail.relations));
+            if qid.is_none() {
+                qid = extract_wikidata_qid(&detail.relations);
+            }
+            for pair in url_ext {
+                if !external_ids.contains(&pair) {
+                    external_ids.push(pair);
+                }
+            }
+            if let Some(ref q) = qid {
+                let pair = ("wikidata".to_string(), q.clone());
+                if !external_ids.contains(&pair) {
+                    external_ids.push(pair);
+                }
+            }
+            (detail.aliases.into_iter().map(mb_alias_name).collect(), qid)
+        }
+        None => (vec![], None),
+    };
+    ExternalArtistBundle {
+        canonical_name,
+        default_locale: None,
+        names,
+        external_ids,
+        wikidata_qid,
+    }
+}
+
 impl MusicBrainzProvider {
     async fn enrich_artists(&self, artist_refs: Vec<MbArtistRef>) -> Vec<ExternalArtistBundle> {
         let mut seen = HashSet::new();
@@ -112,45 +146,14 @@ impl MusicBrainzProvider {
             if !seen.insert(aref.id.clone()) {
                 continue;
             }
-            let mut ext_seen = HashSet::new();
-            let mut artist_ext = Vec::new();
-            ext_seen.insert(("mb_artist".to_string(), aref.id.clone()));
-            artist_ext.push(("mb_artist".to_string(), aref.id.clone()));
-
-            let (artist_names, wikidata_qid) = match self.client.get_artist(&aref.id).await {
-                Ok(Some(detail)) => {
-                    let urls = url_strs_from_relations(&detail.relations);
-                    let (url_ext, mut qid) = extract_artist_external_ids_from_urls(urls);
-                    if qid.is_none() {
-                        qid = extract_wikidata_qid(&detail.relations);
-                    }
-                    for pair in url_ext {
-                        if ext_seen.insert(pair.clone()) {
-                            artist_ext.push(pair);
-                        }
-                    }
-                    if let Some(ref q) = qid {
-                        let pair = ("wikidata".to_string(), q.clone());
-                        if ext_seen.insert(pair.clone()) {
-                            artist_ext.push(pair);
-                        }
-                    }
-                    let aliases = detail.aliases.into_iter().map(mb_alias_name).collect();
-                    (aliases, qid)
-                }
-                Ok(None) => (vec![], None),
+            let detail = match self.client.get_artist(&aref.id).await {
+                Ok(detail) => detail,
                 Err(e) => {
                     warn!("Failed to fetch MusicBrainz artist {}: {e:?}", aref.id);
-                    (vec![], None)
+                    None
                 }
             };
-            artists.push(ExternalArtistBundle {
-                canonical_name: aref.name,
-                default_locale: None,
-                names: artist_names,
-                external_ids: artist_ext,
-                wikidata_qid,
-            });
+            artists.push(mb_artist_bundle(aref.name, &aref.id, detail));
         }
         artists
     }
@@ -377,6 +380,29 @@ impl ExternalOriginProvider for MusicBrainzProvider {
             artists,
         }))
     }
+
+    async fn search_artists(&self, query: &str, limit: usize) -> anyhow::Result<Vec<ExternalArtistSearchRawItem>> {
+        let Some(lucene) = build_artist_query(query) else {
+            return Ok(vec![]);
+        };
+        let artists = self.client.search_artists(&lucene, limit).await?;
+        Ok(artists.into_iter().map(artist_search_item).collect())
+    }
+
+    async fn fetch_artist_bundle(&self, external_id: &str) -> Result<ExternalArtistBundle, ExternalFetchError> {
+        let mbid = external_id.trim();
+        if mbid.is_empty() {
+            return Err(ExternalFetchError::InvalidInput("Empty MusicBrainz artist id".to_string()));
+        }
+        let detail = self
+            .client
+            .get_artist(mbid)
+            .await
+            .map_err(ExternalFetchError::Other)?
+            .ok_or_else(|| ExternalFetchError::NotFound(format!("MusicBrainz artist {mbid} not found")))?;
+        let (name, id) = (detail.name.clone(), detail.id.clone());
+        Ok(mb_artist_bundle(name, &id, Some(detail)))
+    }
 }
 
 /// Lucene characters that `query` would otherwise read as syntax.
@@ -417,6 +443,39 @@ fn build_recording_query(input: &str) -> Option<String> {
         .join(" ");
     let phrase = input.split_whitespace().collect::<Vec<_>>().join(" ").replace('\\', "\\\\").replace('"', "\\\"");
     Some(format!("{required} recording:\"{phrase}\"^4"))
+}
+
+/// Turns free text into an artist query where every word has to appear in the name, an alias or the
+/// sort name, and an exact name ranks first.
+fn build_artist_query(input: &str) -> Option<String> {
+    let terms: Vec<String> = input
+        .split_whitespace()
+        .filter(|t| t.chars().any(char::is_alphanumeric))
+        .take(12)
+        .map(escape_lucene)
+        .collect();
+    if terms.is_empty() {
+        return None;
+    }
+    let required = terms
+        .iter()
+        .map(|t| format!("+(artist:{t} OR alias:{t} OR sortname:{t})"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let phrase = input.split_whitespace().collect::<Vec<_>>().join(" ").replace('\\', "\\\\").replace('"', "\\\"");
+    Some(format!("{required} artist:\"{phrase}\"^4"))
+}
+
+fn artist_search_item(artist: MbArtistSearchItem) -> ExternalArtistSearchRawItem {
+    ExternalArtistSearchRawItem {
+        provider: "musicbrainz".to_string(),
+        candidate_external_ids: vec![("mb_artist".to_string(), artist.id.clone())],
+        external_id: artist.id,
+        name: artist.name,
+        disambiguation: artist.disambiguation.filter(|d| !d.trim().is_empty()),
+        artist_type: artist.artist_type,
+        country: artist.country,
+    }
 }
 
 /// Folds recordings of the same title by the same credit into one item, in search order.

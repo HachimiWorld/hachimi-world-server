@@ -110,6 +110,27 @@ pub struct MbArtist {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+pub struct MbArtistSearchResp {
+    #[serde(default)]
+    pub artists: Vec<MbArtistSearchItem>,
+}
+
+/// An artist as the search index returns it: enough to tell namesakes apart.
+#[derive(Debug, Clone, Deserialize)]
+pub struct MbArtistSearchItem {
+    pub id: String,
+    pub name: String,
+    /// "Person", "Group", "Orchestra", "Choir", "Character" or "Other".
+    #[serde(rename = "type", default)]
+    pub artist_type: Option<String>,
+    /// ISO 3166-1 code, such as "JP".
+    #[serde(default)]
+    pub country: Option<String>,
+    #[serde(default)]
+    pub disambiguation: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
 pub struct MbAlias {
     pub name: String,
     #[serde(default)]
@@ -161,6 +182,26 @@ impl MusicBrainzClient {
         }
         let body: MbRecordingSearchResp = resp.json().await?;
         Ok(body.recordings)
+    }
+
+    /// Runs a Lucene `query` against the artist index.
+    pub async fn search_artists(&self, query: &str, limit: usize) -> anyhow::Result<Vec<MbArtistSearchItem>> {
+        let url = format!("{}/artist", self.base_url);
+        let limit = limit.clamp(1, 100).to_string();
+        let resp = self
+            .send_with_retry(&url, || {
+                self.http
+                    .get(&url)
+                    .query(&[("query", query), ("limit", limit.as_str()), ("fmt", "json")])
+            })
+            .await
+            .context("MusicBrainz artist search request failed")?;
+        let status = resp.status();
+        if !status.is_success() {
+            anyhow::bail!("MusicBrainz artist search returned status {status}");
+        }
+        let body: MbArtistSearchResp = resp.json().await?;
+        Ok(body.artists)
     }
 
     pub async fn get_recording(&self, mbid: &str) -> anyhow::Result<Option<MbRecording>> {

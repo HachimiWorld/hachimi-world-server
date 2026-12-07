@@ -21,9 +21,9 @@ pub use free_text::{
     FreeTextOriginPolicy, FreeTextResolution, FREE_TEXT_POLICY, clean_free_text_artist, clean_free_text_title,
     free_text_origin_lock_keys, match_free_text_origin_readonly, resolve_free_text_origin_tx,
 };
-pub use import::{import_work, link_external_work, search_external};
+pub use import::{import_work, link_external_artist, link_external_work, search_external, search_external_artists};
 pub use model::{
-    CreateArtistInput, CreateWorkInput, ExternalSearchCandidate, ExternalWorkChoice, WorkImportResult, NameInput, OriginArtistBrief, OriginArtistDetail,
+    CreateArtistInput, CreateWorkInput, ExternalArtistCandidate, ExternalSearchCandidate, ExternalWorkChoice, WorkImportResult, NameInput, OriginArtistBrief, OriginArtistDetail,
     OriginNameItem, OriginWorkBrief, OriginWorkDetail, UpdateArtistInput, UpdateWorkInput,
 };
 pub use query::{
