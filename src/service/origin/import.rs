@@ -19,11 +19,12 @@ use super::{
 use super::derived::{
     recount_works_and_artists, refresh_origin_search, refresh_songs_for_artist_id, refresh_songs_for_work_ids,
 };
-use super::error::{OriginError, map_fetch_error, provider_unavailable};
+use super::error::{OriginError, provider_unavailable};
+use super::preview::{fetch_artist_bundle, fetch_work_outcome, local_artists_by_external_ids};
 use super::model::{ExternalArtistCandidate, ExternalSearchCandidate, ExternalWorkChoice, OriginArtistDetail, WorkImportResult};
 use super::query::{
     find_all_existing_artists_by_external_ids_conn, find_all_existing_works_by_external_ids_conn, get_artist_detail,
-    get_work_detail, resolve_canonical_artist_id, resolve_canonical_artist_id_conn, resolve_canonical_work_id,
+    get_work_detail, resolve_canonical_artist_id_conn, resolve_canonical_work_id,
     resolve_canonical_work_id_conn,
 };
 use chrono::Utc;
@@ -81,7 +82,7 @@ pub async fn search_external(
 }
 
 /// Maps each `(provider, external_id)` already on a local work to that work (following merges).
-async fn local_works_by_external_ids<'a>(
+pub(super) async fn local_works_by_external_ids<'a>(
     state: &AppState,
     pairs: impl Iterator<Item = &'a (String, String)>,
 ) -> anyhow::Result<HashMap<(String, String), OriginWorkId>> {
@@ -96,7 +97,7 @@ async fn local_works_by_external_ids<'a>(
     Ok(pair_to_work)
 }
 
-async fn to_work_choices(
+pub(super) async fn to_work_choices(
     state: &AppState,
     provider_id: &str,
     raw: Vec<RawWorkChoice>,
@@ -383,21 +384,7 @@ async fn import_external_work(
     external_id: &str,
     target_work_id: Option<OriginWorkId>,
 ) -> ServiceResult<WorkImportResult, OriginError> {
-    if external_id.is_blank() {
-        return Err(ServiceError::BusinessError(OriginError::InvalidInput(
-            "external_id must not be blank".to_string(),
-        )));
-    }
-    let provider = state
-        .origin_external
-        .get_provider(provider_id)
-        .ok_or(ServiceError::BusinessError(OriginError::ProviderNotFound))?;
-
-    let bundle = match provider
-        .fetch_import_bundle(external_id)
-        .await
-        .map_err(|e| map_fetch_error(provider_id, e))?
-    {
+    let bundle = match fetch_work_outcome(state, provider_id, external_id).await? {
         ExternalFetchOutcome::Bundle(bundle) => bundle,
         ExternalFetchOutcome::ChooseWorks(raw) => {
             let choices = to_work_choices(state, provider_id, raw).await?;
@@ -643,15 +630,8 @@ pub async fn search_external_artists(
         .await
         .map_err(|e| provider_unavailable(provider_id, e))?;
 
-    let (providers, ext_ids): (Vec<String>, Vec<String>) =
-        raw_items.iter().flat_map(|i| i.candidate_external_ids.iter().cloned()).unzip();
-    let existing = OriginArtistDao::find_external_ids_by_pairs(&state.sql_pool, &providers, &ext_ids).await?;
-    let mut pair_to_artist = HashMap::new();
-    for row in existing {
-        if let Some(canonical_id) = resolve_canonical_artist_id(&state.sql_pool, row.artist_id).await? {
-            pair_to_artist.insert((row.provider, row.external_id), canonical_id);
-        }
-    }
+    let pair_to_artist =
+        local_artists_by_external_ids(state, raw_items.iter().flat_map(|i| i.candidate_external_ids.iter())).await?;
 
     Ok(raw_items
         .into_iter()
@@ -677,19 +657,7 @@ pub async fn link_external_artist(
     provider_id: &str,
     external_id: &str,
 ) -> ServiceResult<OriginArtistDetail, OriginError> {
-    if external_id.is_blank() {
-        return Err(ServiceError::BusinessError(OriginError::InvalidInput(
-            "external_id must not be blank".to_string(),
-        )));
-    }
-    let provider = state
-        .origin_external
-        .get_provider(provider_id)
-        .ok_or(ServiceError::BusinessError(OriginError::ProviderNotFound))?;
-    let bundle = provider
-        .fetch_artist_bundle(external_id)
-        .await
-        .map_err(|e| map_fetch_error(provider_id, e))?;
+    let bundle = fetch_artist_bundle(state, provider_id, external_id).await?;
 
     let mut lock_keys: Vec<i64> =
         bundle.external_ids.iter().map(|(p, e)| ext_id_advisory_key("artist", p, e)).collect();
