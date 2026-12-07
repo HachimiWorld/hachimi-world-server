@@ -449,11 +449,11 @@ impl ExternalOriginProvider for MusicBrainzProvider {
     }
 
     async fn search(&self, query: &str, limit: usize) -> anyhow::Result<Vec<ExternalSearchRawItem>> {
-        let Some(lucene) = build_recording_query(query) else {
+        let Some(text) = recording_search_text(query) else {
             return Ok(vec![]);
         };
-        let normalized = query.trim().to_lowercase();
-        let cache_key = format!("origin:ext:mb:search:v4:{normalized}:{limit}");
+        let normalized = text.to_lowercase();
+        let cache_key = format!("origin:ext:mb:search:v5:{normalized}:{limit}");
         let mut redis = self.redis.clone();
         if let Ok(Some(cached)) = redis.get(&cache_key).await
             && let Ok(items) = serde_json::from_str::<Vec<ExternalSearchRawItem>>(&cached)
@@ -462,7 +462,7 @@ impl ExternalOriginProvider for MusicBrainzProvider {
         }
 
         // The same song comes back once per release it is on, so ask for more and fold them.
-        let recordings = self.client.search_recordings(&lucene, (limit * 3).min(60)).await?;
+        let recordings = self.client.search_recordings(&text, (limit * 3).min(60)).await?;
         let items = fold_same_recordings(recordings, limit);
 
         if let Ok(json) = serde_json::to_string(&items) {
@@ -617,28 +617,29 @@ fn escape_lucene(term: &str) -> String {
     out
 }
 
-/// Turns free text such as "Routine Alan Walker" into a recording query where every word
-/// has to appear in the title or the artist credit, and an exact title ranks first.
+/// Prepares free text such as "明日方舟 Little Wish 塞壬唱片" for the recording search, or
+/// returns `None` when it has no word to search for.
 ///
-/// Without fields MusicBrainz searches the title alone and joins words with OR, so the
-/// artist part of the input pulled in every recording whose title had "Alan" or "Walker".
-fn build_recording_query(input: &str) -> Option<String> {
-    let terms: Vec<String> = input
+/// The text goes to MusicBrainz in its website mode. Requiring every word in the title or
+/// credit missed songs searched together with their game or label: "塞壬" is the artist's name but
+/// not how the recording credits it, and "明日方舟" is on none of the song's fields.
+///
+/// That mode still reads a leading `+`, `-` or `!` and a bare AND / OR / NOT, so "華爛漫 -Flowers-"
+/// would leave out the very song and "Love OR" fails to parse; those are escaped. Other syntax is
+/// left alone: the mode copes with it, and escaping quotes or `*` worsens the ranking.
+/// Words without a letter or digit are dropped.
+fn recording_search_text(input: &str) -> Option<String> {
+    let words: Vec<String> = input
         .split_whitespace()
-        .filter(|t| t.chars().any(char::is_alphanumeric))
+        .filter(|w| w.chars().any(char::is_alphanumeric))
         .take(12)
-        .map(escape_lucene)
+        .map(|w| match w {
+            "AND" | "OR" | "NOT" => w.to_lowercase(),
+            _ if w.starts_with(['+', '-', '!']) => format!("\\{w}"),
+            _ => w.to_string(),
+        })
         .collect();
-    if terms.is_empty() {
-        return None;
-    }
-    let required = terms
-        .iter()
-        .map(|t| format!("+(recording:{t} OR artist:{t})"))
-        .collect::<Vec<_>>()
-        .join(" ");
-    let phrase = input.split_whitespace().collect::<Vec<_>>().join(" ").replace('\\', "\\\\").replace('"', "\\\"");
-    Some(format!("{required} recording:\"{phrase}\"^4"))
+    (!words.is_empty()).then(|| words.join(" "))
 }
 
 /// Turns free text into an artist query where every word has to appear in the name, an alias or the
@@ -747,22 +748,19 @@ mod tests {
     }
 
     #[test]
-    fn query_requires_each_word_in_title_or_artist() {
+    fn search_text_collapses_whitespace_and_drops_bare_punctuation() {
         assert_eq!(
-            build_recording_query("Routine  Alan Walker").unwrap(),
-            "+(recording:Routine OR artist:Routine) +(recording:Alan OR artist:Alan) \
-             +(recording:Walker OR artist:Walker) recording:\"Routine Alan Walker\"^4"
+            recording_search_text("  明日方舟  Little Wish\t塞壬唱片 ").as_deref(),
+            Some("明日方舟 Little Wish 塞壬唱片")
         );
+        assert!(recording_search_text(" - & ").is_none());
     }
 
     #[test]
-    fn query_escapes_syntax_and_drops_bare_punctuation() {
-        assert_eq!(
-            build_recording_query("Deco*27 - \"妄想税\"").unwrap(),
-            "+(recording:Deco\\*27 OR artist:Deco\\*27) +(recording:\\\"妄想税\\\" OR artist:\\\"妄想税\\\") \
-             recording:\"Deco*27 - \\\"妄想税\\\"\"^4"
-        );
-        assert!(build_recording_query(" - & ").is_none());
+    fn search_text_escapes_what_dismax_would_read_as_syntax() {
+        assert_eq!(recording_search_text("華爛漫 -Flowers-").as_deref(), Some("華爛漫 \\-Flowers-"));
+        assert_eq!(recording_search_text("Love OR").as_deref(), Some("Love or"));
+        assert_eq!(recording_search_text("Deco*27 - \"妄想税\"").as_deref(), Some("Deco*27 \"妄想税\""));
     }
 
     #[test]

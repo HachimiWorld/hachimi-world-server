@@ -203,15 +203,20 @@ impl MusicBrainzClient {
         })
     }
 
-    /// Runs a Lucene `query` against the recording index.
-    pub async fn search_recordings(&self, query: &str, limit: usize) -> anyhow::Result<Vec<MbRecording>> {
+    /// Searches the recording index with free text the way the MusicBrainz website does (`dismax=true`):
+    /// the search server weighs the words across title, artist and release itself, so an
+    /// extra word that is on none of them lowers a recording's rank instead of dropping it.
+    pub async fn search_recordings(&self, text: &str, limit: usize) -> anyhow::Result<Vec<MbRecording>> {
         let url = format!("{}/recording", self.base_url);
         let limit = limit.clamp(1, 100).to_string();
         let resp = self
             .send_with_retry(&url, || {
-                self.http
-                    .get(&url)
-                    .query(&[("query", query), ("limit", limit.as_str()), ("fmt", "json")])
+                self.http.get(&url).query(&[
+                    ("query", text),
+                    ("dismax", "true"),
+                    ("limit", limit.as_str()),
+                    ("fmt", "json"),
+                ])
             })
             .await
             .context("MusicBrainz search request failed")?;
