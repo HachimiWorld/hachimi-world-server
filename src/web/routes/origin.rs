@@ -2,7 +2,8 @@ use crate::db::origin::{OriginArtistId, OriginWorkId};
 use crate::ok;
 use crate::service::contributor::ensure_contributor;
 use crate::service::origin::{
-    self, CreateArtistInput, CreateWorkInput, ExternalArtistCandidate, ExternalSearchCandidate, NameInput,
+    self, CreateArtistInput, CreateWorkInput, ExternalArtistCandidate, ExternalArtistPreview, ExternalSearchCandidate,
+    ExternalWorkPreviewResult, NameInput,
     OriginArtistBrief, OriginArtistDetail, OriginWorkBrief, OriginWorkDetail, UpdateArtistInput,
     UpdateWorkInput, WorkImportResult,
 };
@@ -24,6 +25,8 @@ pub fn router() -> ApiRouter<AppState> {
         .api_route("/external/providers", get_with(external_providers, since("261128")))
         .api_route("/external/search", get_with(external_search, since("261128")))
         .api_route("/external/search_artists", get_with(external_search_artists, since("261207")))
+        .api_route("/external/preview", get_with(external_preview, since("261208")))
+        .api_route("/external/preview_artist", get_with(external_preview_artist, since("261208")))
         .api_route("/work/import", post_with(work_import, since("261128")))
         .api_route("/artist/create", post_with(artist_create, since("261128")))
         .api_route("/work/create", post_with(work_create, since("261128")))
@@ -156,6 +159,36 @@ async fn external_search_artists(
 ) -> WebResult<ExternalArtistSearchResp> {
     let items = origin::search_external_artists(&state, &req.provider, &req.q, req.limit.unwrap_or(10)).await?;
     ok!(ExternalArtistSearchResp { items })
+}
+
+/// @since 261208
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ExternalPreviewReq {
+    pub provider: String,
+    /// As a search returned it.
+    pub external_id: String,
+}
+
+/// What importing or linking an external entry would bring, for checking it is the right one first. Writes
+/// nothing. A MusicBrainz recording linked to several works returns `choose_works`, as import does. The
+/// fetched entry is kept for a few minutes, so linking it right after doesn't fetch it again.
+async fn external_preview(
+    _claims: Claims,
+    state: State<AppState>,
+    Query(req): Query<ExternalPreviewReq>,
+) -> WebResult<ExternalWorkPreviewResult> {
+    let result = origin::preview_external_work(&state, &req.provider, &req.external_id).await?;
+    ok!(result)
+}
+
+/// [`external_preview`] for an artist found by `/external/search_artists`.
+async fn external_preview_artist(
+    _claims: Claims,
+    state: State<AppState>,
+    Query(req): Query<ExternalPreviewReq>,
+) -> WebResult<ExternalArtistPreview> {
+    let preview = origin::preview_external_artist(&state, &req.provider, &req.external_id).await?;
+    ok!(preview)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]

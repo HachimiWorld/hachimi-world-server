@@ -33,6 +33,9 @@ pub struct MbRecording {
     pub relations: Vec<MbRelation>,
     #[serde(default)]
     pub disambiguation: Option<String>,
+    /// Milliseconds. @since 261208
+    #[serde(default)]
+    pub length: Option<u64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -87,6 +90,9 @@ pub struct MbUrlResource {
 pub struct MbWork {
     pub id: String,
     pub title: String,
+    /// Such as "Song". @since 261208
+    #[serde(rename = "type", default)]
+    pub work_type: Option<String>,
     #[serde(default)]
     pub disambiguation: Option<String>,
     #[serde(default)]
@@ -107,6 +113,39 @@ pub struct MbArtist {
     pub aliases: Vec<MbAlias>,
     #[serde(default)]
     pub relations: Vec<MbRelation>,
+    /// "Person", "Group", "Orchestra", "Choir", "Character" or "Other". @since 261208
+    #[serde(rename = "type", default)]
+    pub artist_type: Option<String>,
+    /// ISO 3166-1 code. @since 261208
+    #[serde(default)]
+    pub country: Option<String>,
+    /// @since 261208
+    #[serde(default)]
+    pub disambiguation: Option<String>,
+    /// @since 261208
+    #[serde(default)]
+    pub gender: Option<String>,
+    /// @since 261208
+    #[serde(rename = "life-span", default)]
+    pub life_span: Option<MbLifeSpan>,
+    /// @since 261208
+    #[serde(default)]
+    pub area: Option<MbArea>,
+}
+
+/// @since 261208
+#[derive(Debug, Clone, Deserialize)]
+pub struct MbLifeSpan {
+    #[serde(default)]
+    pub begin: Option<String>,
+    #[serde(default)]
+    pub end: Option<String>,
+}
+
+/// @since 261208
+#[derive(Debug, Clone, Deserialize)]
+pub struct MbArea {
+    pub name: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]

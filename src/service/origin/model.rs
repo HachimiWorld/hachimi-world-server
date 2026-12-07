@@ -1,6 +1,7 @@
 //! Data the origin service returns and takes.
 
 use crate::db::origin::{OriginArtistId, OriginWorkId};
+use crate::service::origin::external::adapter::{ExternalFact, ExternalLink};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
@@ -157,4 +158,95 @@ pub struct UpdateArtistInput {
     pub default_locale: Option<String>,
     pub names: Option<Vec<NameInput>>,
     pub clear_avatar: bool,
+}
+
+/// A name an external entry gives. @since 261208
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ExternalNamePreview {
+    pub locale: Option<String>,
+    pub name: String,
+}
+
+/// An external ID an import would add, such as `mb_work`, `vocadb_song` or `niconico_smid`. @since 261208
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ExternalIdPreview {
+    pub provider: String,
+    pub external_id: String,
+}
+
+/// An artist an external entry credits. @since 261208
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ExternalCreditPreview {
+    pub name: String,
+    /// The provider's roles as it names them, such as "composer" or "performer" (MusicBrainz), or
+    /// "Producer", "Vocalist" and "Support" (VocaDB).
+    pub roles: Vec<String>,
+    /// Whether linking or importing brings this artist to the work.
+    pub imported: bool,
+    /// The artist's page on the provider.
+    pub url: Option<String>,
+    /// The local artist that already has this external artist.
+    pub local_artist_id: Option<OriginArtistId>,
+}
+
+/// What a provider says about an entry beyond what is imported. @since 261208
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ExternalEntryPreview {
+    /// Pages to check, the entry's own first.
+    pub links: Vec<ExternalLink>,
+    /// The provider's note telling same-named entries apart.
+    pub disambiguation: Option<String>,
+    /// The provider's kind of entry as it names it: a MusicBrainz work type ("Song"), a VocaDB song type
+    /// ("Original", "Cover", "Remaster"), or an artist type ("Person", "Group", "Producer", "Vocaloid").
+    pub entry_type: Option<String>,
+    /// Length of the recording or song, in seconds.
+    pub length_seconds: Option<i32>,
+    /// A date as the provider gives it, possibly partial ("2018", "2018-03-09"): the first release of a
+    /// MusicBrainz recording, the publish date of a VocaDB song, or the start of a MusicBrainz artist's life span.
+    pub date: Option<String>,
+    /// Other facts. Keys: `recording` (the MusicBrainz recording the work was reached from),
+    /// `cover_recording` ("true" when that recording is a cover, so its performers aren't imported),
+    /// `language` (ISO 639-3), `iswc`, `isrc`, `country` (ISO 3166-1), `area`, `gender`, `end_date`.
+    pub facts: Vec<ExternalFact>,
+    /// Everyone the entry credits, including those not imported.
+    pub credits: Vec<ExternalCreditPreview>,
+    /// A picture of the artist. VocaDB only.
+    pub picture_url: Option<String>,
+}
+
+/// What importing or linking an external entry would bring, read without writing anything. @since 261208
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ExternalWorkPreview {
+    pub provider: String,
+    pub external_id: String,
+    pub title: String,
+    pub names: Vec<ExternalNamePreview>,
+    pub release_year: Option<i16>,
+    pub reference_url: Option<String>,
+    pub external_ids: Vec<ExternalIdPreview>,
+    /// The local work that already has one of these external IDs.
+    pub local_work_id: Option<OriginWorkId>,
+    pub details: ExternalEntryPreview,
+}
+
+/// Result of previewing an external entry. @since 261208
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ExternalWorkPreviewResult {
+    Preview { preview: ExternalWorkPreview },
+    /// The entry points at several works, as a medley recording does; preview the chosen one by its `external_id`.
+    ChooseWorks { choices: Vec<ExternalWorkChoice> },
+}
+
+/// What linking an external artist would bring, read without writing anything. @since 261208
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ExternalArtistPreview {
+    pub provider: String,
+    pub external_id: String,
+    pub name: String,
+    pub names: Vec<ExternalNamePreview>,
+    pub external_ids: Vec<ExternalIdPreview>,
+    /// The local artist that already has one of these external IDs.
+    pub local_artist_id: Option<OriginArtistId>,
+    pub details: ExternalEntryPreview,
 }

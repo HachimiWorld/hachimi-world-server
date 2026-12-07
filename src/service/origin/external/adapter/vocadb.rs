@@ -1,12 +1,14 @@
 use super::{
-    parse_release_year, ExternalArtistBundle, ExternalFetchError, ExternalFetchOutcome, ExternalImportBundle, ExternalName,
-    ExternalOriginProvider, ExternalSearchRawItem, ExternalArtistSearchRawItem,
+    parse_release_year, site_label, ExternalArtistBundle, ExternalCredit, ExternalEntryDetails, ExternalFetchError,
+    ExternalFetchOutcome, ExternalImportBundle, ExternalLink, ExternalName, ExternalOriginProvider,
+    ExternalSearchRawItem, ExternalArtistSearchRawItem,
 };
 use crate::service::origin::external::client::crosslink::{
     extract_artist_external_ids_from_urls, extract_work_external_ids_from_urls,
 };
 use crate::service::origin::external::client::vocadb::{
-    extract_pv_metadata, VocaDbArtist, VocaDbClient, VocaDbName, VocaDbSongArtist,
+    extract_pv_metadata, VocaDbArtist, VocaDbClient, VocaDbName, VocaDbPv, VocaDbSong, VocaDbSongArtist,
+    VocaDbWebLink,
 };
 use async_trait::async_trait;
 use redis::aio::ConnectionManager;
@@ -92,12 +94,126 @@ fn map_vocadb_names(names: Vec<VocaDbName>) -> Vec<ExternalName> {
         .collect()
 }
 
+const VOCADB_SITE: &str = "https://vocadb.net";
+
+fn vocadb_link(kind: &str, path: &str, id: i64) -> ExternalLink {
+    ExternalLink {
+        kind: kind.to_string(),
+        label: "VocaDB".to_string(),
+        url: format!("{VOCADB_SITE}/{path}/{id}"),
+    }
+}
+
+/// Appends the provider's web links, labelled with its description or else the site.
+fn push_web_links(links: &mut Vec<ExternalLink>, web_links: &[VocaDbWebLink]) {
+    for link in web_links {
+        if links.iter().any(|l| l.url == link.url) {
+            continue;
+        }
+        let label = link
+            .description
+            .as_deref()
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| site_label(&link.url));
+        links.push(ExternalLink {
+            kind: "web".to_string(),
+            label,
+            url: link.url.clone(),
+        });
+    }
+}
+
+/// Appends the song's videos, labelled with the site and the kind of upload ("Original", "Reprint").
+fn push_pv_links(links: &mut Vec<ExternalLink>, pvs: &[VocaDbPv]) {
+    for pv in pvs.iter().filter(|p| !p.disabled.unwrap_or(false)) {
+        if links.iter().any(|l| l.url == pv.url) {
+            continue;
+        }
+        let site = site_label(&pv.url);
+        let label = if pv.pv_type.trim().is_empty() { site } else { format!("{site} · {}", pv.pv_type) };
+        links.push(ExternalLink {
+            kind: "web".to_string(),
+            label,
+            url: pv.url.clone(),
+        });
+    }
+}
+
+/// A song artist's roles as VocaDB names them: its roles when set, else its categories ("Producer",
+/// "Vocalist"), and "Support" for a supporting credit.
+fn vocadb_credit_roles(sa: &VocaDbSongArtist) -> Vec<String> {
+    let split = |raw: Option<&str>| -> Vec<String> {
+        raw.unwrap_or_default()
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default"))
+            .map(str::to_string)
+            .collect()
+    };
+    let mut roles = split(sa.roles.as_deref());
+    if roles.is_empty() {
+        roles = split(sa.categories.as_deref());
+    }
+    if sa.is_support.unwrap_or(false) {
+        roles.push("Support".to_string());
+    }
+    roles
+}
+
+/// The song's details; `imported` says which of its artists an import brings.
+fn vocadb_song_details(song: &VocaDbSong) -> ExternalEntryDetails {
+    let mut links = vec![vocadb_link("entry", "S", song.id)];
+    if let Some(original) = song.original_version_id.filter(|id| *id > 0 && *id != song.id) {
+        links.push(vocadb_link("original", "S", original));
+    }
+    push_pv_links(&mut links, &song.pvs);
+    push_web_links(&mut links, &song.web_links);
+    let credits = song
+        .artists
+        .iter()
+        .map(|sa| ExternalCredit {
+            name: sa.artist.as_ref().map(|a| a.name.clone()).unwrap_or_else(|| sa.name.clone()),
+            roles: vocadb_credit_roles(sa),
+            imported: sa.artist.is_some() && should_keep_vocadb_artist(song.song_type.as_deref(), sa),
+            external_id: sa.artist.as_ref().map(|a| ("vocadb_artist".to_string(), a.id.to_string())),
+            url: sa.artist.as_ref().map(|a| format!("{VOCADB_SITE}/Ar/{}", a.id)),
+        })
+        .collect();
+    ExternalEntryDetails {
+        links,
+        disambiguation: None,
+        entry_type: song.song_type.clone().filter(|t| !t.trim().is_empty()),
+        length_seconds: song.length_seconds.filter(|s| *s > 0),
+        date: song
+            .publish_date
+            .as_deref()
+            .map(|d| d.chars().take(10).collect::<String>())
+            .filter(|d| !d.is_empty()),
+        facts: Vec::new(),
+        credits,
+        picture_url: None,
+    }
+}
+
 /// An artist's bundle: its VocaDB ID, and the names, linked IDs and Wikidata QID of its `detail` when that
 /// could be fetched. Without it the artist is named `fallback_name`.
 fn vocadb_artist_bundle(id: i64, fallback_name: &str, detail: Option<VocaDbArtist>) -> ExternalArtistBundle {
     let mut external_ids = vec![("vocadb_artist".to_string(), id.to_string())];
+    let mut details = ExternalEntryDetails {
+        links: vec![vocadb_link("entry", "Ar", id)],
+        ..Default::default()
+    };
     let (canonical_name, names, wikidata_qid) = match detail {
         Some(detail) => {
+            push_web_links(&mut details.links, &detail.web_links);
+            details.entry_type = detail.artist_type.clone().filter(|t| !t.trim().is_empty());
+            details.picture_url = detail
+                .main_picture
+                .as_ref()
+                .and_then(|p| p.url_thumb.clone().or_else(|| p.url_original.clone()))
+                .filter(|u| u.starts_with("https://"));
             let (url_ext, qid) = extract_artist_external_ids_from_urls(detail.web_links.iter().map(|w| w.url.as_str()));
             for pair in url_ext {
                 if !external_ids.contains(&pair) {
@@ -114,6 +230,7 @@ fn vocadb_artist_bundle(id: i64, fallback_name: &str, detail: Option<VocaDbArtis
         names,
         external_ids,
         wikidata_qid,
+        details,
     }
 }
 
@@ -187,6 +304,7 @@ impl ExternalOriginProvider for VocaDbProvider {
             .map_err(ExternalFetchError::Other)?
             .ok_or_else(|| ExternalFetchError::NotFound(format!("VocaDB song {song_id} not found")))?;
 
+        let details = vocadb_song_details(&song);
         let (reference_url, mut external_ids) = extract_pv_metadata(&song.pvs);
         external_ids.insert(0, ("vocadb_song".to_string(), song.id.to_string()));
         for pair in extract_work_external_ids_from_urls(song.web_links.iter().map(|w| w.url.as_str())) {
@@ -227,6 +345,7 @@ impl ExternalOriginProvider for VocaDbProvider {
             names,
             external_ids,
             artists,
+            details,
         }))
     }
 

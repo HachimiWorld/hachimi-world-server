@@ -16,12 +16,13 @@ use hachimi_world_server::mig::origin_backfill::{apply_backfill, plan_backfill, 
 use hachimi_world_server::service::origin::config::OriginCfg;
 use hachimi_world_server::service::origin::external::OriginExternalEndpoints;
 use hachimi_world_server::service::origin::{
-    FreeTextResolution, NameInput, OriginArtistDetail, OriginWorkDetail, WorkImportResult,
+    ExternalArtistPreview, ExternalWorkPreview, ExternalWorkPreviewResult, FreeTextResolution, NameInput,
+    OriginArtistDetail, OriginWorkDetail, WorkImportResult,
 };
 use hachimi_world_server::service::song::{CreationTypeInfo, PublicSongDetail};
 use hachimi_world_server::web::routes::origin::{
     ArtistCreateReq, ArtistCursorListResp, ArtistIdReq, ArtistLinkExternalReq, ArtistMergeReq, ArtistSearchResp, ArtistUpdateReq,
-    ByArtistCursorReq, ByWorkCursorReq, ContributorListReq, ExternalArtistSearchResp, ExternalProvidersResp, ExternalSearchReq,
+    ByArtistCursorReq, ByWorkCursorReq, ContributorListReq, ExternalArtistSearchResp, ExternalPreviewReq, ExternalProvidersResp, ExternalSearchReq,
     ExternalSearchResp, SearchReq, SongCursorListResp, WorkCreateReq, WorkCursorListResp, WorkIdReq,
     WorkImportReq, WorkLinkExternalReq, WorkMergeReq, WorkSearchResp, WorkUpdateReq,
 };
@@ -564,6 +565,41 @@ async fn spawn_mock_external_server() -> (String, tokio::task::JoinHandle<()>) {
                             "webLinks": [{ "url": "https://musicbrainz.org/work/22222222-2222-2222-2222-222222222222" }]
                         })),
                     ),
+                    // Previewed: an original with a vocalist and a supporting mixer, and a cover of it.
+                    5001 => (
+                        StatusCode::OK,
+                        Json(json!({
+                            "id": 5001,
+                            "name": "Preview Song",
+                            "defaultName": "プレビューソング",
+                            "songType": "Original",
+                            "publishDate": "2018-03-09T00:00:00Z",
+                            "lengthSeconds": 215,
+                            "names": [{ "language": "Japanese", "value": "プレビューソング" }, { "language": "English", "value": "Preview Song" }],
+                            "artists": [
+                                { "categories": "Producer", "roles": "Default", "isSupport": false, "name": "ryo", "artist": { "id": 2001, "name": "ryo" } },
+                                { "categories": "Vocalist", "roles": "Default", "isSupport": false, "name": "初音ミク", "artist": { "id": 2501, "name": "初音ミク" } },
+                                { "categories": "Other", "roles": "Mixer", "isSupport": true, "name": "Some Mixer" }
+                            ],
+                            "pvs": [{ "service": "Youtube", "pvId": "abc", "pvType": "Original", "url": "https://www.youtube.com/watch?v=abc", "disabled": false }],
+                            "webLinks": [{ "url": "https://example.com/preview-song", "description": "Lyrics" }]
+                        })),
+                    ),
+                    5002 => (
+                        StatusCode::OK,
+                        Json(json!({
+                            "id": 5002,
+                            "name": "Preview Song (Cover)",
+                            "songType": "Cover",
+                            "originalVersionId": 5001,
+                            "artists": [
+                                { "categories": "Producer", "roles": "Default", "isSupport": false, "name": "ryo", "artist": { "id": 2001, "name": "ryo" } },
+                                { "categories": "Vocalist", "roles": "Default", "isSupport": false, "name": "Cover Singer", "artist": { "id": 2502, "name": "Cover Singer" } }
+                            ],
+                            "pvs": [],
+                            "webLinks": []
+                        })),
+                    ),
                     // Original VocaDB entry linked only from the MusicBrainz recording (not the work);
                     // its artist has no external-ID link to the MusicBrainz composer.
                     4001 => (
@@ -674,6 +710,8 @@ async fn spawn_mock_external_server() -> (String, tokio::task::JoinHandle<()>) {
                             "id": 2001,
                             "name": "ryo",
                             "defaultName": "ryo",
+                            "artistType": "Producer",
+                            "mainPicture": { "urlThumb": "https://static.vocadb.net/img/artist/mainThumb/2001.jpg" },
                             "names": [{ "language": "Romaji", "value": "ryo" }],
                             "webLinks": [{
                                 "url": "https://www.wikidata.org/wiki/Q42002",
@@ -4591,6 +4629,103 @@ async fn test_link_external_artist_keeps_a_verified_name() {
             "{:?}",
             work.work.artists
         );
+    })
+    .await;
+}
+
+async fn preview_work(env: &common::TestEnvironment, provider: &str, external_id: &str) -> ExternalWorkPreview {
+    let req = ExternalPreviewReq { provider: provider.to_string(), external_id: external_id.to_string() };
+    match env.api.get_query("/origin/external/preview", &req).await.parse_resp().await.unwrap() {
+        ExternalWorkPreviewResult::Preview { preview } => preview,
+        other => panic!("expected a preview, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn test_external_preview_shows_details_without_writing() {
+    let (mock_base, _mock_handle) = spawn_mock_external_server().await;
+    with_test_environment_with(mock_test_options(&mock_base), |mut env| async move {
+        let user = with_new_random_test_user(&mut env).await;
+        env.api.set_token(user.token.access_token.clone());
+
+        let preview = preview_work(&env, "vocadb", "5001").await;
+        assert_eq!(preview.title, "プレビューソング");
+        assert_eq!(preview.release_year, Some(2018));
+        assert_eq!(preview.local_work_id, None);
+        let details = &preview.details;
+        assert_eq!(details.entry_type.as_deref(), Some("Original"));
+        assert_eq!(details.length_seconds, Some(215));
+        assert_eq!(details.date.as_deref(), Some("2018-03-09"));
+        assert_eq!(details.links[0].kind, "entry");
+        assert_eq!(details.links[0].url, "https://vocadb.net/S/5001");
+        assert!(details.links.iter().any(|l| l.label == "YouTube · Original" && l.url == "https://www.youtube.com/watch?v=abc"));
+        assert!(details.links.iter().any(|l| l.label == "Lyrics" && l.url == "https://example.com/preview-song"));
+        let credits: Vec<(&str, Vec<&str>, bool)> = details
+            .credits
+            .iter()
+            .map(|c| (c.name.as_str(), c.roles.iter().map(String::as_str).collect(), c.imported))
+            .collect();
+        assert_eq!(
+            credits,
+            vec![
+                ("ryo", vec!["Producer"], true),
+                ("初音ミク", vec!["Vocalist"], true),
+                ("Some Mixer", vec!["Mixer", "Support"], false),
+            ]
+        );
+        assert_eq!(details.credits[0].url.as_deref(), Some("https://vocadb.net/Ar/2001"));
+        assert_eq!(details.credits[2].url, None);
+
+        // Nothing was written.
+        let found: WorkSearchResp = env
+            .api
+            .get_query("/origin/work/search", &SearchReq { q: "プレビューソング".to_string(), limit: None, offset: None })
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+        assert!(found.items.is_empty(), "{:?}", found.items);
+
+        // After an import, the preview points at the work and its artists.
+        let work = env
+            .api
+            .post("/origin/work/import", &WorkImportReq { provider: "vocadb".to_string(), external_id: "5001".to_string() })
+            .await
+            .parse_resp::<WorkImportResult>()
+            .await
+            .unwrap()
+            .imported();
+        assert_eq!(work.work.artists.len(), 2);
+        let again = preview_work(&env, "vocadb", "5001").await;
+        assert_eq!(again.local_work_id, Some(work.work.id));
+        let ryo = work.work.artists.iter().find(|a| a.canonical_name == "ryo").unwrap();
+        assert_eq!(again.details.credits[0].local_artist_id, Some(ryo.id));
+
+        // A cover: its producer and singer aren't imported, and it points at its original.
+        let cover = preview_work(&env, "vocadb", "5002").await;
+        assert_eq!(cover.details.entry_type.as_deref(), Some("Cover"));
+        assert!(cover.details.links.iter().any(|l| l.kind == "original" && l.url == "https://vocadb.net/S/5001"));
+        assert!(cover.details.credits.iter().all(|c| !c.imported), "{:?}", cover.details.credits);
+
+        // An artist.
+        let req = ExternalPreviewReq { provider: "vocadb".to_string(), external_id: "2001".to_string() };
+        let artist: ExternalArtistPreview = env.api.get_query("/origin/external/preview_artist", &req).await.parse_resp().await.unwrap();
+        assert_eq!(artist.name, "ryo");
+        assert_eq!(artist.local_artist_id, Some(ryo.id));
+        assert_eq!(artist.details.entry_type.as_deref(), Some("Producer"));
+        assert_eq!(artist.details.picture_url.as_deref(), Some("https://static.vocadb.net/img/artist/mainThumb/2001.jpg"));
+        assert_eq!(artist.details.links[0].url, "https://vocadb.net/Ar/2001");
+        assert!(artist.details.links.iter().any(|l| l.label == "Wikidata"));
+
+        let req = ExternalPreviewReq { provider: "musicbrainz".to_string(), external_id: "art-mb-1".to_string() };
+        let mb_artist: ExternalArtistPreview = env.api.get_query("/origin/external/preview_artist", &req).await.parse_resp().await.unwrap();
+        assert_eq!(mb_artist.details.links[0].url, "https://musicbrainz.org/artist/art-mb-1");
+
+        // Unknown entries and providers.
+        let req = ExternalPreviewReq { provider: "vocadb".to_string(), external_id: "999999".to_string() };
+        assert_is_err(env.api.get_query("/origin/external/preview", &req).await).await;
+        let req = ExternalPreviewReq { provider: "nope".to_string(), external_id: "1".to_string() };
+        assert_is_err(env.api.get_query("/origin/external/preview", &req).await).await;
     })
     .await;
 }
