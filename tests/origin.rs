@@ -83,10 +83,10 @@ async fn spawn_mock_external_server() -> (String, tokio::task::JoinHandle<()>) {
                         _ => json!({ "recordings": [] }),
                     });
                 }
-                // Search: only a field-aware query finds anything, and the same song comes
-                // back once per release so the server has to fold them.
+                // Search: the free text goes in the website's dismax mode, and the same song
+                // comes back once per release so the server has to fold them.
                 let query = q.get("query").cloned().unwrap_or_default();
-                if !query.contains("+(recording:千本桜 OR artist:千本桜)") {
+                if q.get("dismax").map(String::as_str) != Some("true") || query != "千本桜" {
                     return Json(json!({ "recordings": [] }));
                 }
                 let credit = json!([{
