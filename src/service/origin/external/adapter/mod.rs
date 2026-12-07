@@ -29,6 +29,24 @@ pub struct ExternalSearchRawItem {
     pub disambiguation: Option<String>,
 }
 
+/// An external artist found by search. @since 261207
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExternalArtistSearchRawItem {
+    pub provider: String,
+    /// Sent back to link this artist.
+    pub external_id: String,
+    pub name: String,
+    /// The provider's note telling namesakes apart, such as "BEMANI" on MusicBrainz, or the other names
+    /// VocaDB lists.
+    pub disambiguation: Option<String>,
+    /// The provider's kind of artist, such as "Person" or "Group" (MusicBrainz) or "Producer" (VocaDB).
+    pub artist_type: Option<String>,
+    /// ISO 3166-1 code. MusicBrainz only.
+    pub country: Option<String>,
+    /// The artist's `(provider, external_id)`, used to find it locally.
+    pub candidate_external_ids: Vec<(String, String)>,
+}
+
 /// A name an external entry gives a work or an artist.
 #[derive(Debug, Clone)]
 pub struct ExternalName {
@@ -96,6 +114,10 @@ pub trait ExternalOriginProvider: Send + Sync {
     fn provider_id(&self) -> &'static str;
     async fn search(&self, query: &str, limit: usize) -> anyhow::Result<Vec<ExternalSearchRawItem>>;
     async fn fetch_import_bundle(&self, external_id: &str) -> Result<ExternalFetchOutcome, ExternalFetchError>;
+    /// @since 261207
+    async fn search_artists(&self, query: &str, limit: usize) -> anyhow::Result<Vec<ExternalArtistSearchRawItem>>;
+    /// The artist with its IDs, names and Wikidata QID, as an import would bring it. @since 261207
+    async fn fetch_artist_bundle(&self, external_id: &str) -> Result<ExternalArtistBundle, ExternalFetchError>;
 }
 
 #[cfg(test)]

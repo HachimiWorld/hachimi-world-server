@@ -20,8 +20,8 @@ use hachimi_world_server::service::origin::{
 };
 use hachimi_world_server::service::song::{CreationTypeInfo, PublicSongDetail};
 use hachimi_world_server::web::routes::origin::{
-    ArtistCreateReq, ArtistCursorListResp, ArtistIdReq, ArtistMergeReq, ArtistSearchResp, ArtistUpdateReq,
-    ByArtistCursorReq, ByWorkCursorReq, ContributorListReq, ExternalProvidersResp, ExternalSearchReq,
+    ArtistCreateReq, ArtistCursorListResp, ArtistIdReq, ArtistLinkExternalReq, ArtistMergeReq, ArtistSearchResp, ArtistUpdateReq,
+    ByArtistCursorReq, ByWorkCursorReq, ContributorListReq, ExternalArtistSearchResp, ExternalProvidersResp, ExternalSearchReq,
     ExternalSearchResp, SearchReq, SongCursorListResp, WorkCreateReq, WorkCursorListResp, WorkIdReq,
     WorkImportReq, WorkLinkExternalReq, WorkMergeReq, WorkSearchResp, WorkUpdateReq,
 };
@@ -401,6 +401,17 @@ async fn spawn_mock_external_server() -> (String, tokio::task::JoinHandle<()>) {
             }),
         )
         .route(
+            "/mb/artist",
+            get(|| async {
+                Json(json!({
+                    "artists": [
+                        { "id": "art-mb-1", "name": "黒うさP", "type": "Person", "country": "JP", "disambiguation": "VOCALOID producer" },
+                        { "id": "art-mb-namesake", "name": "黒うさ", "type": "Group", "disambiguation": "" }
+                    ]
+                }))
+            }),
+        )
+        .route(
             "/mb/artist/{id}",
             get(|AxumPath(id): AxumPath<String>| async move {
                 match id.as_str() {
@@ -643,6 +654,14 @@ async fn spawn_mock_external_server() -> (String, tokio::task::JoinHandle<()>) {
                     9503 => (StatusCode::SERVICE_UNAVAILABLE, Json(json!({}))),
                     _ => (StatusCode::NOT_FOUND, Json(json!({}))),
                 }
+            }),
+        )
+        .route(
+            "/vocadb/artists",
+            get(|| async {
+                Json(json!({
+                    "items": [{ "id": 2001, "name": "ryo", "defaultName": "ryo", "artistType": "Producer", "additionalNames": "supercell" }]
+                }))
             }),
         )
         .route(
@@ -4403,6 +4422,172 @@ async fn test_merge_carries_verification_skips_canonical_aliases_and_edit_keeps_
         assert_eq!(merged_artist.artist.id, free_text_artist.id);
         assert_eq!(merged_artist.artist.status, STATUS_VERIFIED);
         assert!(merged_artist.names.is_empty(), "{:?}", merged_artist.names);
+    })
+    .await;
+}
+
+async fn search_mb_artists(env: &common::TestEnvironment, q: &str) -> ExternalArtistSearchResp {
+    let req = ExternalSearchReq { provider: "musicbrainz".to_string(), q: q.to_string(), limit: None };
+    env.api.get_query("/origin/external/search_artists", &req).await.parse_resp().await.unwrap()
+}
+
+#[tokio::test]
+async fn test_link_external_artist_adds_ids_and_names_and_rejects_conflict() {
+    let (mock_base, _mock_handle) = spawn_mock_external_server().await;
+    with_test_environment_with(mock_test_options(&mock_base), |mut env| async move {
+        let user = with_new_random_test_user(&mut env).await;
+        let contributor = with_test_contributor_user(&mut env).await;
+        let user_tok = user.token.access_token.clone();
+        let contrib_tok = contributor.token.access_token.clone();
+
+        // Two legacy songs leave two unverified artists with typed names and no external IDs.
+        let song_a = approve_legacy_song(&mut env, &contrib_tok, "Artist Link Song A", Some("黑兔")).await;
+        let artist_a = get_work(&env, song_origin_work_id(&env, song_a).await.unwrap()).await.work.artists[0].id;
+        let song_b = approve_legacy_song(&mut env, &contrib_tok, "Artist Link Song B", Some("Someone Typed")).await;
+        let artist_b = get_work(&env, song_origin_work_id(&env, song_b).await.unwrap()).await.work.artists[0].id;
+        assert_eq!(get_artist(&env, artist_a).await.artist.status, STATUS_UNVERIFIED);
+
+        env.api.set_token(contrib_tok.clone());
+        let found = search_mb_artists(&env, "黒うさP").await;
+        assert_eq!(found.items.len(), 2);
+        assert_eq!(found.items[0].external_id, "art-mb-1");
+        assert_eq!(found.items[0].disambiguation.as_deref(), Some("VOCALOID producer"));
+        assert_eq!(found.items[0].artist_type.as_deref(), Some("Person"));
+        assert_eq!(found.items[0].country.as_deref(), Some("JP"));
+        assert_eq!(found.items[0].local_artist_id, None);
+        // An empty note is dropped
+        assert_eq!(found.items[1].disambiguation, None);
+
+        let link = |artist_id: OriginArtistId, provider: &str, external_id: &str| ArtistLinkExternalReq {
+            artist_id,
+            provider: provider.to_string(),
+            external_id: external_id.to_string(),
+        };
+
+        // Contributor only
+        env.api.set_token(user_tok.clone());
+        assert_is_err(env.api.post("/origin/artist/link_external", &link(artist_a, "musicbrainz", "art-mb-1")).await).await;
+
+        env.api.set_token(contrib_tok.clone());
+        let linked: OriginArtistDetail = env
+            .api
+            .post("/origin/artist/link_external", &link(artist_a, "musicbrainz", "art-mb-1"))
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+        assert_eq!(linked.artist.id, artist_a);
+        // The unverified artist takes the external name and is vouched for; the typed name stays as an alias.
+        assert_eq!(linked.artist.canonical_name, "黒うさP");
+        assert_eq!(linked.artist.status, STATUS_VERIFIED);
+        assert!(linked.names.iter().any(|n| n.name == "黑兔"));
+        assert!(linked.names.iter().any(|n| n.name == "Kurousa-P"));
+
+        // The search now points at the local artist.
+        assert_eq!(search_mb_artists(&env, "黒うさP").await.items[0].local_artist_id, Some(artist_a));
+
+        // Linking it again is a no-op.
+        let detail_again: OriginArtistDetail = env
+            .api
+            .post("/origin/artist/link_external", &link(artist_a, "musicbrainz", "art-mb-1"))
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+        assert_eq!(detail_again.artist.id, artist_a);
+
+        // The same external artist can't go to another artist: merge them instead.
+        let conflict = env
+            .api
+            .post("/origin/artist/link_external", &link(artist_b, "musicbrainz", "art-mb-1"))
+            .await
+            .parse_resp::<OriginArtistDetail>()
+            .await
+            .unwrap_err();
+        assert_eq!(conflict.code, "external_id_conflict");
+        assert_eq!(get_artist(&env, artist_b).await.artist.canonical_name, "Someone Typed");
+
+        // Unknown external artists are not found.
+        let missing = env
+            .api
+            .post("/origin/artist/link_external", &link(artist_b, "vocadb", "999999"))
+            .await
+            .parse_resp::<OriginArtistDetail>()
+            .await
+            .unwrap_err();
+        assert_eq!(missing.code, "not_found");
+
+        // The Wikidata avatar follows in the background, as on import.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if get_artist(&env, artist_a).await.artist.avatar_url.is_some() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "Timed out waiting for the Wikidata avatar");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_link_external_artist_keeps_a_verified_name() {
+    let (mock_base, _mock_handle) = spawn_mock_external_server().await;
+    with_test_environment_with(mock_test_options(&mock_base), |mut env| async move {
+        let contributor = with_test_contributor_user(&mut env).await;
+        env.api.set_token(contributor.token.access_token.clone());
+
+        let created: OriginArtistDetail = env
+            .api
+            .post(
+                "/origin/artist/create",
+                &ArtistCreateReq { canonical_name: "supercell ryo".to_string(), default_locale: None, names: vec![] },
+            )
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+        assert_eq!(created.artist.status, STATUS_VERIFIED);
+
+        let found: ExternalArtistSearchResp = env
+            .api
+            .get_query(
+                "/origin/external/search_artists",
+                &ExternalSearchReq { provider: "vocadb".to_string(), q: "ryo".to_string(), limit: Some(5) },
+            )
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+        assert_eq!(found.items[0].external_id, "2001");
+        assert_eq!(found.items[0].disambiguation.as_deref(), Some("supercell"));
+        assert_eq!(found.items[0].artist_type.as_deref(), Some("Producer"));
+
+        let linked: OriginArtistDetail = env
+            .api
+            .post(
+                "/origin/artist/link_external",
+                &ArtistLinkExternalReq {
+                    artist_id: created.artist.id,
+                    provider: "vocadb".to_string(),
+                    external_id: "2001".to_string(),
+                },
+            )
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+        // A verified artist keeps its name and gains the external one as an alias.
+        assert_eq!(linked.artist.canonical_name, "supercell ryo");
+        assert!(linked.names.iter().any(|n| n.name == "ryo"));
+
+        // A work imported from VocaDB with this artist now reuses it.
+        let work = import_work_as(&env, "vocadb", "1001").await;
+        assert!(
+            work.work.artists.iter().any(|a| a.id == created.artist.id),
+            "{:?}",
+            work.work.artists
+        );
     })
     .await;
 }

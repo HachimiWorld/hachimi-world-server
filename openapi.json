@@ -10228,6 +10228,96 @@
         }
       }
     },
+    "/origin/external/search_artists": {
+      "get": {
+        "tags": [
+          "origin"
+        ],
+        "description": "@since 261207",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint",
+              "minimum": 0
+            },
+            "style": "form"
+          },
+          {
+            "in": "query",
+            "name": "provider",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "style": "form"
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "style": "form"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/ExternalArtistSearchResp"
+                        },
+                        "ok": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "ok",
+                        "data"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/CommonError"
+                        },
+                        "ok": {
+                          "const": false
+                        }
+                      },
+                      "required": [
+                        "ok",
+                        "data"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "text/plain; charset=utf-8": {}
+            }
+          }
+        }
+      }
+    },
     "/origin/work/import": {
       "post": {
         "tags": [
@@ -11409,6 +11499,74 @@
         }
       }
     },
+    "/origin/artist/link_external": {
+      "post": {
+        "tags": [
+          "origin"
+        ],
+        "description": "@since 261207",
+        "requestBody": {
+          "description": "Links an external MusicBrainz / VocaDB artist to an existing origin artist. @since 261207",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ArtistLinkExternalReq"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/OriginArtistDetail"
+                        },
+                        "ok": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "ok",
+                        "data"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/CommonError"
+                        },
+                        "ok": {
+                          "const": false
+                        }
+                      },
+                      "required": [
+                        "ok",
+                        "data"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "text/plain; charset=utf-8": {}
+            }
+          }
+        }
+      }
+    },
     "/origin/artist/list": {
       "get": {
         "tags": [
@@ -11668,6 +11826,30 @@
         },
         "required": [
           "id"
+        ]
+      },
+      "ArtistLinkExternalReq": {
+        "description": "Links an external MusicBrainz / VocaDB artist to an existing origin artist. @since 261207",
+        "type": "object",
+        "properties": {
+          "artist_id": {
+            "description": "The artist that receives the external artist's IDs and names.",
+            "type": "integer",
+            "format": "int64"
+          },
+          "external_id": {
+            "description": "`ExternalArtistCandidate.external_id`.",
+            "type": "string"
+          },
+          "provider": {
+            "description": "Same values as `WorkImportReq.provider`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "artist_id",
+          "provider",
+          "external_id"
         ]
       },
       "ArtistMergeReq": {
@@ -13029,6 +13211,71 @@
           "uid",
           "generated_username",
           "token"
+        ]
+      },
+      "ExternalArtistCandidate": {
+        "description": "An external artist found by `/external/search_artists`. @since 261207",
+        "type": "object",
+        "properties": {
+          "artist_type": {
+            "description": "The provider's kind of artist as it names it, such as \"Person\" or \"Group\" (MusicBrainz) or \"Producer\"\n (VocaDB).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "country": {
+            "description": "ISO 3166-1 code, such as \"JP\". MusicBrainz only.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "disambiguation": {
+            "description": "The provider's note telling namesakes apart, such as \"BEMANI\" (MusicBrainz), or the artist's other\n names (VocaDB).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "external_id": {
+            "description": "Sent back to `/artist/link_external`.",
+            "type": "string"
+          },
+          "local_artist_id": {
+            "description": "The local artist that already has this external artist, if any.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "name": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "external_id",
+          "name"
+        ]
+      },
+      "ExternalArtistSearchResp": {
+        "description": "@since 261207",
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExternalArtistCandidate"
+            }
+          }
+        },
+        "required": [
+          "items"
         ]
       },
       "ExternalLink": {

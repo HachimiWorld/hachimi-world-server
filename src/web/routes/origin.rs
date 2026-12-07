@@ -2,7 +2,7 @@ use crate::db::origin::{OriginArtistId, OriginWorkId};
 use crate::ok;
 use crate::service::contributor::ensure_contributor;
 use crate::service::origin::{
-    self, CreateArtistInput, CreateWorkInput, ExternalSearchCandidate, NameInput,
+    self, CreateArtistInput, CreateWorkInput, ExternalArtistCandidate, ExternalSearchCandidate, NameInput,
     OriginArtistBrief, OriginArtistDetail, OriginWorkBrief, OriginWorkDetail, UpdateArtistInput,
     UpdateWorkInput, WorkImportResult,
 };
@@ -23,6 +23,7 @@ pub fn router() -> ApiRouter<AppState> {
         .api_route("/artist/search", get_with(artist_search, since("261128")))
         .api_route("/external/providers", get_with(external_providers, since("261128")))
         .api_route("/external/search", get_with(external_search, since("261128")))
+        .api_route("/external/search_artists", get_with(external_search_artists, since("261207")))
         .api_route("/work/import", post_with(work_import, since("261128")))
         .api_route("/artist/create", post_with(artist_create, since("261128")))
         .api_route("/work/create", post_with(work_create, since("261128")))
@@ -39,6 +40,7 @@ pub fn router() -> ApiRouter<AppState> {
         .api_route("/artist/verify", post_with(artist_verify, since("261128")))
         .api_route("/artist/update", post_with(artist_update, since("261128")))
         .api_route("/artist/merge", post_with(artist_merge, since("261128")))
+        .api_route("/artist/link_external", post_with(artist_link_external, since("261207")))
         .api_route("/artist/list", get_with(artist_list, since("261129")))
 }
 
@@ -140,6 +142,22 @@ async fn external_search(
     ok!(ExternalSearchResp { items })
 }
 
+/// @since 261207
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ExternalArtistSearchResp {
+    pub items: Vec<ExternalArtistCandidate>,
+}
+
+/// Searches artists on an external provider, with the same query as `/external/search`.
+async fn external_search_artists(
+    _claims: Claims,
+    state: State<AppState>,
+    Query(req): Query<ExternalSearchReq>,
+) -> WebResult<ExternalArtistSearchResp> {
+    let items = origin::search_external_artists(&state, &req.provider, &req.q, req.limit.unwrap_or(10)).await?;
+    ok!(ExternalArtistSearchResp { items })
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct WorkImportReq {
     pub provider: String,
@@ -179,6 +197,29 @@ async fn work_link_external(
     ensure_contributor(&state, claims.uid()).await?;
     let result = origin::link_external_work(&state, req.work_id, &req.provider, &req.external_id).await?;
     ok!(result)
+}
+
+/// Links an external MusicBrainz / VocaDB artist to an existing origin artist. @since 261207
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ArtistLinkExternalReq {
+    /// The artist that receives the external artist's IDs and names.
+    pub artist_id: OriginArtistId,
+    /// Same values as `WorkImportReq.provider`.
+    pub provider: String,
+    /// `ExternalArtistCandidate.external_id`.
+    pub external_id: String,
+}
+
+/// Contributor only. Returns `external_id_conflict` when the external artist already belongs to another
+/// artist; merge the two instead. An unverified artist takes the external name and becomes verified.
+async fn artist_link_external(
+    claims: Claims,
+    state: State<AppState>,
+    Json(req): Json<ArtistLinkExternalReq>,
+) -> WebResult<OriginArtistDetail> {
+    ensure_contributor(&state, claims.uid()).await?;
+    let detail = origin::link_external_artist(&state, req.artist_id, &req.provider, &req.external_id).await?;
+    ok!(detail)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
