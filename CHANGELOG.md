@@ -28,6 +28,7 @@
 ### Changed
 
 - A work imported or linked from a MusicBrainz recording now keeps that recording's performers after the work's composers and lyricists, when the recording is an original performance. Before, a work with known creators listed only them, so a song like 華爛漫 -Flowers- showed its composer jun but not TЁЯRA. A cover's performers are still never attributed to the work. Existing works keep their artists until they are linked again
+- `/origin/external/search` with `musicbrainz` now searches the way the MusicBrainz website does (its `dismax` mode), so its results match what the website shows. Before, every word had to appear in the title or the credit as written, so "明日方舟 Little Wish 塞壬唱片" found nothing: the recording credits "Monster Siren Records, Sincere & WS Music" rather than the artist's name 塞壬唱片, and 明日方舟 is on none of its fields. Words that are on none of a recording's fields now only lower its rank. Search results cached by the old query are no longer used
 
 ### Fixed
 
