@@ -5,6 +5,11 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 const MAX_IMAGE_BYTES: usize = 16 * 1024 * 1024;
+/// Width of the thumbnail asked for. Avatars are scaled to 256 px; 500 is one of Wikimedia's standard
+/// thumbnail widths, which are cached, while originals can be tens of megabytes.
+const THUMB_WIDTH: &str = "500";
+/// The only `extmetadata` fields read.
+const EXTMETADATA_FIELDS: &str = "LicenseShortName|UsageTerms|Artist|Credit";
 
 pub struct WikimediaCommonsClient {
     http: Client,
@@ -13,6 +18,7 @@ pub struct WikimediaCommonsClient {
 
 #[derive(Debug, Clone)]
 pub struct CommonsImageInfo {
+    /// A thumbnail [`THUMB_WIDTH`] wide when Commons made one, else the original.
     pub url: String,
     pub license_short_name: Option<String>,
     pub usage_terms: Option<String>,
@@ -41,12 +47,17 @@ struct CommonsPage {
 struct CommonsImageInfoRaw {
     url: String,
     #[serde(default)]
+    thumburl: Option<String>,
+    #[serde(default)]
     extmetadata: HashMap<String, CommonsMetaField>,
 }
 
 #[derive(Debug, Deserialize)]
 struct CommonsMetaField {
-    value: Option<String>,
+    /// Mostly a string, but not always: `CommonsMetadataExtension` is a number. Any JSON is accepted and
+    /// only strings are read.
+    #[serde(default)]
+    value: serde_json::Value,
 }
 
 impl WikimediaCommonsClient {
@@ -81,6 +92,8 @@ impl WikimediaCommonsClient {
                 ("titles", &title),
                 ("prop", "imageinfo"),
                 ("iiprop", "url|extmetadata"),
+                ("iiurlwidth", THUMB_WIDTH),
+                ("iiextmetadatafilter", EXTMETADATA_FIELDS),
                 ("format", "json"),
             ])
             .send()
@@ -98,12 +111,12 @@ impl WikimediaCommonsClient {
         let get_meta = |k: &str| {
             info.extmetadata
                 .get(k)
-                .and_then(|f| f.value.as_deref())
+                .and_then(|f| f.value.as_str())
                 .map(|v| strip_basic_html(v).trim().to_string())
                 .filter(|v| !v.is_empty())
         };
         Ok(Some(CommonsImageInfo {
-            url: info.url,
+            url: info.thumburl.clone().unwrap_or_else(|| info.url.clone()),
             license_short_name: get_meta("LicenseShortName"),
             usage_terms: get_meta("UsageTerms"),
             artist: get_meta("Artist"),
@@ -149,13 +162,16 @@ mod tests {
 
     #[test]
     fn parses_commons_extmetadata_and_strips_html() {
+        // As Commons answers: `CommonsMetadataExtension` is a number, the other values strings.
         let json = r#"{
             "query": {
                 "pages": {
                     "123": {
                         "imageinfo": [{
                             "url": "https://upload.wikimedia.org/example.jpg",
+                            "thumburl": "https://upload.wikimedia.org/thumb/example.jpg/500px-example.jpg",
                             "extmetadata": {
+                                "CommonsMetadataExtension": {"value": 1.2, "source": "extension", "hidden": ""},
                                 "LicenseShortName": {"value": "CC BY-SA 4.0"},
                                 "Artist": {"value": "<a href=\"https://example.com\">Jane Doe</a>"}
                             }
@@ -167,9 +183,12 @@ mod tests {
         let parsed: CommonsResp = serde_json::from_str(json).unwrap();
         let page = parsed.query.unwrap().pages.into_values().next().unwrap();
         let info = &page.imageinfo[0];
+        assert_eq!(info.extmetadata["LicenseShortName"].value.as_str(), Some("CC BY-SA 4.0"));
+        assert_eq!(info.extmetadata["CommonsMetadataExtension"].value.as_str(), None);
         assert_eq!(
-            strip_basic_html(info.extmetadata["Artist"].value.as_deref().unwrap()),
+            strip_basic_html(info.extmetadata["Artist"].value.as_str().unwrap()),
             "Jane Doe"
         );
+        assert!(info.thumburl.as_deref().unwrap().contains("500px"));
     }
 }

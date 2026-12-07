@@ -767,6 +767,8 @@ async fn spawn_mock_external_server() -> (String, tokio::task::JoinHandle<()>) {
                                         "imageinfo": [{
                                             "url": format!("http://{host}/images/allowed.png"),
                                             "extmetadata": {
+                                                // Commons sends this as a number on every file.
+                                                "CommonsMetadataExtension": { "value": 1.2, "source": "extension" },
                                                 "LicenseShortName": { "value": "CC BY-SA 4.0" },
                                                 "Artist": { "value": "<a href=\"#\">MockPhotographer</a>" },
                                                 "Credit": { "value": "Own work" }
@@ -784,6 +786,7 @@ async fn spawn_mock_external_server() -> (String, tokio::task::JoinHandle<()>) {
                                         "imageinfo": [{
                                             "url": format!("http://{host}/images/allowed.png"),
                                             "extmetadata": {
+                                                "CommonsMetadataExtension": { "value": 1.2, "source": "extension" },
                                                 "LicenseShortName": { "value": "Fair use" },
                                                 "Artist": { "value": "Studio" }
                                             }

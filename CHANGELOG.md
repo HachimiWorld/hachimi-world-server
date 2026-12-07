@@ -14,6 +14,7 @@
 
 ### Fixed
 
+- Origin artists never got their avatar from Wikidata: every Wikimedia Commons lookup failed to decode, because Commons sends one metadata value as a number. Enrichment now reads it, and fetches a 500 px thumbnail instead of the original image. Enrichment runs only once per Wikidata QID, so existing artists need `mig_261207_backfill_origin_artist_avatars` (dry run by default, `--apply` to store; reads `db`, `s3` and `origin.user_agent`) after deploying
 - Importing from MusicBrainz failed with `provider_unavailable` whenever one lookup got a 503 or timed out. Every MusicBrainz request, lookups included, now retries a 503 or a timeout twice (after 1.5 s and 3 s) instead of only search retrying a 503 once
 
 ## 261206
