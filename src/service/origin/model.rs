@@ -68,6 +68,25 @@ pub struct ExternalSearchCandidate {
     pub disambiguation: Option<String>,
 }
 
+/// An external artist found by `/external/search_artists`. @since 261207
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ExternalArtistCandidate {
+    pub provider: String,
+    /// Sent back to `/artist/link_external`.
+    pub external_id: String,
+    pub name: String,
+    /// The provider's note telling namesakes apart, such as "BEMANI" (MusicBrainz), or the artist's other
+    /// names (VocaDB).
+    pub disambiguation: Option<String>,
+    /// The provider's kind of artist as it names it, such as "Person" or "Group" (MusicBrainz) or "Producer"
+    /// (VocaDB).
+    pub artist_type: Option<String>,
+    /// ISO 3166-1 code, such as "JP". MusicBrainz only.
+    pub country: Option<String>,
+    /// The local artist that already has this external artist, if any.
+    pub local_artist_id: Option<OriginArtistId>,
+}
+
 /// One of several works an external entry points at. Import it by sending `external_id` back. @since 261206
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ExternalWorkChoice {

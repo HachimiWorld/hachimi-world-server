@@ -1,12 +1,12 @@
 use super::{
     parse_release_year, ExternalArtistBundle, ExternalFetchError, ExternalFetchOutcome, ExternalImportBundle, ExternalName,
-    ExternalOriginProvider, ExternalSearchRawItem,
+    ExternalOriginProvider, ExternalSearchRawItem, ExternalArtistSearchRawItem,
 };
 use crate::service::origin::external::client::crosslink::{
     extract_artist_external_ids_from_urls, extract_work_external_ids_from_urls,
 };
 use crate::service::origin::external::client::vocadb::{
-    extract_pv_metadata, VocaDbClient, VocaDbName, VocaDbSongArtist,
+    extract_pv_metadata, VocaDbArtist, VocaDbClient, VocaDbName, VocaDbSongArtist,
 };
 use async_trait::async_trait;
 use redis::aio::ConnectionManager;
@@ -90,6 +90,31 @@ fn map_vocadb_names(names: Vec<VocaDbName>) -> Vec<ExternalName> {
             }
         })
         .collect()
+}
+
+/// An artist's bundle: its VocaDB ID, and the names, linked IDs and Wikidata QID of its `detail` when that
+/// could be fetched. Without it the artist is named `fallback_name`.
+fn vocadb_artist_bundle(id: i64, fallback_name: &str, detail: Option<VocaDbArtist>) -> ExternalArtistBundle {
+    let mut external_ids = vec![("vocadb_artist".to_string(), id.to_string())];
+    let (canonical_name, names, wikidata_qid) = match detail {
+        Some(detail) => {
+            let (url_ext, qid) = extract_artist_external_ids_from_urls(detail.web_links.iter().map(|w| w.url.as_str()));
+            for pair in url_ext {
+                if !external_ids.contains(&pair) {
+                    external_ids.push(pair);
+                }
+            }
+            (detail.default_name.unwrap_or(detail.name), map_vocadb_names(detail.names), qid)
+        }
+        None => (fallback_name.to_string(), vec![], None),
+    };
+    ExternalArtistBundle {
+        canonical_name,
+        default_locale: None,
+        names,
+        external_ids,
+        wikidata_qid,
+    }
 }
 
 #[async_trait]
@@ -183,36 +208,14 @@ impl ExternalOriginProvider for VocaDbProvider {
                 if !seen_artist_ids.insert(aref.id) {
                     continue;
                 }
-                let mut ext = vec![("vocadb_artist".to_string(), aref.id.to_string())];
-                let (canonical_name, artist_names, wikidata_qid) = match self.client.get_artist(aref.id).await {
-                    Ok(Some(detail)) => {
-                        let (url_ext, qid) = extract_artist_external_ids_from_urls(
-                            detail.web_links.iter().map(|w| w.url.as_str()),
-                        );
-                        for pair in url_ext {
-                            if !ext.contains(&pair) {
-                                ext.push(pair);
-                            }
-                        }
-                        (
-                            detail.default_name.unwrap_or(detail.name),
-                            map_vocadb_names(detail.names),
-                            qid,
-                        )
-                    }
-                    Ok(None) => (aref.name.clone(), vec![], None),
+                let detail = match self.client.get_artist(aref.id).await {
+                    Ok(detail) => detail,
                     Err(e) => {
                         warn!("Failed to fetch VocaDB artist {}: {e:?}", aref.id);
-                        (aref.name.clone(), vec![], None)
+                        None
                     }
                 };
-                artists.push(ExternalArtistBundle {
-                    canonical_name,
-                    default_locale: None,
-                    names: artist_names,
-                    external_ids: ext,
-                    wikidata_qid,
-                });
+                artists.push(vocadb_artist_bundle(aref.id, &aref.name, detail));
             }
         }
 
@@ -225,6 +228,40 @@ impl ExternalOriginProvider for VocaDbProvider {
             external_ids,
             artists,
         }))
+    }
+
+    async fn search_artists(&self, query: &str, limit: usize) -> anyhow::Result<Vec<ExternalArtistSearchRawItem>> {
+        if query.trim().is_empty() {
+            return Ok(vec![]);
+        }
+        let artists = self.client.search_artists(query.trim(), limit).await?;
+        Ok(artists
+            .into_iter()
+            .map(|a| ExternalArtistSearchRawItem {
+                provider: "vocadb".to_string(),
+                external_id: a.id.to_string(),
+                candidate_external_ids: vec![("vocadb_artist".to_string(), a.id.to_string())],
+                name: a.default_name.unwrap_or(a.name),
+                disambiguation: a.additional_names.filter(|n| !n.trim().is_empty()),
+                artist_type: a.artist_type,
+                country: None,
+            })
+            .collect())
+    }
+
+    async fn fetch_artist_bundle(&self, external_id: &str) -> Result<ExternalArtistBundle, ExternalFetchError> {
+        let artist_id: i64 = external_id
+            .trim()
+            .parse()
+            .map_err(|_| ExternalFetchError::InvalidInput(format!("Invalid VocaDB artist id: {external_id}")))?;
+        let detail = self
+            .client
+            .get_artist(artist_id)
+            .await
+            .map_err(ExternalFetchError::Other)?
+            .ok_or_else(|| ExternalFetchError::NotFound(format!("VocaDB artist {artist_id} not found")))?;
+        let fallback = detail.name.clone();
+        Ok(vocadb_artist_bundle(artist_id, &fallback, Some(detail)))
     }
 }
 

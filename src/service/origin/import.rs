@@ -16,12 +16,15 @@ use super::{
     NAME_SOURCE_TYPED, ORIGIN_MERGE_LOCK_KEY, delete_orphan_artists_tx, ext_id_advisory_key, normalize_origin_key,
     work_artist_links,
 };
-use super::derived::{recount_works_and_artists, refresh_origin_search, refresh_songs_for_work_ids};
+use super::derived::{
+    recount_works_and_artists, refresh_origin_search, refresh_songs_for_artist_id, refresh_songs_for_work_ids,
+};
 use super::error::{OriginError, map_fetch_error, provider_unavailable};
-use super::model::{ExternalSearchCandidate, ExternalWorkChoice, WorkImportResult};
+use super::model::{ExternalArtistCandidate, ExternalSearchCandidate, ExternalWorkChoice, OriginArtistDetail, WorkImportResult};
 use super::query::{
-    find_all_existing_artists_by_external_ids_conn, find_all_existing_works_by_external_ids_conn, get_work_detail,
-    resolve_canonical_work_id, resolve_canonical_work_id_conn,
+    find_all_existing_artists_by_external_ids_conn, find_all_existing_works_by_external_ids_conn, get_artist_detail,
+    get_work_detail, resolve_canonical_artist_id, resolve_canonical_artist_id_conn, resolve_canonical_work_id,
+    resolve_canonical_work_id_conn,
 };
 use chrono::Utc;
 use itertools::Itertools;
@@ -617,4 +620,130 @@ async fn import_external_work(
     info!(work_id = work_id.0, provider = provider_id, external_id, linked = target_work_id.is_some(), "Imported origin work");
     let work = get_work_detail(&state.sql_pool, work_id).await?;
     Ok(WorkImportResult::Imported { work })
+}
+
+/// Finds artists on an external provider, marking the ones a local artist already has.
+pub async fn search_external_artists(
+    state: &AppState,
+    provider_id: &str,
+    q: &str,
+    limit: usize,
+) -> ServiceResult<Vec<ExternalArtistCandidate>, OriginError> {
+    if q.is_blank() {
+        return Err(ServiceError::BusinessError(OriginError::InvalidInput(
+            "Query must not be blank".to_string(),
+        )));
+    }
+    let provider = state
+        .origin_external
+        .get_provider(provider_id)
+        .ok_or(ServiceError::BusinessError(OriginError::ProviderNotFound))?;
+    let raw_items = provider
+        .search_artists(q, limit.clamp(1, 25))
+        .await
+        .map_err(|e| provider_unavailable(provider_id, e))?;
+
+    let (providers, ext_ids): (Vec<String>, Vec<String>) =
+        raw_items.iter().flat_map(|i| i.candidate_external_ids.iter().cloned()).unzip();
+    let existing = OriginArtistDao::find_external_ids_by_pairs(&state.sql_pool, &providers, &ext_ids).await?;
+    let mut pair_to_artist = HashMap::new();
+    for row in existing {
+        if let Some(canonical_id) = resolve_canonical_artist_id(&state.sql_pool, row.artist_id).await? {
+            pair_to_artist.insert((row.provider, row.external_id), canonical_id);
+        }
+    }
+
+    Ok(raw_items
+        .into_iter()
+        .map(|item| ExternalArtistCandidate {
+            local_artist_id: item.candidate_external_ids.iter().find_map(|p| pair_to_artist.get(p).copied()),
+            provider: item.provider,
+            external_id: item.external_id,
+            name: item.name,
+            disambiguation: item.disambiguation,
+            artist_type: item.artist_type,
+            country: item.country,
+        })
+        .collect())
+}
+
+/// Links an external MusicBrainz / VocaDB artist to an existing origin artist: its external IDs and names are
+/// added to `artist_id`. Fails with `ExternalIdConflict` when any of those IDs already belongs to another
+/// artist (merge the two first). An unverified artist takes the external name, keeping the typed one as an
+/// alias, and becomes verified. Wikidata labels and an avatar follow in the background, as on import.
+pub async fn link_external_artist(
+    state: &AppState,
+    artist_id: OriginArtistId,
+    provider_id: &str,
+    external_id: &str,
+) -> ServiceResult<OriginArtistDetail, OriginError> {
+    if external_id.is_blank() {
+        return Err(ServiceError::BusinessError(OriginError::InvalidInput(
+            "external_id must not be blank".to_string(),
+        )));
+    }
+    let provider = state
+        .origin_external
+        .get_provider(provider_id)
+        .ok_or(ServiceError::BusinessError(OriginError::ProviderNotFound))?;
+    let bundle = provider
+        .fetch_artist_bundle(external_id)
+        .await
+        .map_err(|e| map_fetch_error(provider_id, e))?;
+
+    let mut lock_keys: Vec<i64> =
+        bundle.external_ids.iter().map(|(p, e)| ext_id_advisory_key("artist", p, e)).collect();
+    lock_keys.sort_unstable();
+    lock_keys.dedup();
+
+    let now = Utc::now();
+    let mut tx = state.sql_pool.begin().await?;
+    SongOriginQueryDao::advisory_xact_lock_shared(&mut tx, ORIGIN_MERGE_LOCK_KEY).await?;
+    for key in lock_keys {
+        SongOriginQueryDao::advisory_xact_lock(&mut tx, key).await?;
+    }
+
+    let target = resolve_canonical_artist_id_conn(&mut *tx, artist_id)
+        .await?
+        .ok_or(ServiceError::BusinessError(OriginError::NotFound))?;
+    let others: Vec<i64> = find_all_existing_artists_by_external_ids_conn(&mut *tx, &bundle.external_ids)
+        .await?
+        .into_iter()
+        .filter(|&id| id != target)
+        .map(|id| id.0)
+        .collect();
+    if !others.is_empty() {
+        return Err(ServiceError::BusinessError(OriginError::ExternalIdConflict(others)));
+    }
+    OriginArtistDao::lock_by_ids(&mut tx, &[target]).await?;
+
+    // As on import: Wikidata labels and the avatar come once, when the QID first arrives.
+    let new_qid = match &bundle.wikidata_qid {
+        Some(qid) => OriginArtistDao::find_external_ids_by_pairs(
+            &mut *tx,
+            &[PROVIDER_WIKIDATA.to_string()],
+            std::slice::from_ref(qid),
+        )
+        .await?
+        .is_empty()
+        .then(|| qid.clone()),
+        None => None,
+    };
+    if !all_artist_external_ids_stored(&mut tx, &bundle.external_ids).await? {
+        insert_artist_bundle_data_tx(&mut tx, target, &bundle, provider_id).await?;
+    }
+    adopt_external_artist_name_tx(&mut tx, target, &bundle, now).await?;
+    // The external entry vouches for the artist.
+    OriginArtistDao::update_status_batch(&mut *tx, &[target], STATUS_UNVERIFIED, STATUS_VERIFIED, now).await?;
+    let work_ids = OriginWorkDao::list_work_ids_by_artist_id(&mut *tx, target).await?;
+    tx.commit().await?;
+
+    refresh_origin_search(state, &work_ids, &[target]).await;
+    refresh_songs_for_artist_id(state, target).await;
+    if let Some(qid) = new_qid {
+        spawn_artist_enrichment(state.clone(), target, qid);
+    }
+
+    info!(artist_id = target.0, provider = provider_id, external_id, "Linked origin artist to an external artist");
+    get_artist_detail(&state.sql_pool, target).await
 }

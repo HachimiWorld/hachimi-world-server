@@ -83,6 +83,27 @@ pub struct VocaDbArtist {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+pub struct VocaDbArtistSearchResp {
+    #[serde(default)]
+    pub items: Vec<VocaDbArtistSearchItem>,
+}
+
+/// An artist as VocaDB's search returns it.
+#[derive(Debug, Clone, Deserialize)]
+pub struct VocaDbArtistSearchItem {
+    pub id: i64,
+    pub name: String,
+    #[serde(rename = "defaultName", default)]
+    pub default_name: Option<String>,
+    /// Such as "Producer", "Vocaloid", "Circle" or "Vocalist".
+    #[serde(rename = "artistType", default)]
+    pub artist_type: Option<String>,
+    /// The artist's other names, comma separated.
+    #[serde(rename = "additionalNames", default)]
+    pub additional_names: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
 pub struct VocaDbWebLink {
     pub url: String,
     #[serde(default)]
@@ -147,6 +168,30 @@ impl VocaDbClient {
             anyhow::bail!("VocaDB search returned status {}", resp.status());
         }
         let body: VocaDbSongSearchResp = resp.json().await?;
+        Ok(body.items)
+    }
+
+    pub async fn search_artists(&self, query: &str, limit: usize) -> anyhow::Result<Vec<VocaDbArtistSearchItem>> {
+        self.pacer.wait().await;
+        let url = format!("{}/artists", self.base_url);
+        let resp = self
+            .http
+            .get(url)
+            .query(&[
+                ("query", query),
+                ("fields", "AdditionalNames"),
+                ("maxResults", &limit.clamp(1, 25).to_string()),
+                ("nameMatchMode", "Auto"),
+                ("preferAccurateMatches", "true"),
+                ("sort", "FollowerCount"),
+            ])
+            .send()
+            .await
+            .context("VocaDB artist search request failed")?;
+        if !resp.status().is_success() {
+            anyhow::bail!("VocaDB artist search returned status {}", resp.status());
+        }
+        let body: VocaDbArtistSearchResp = resp.json().await?;
         Ok(body.items)
     }
 
