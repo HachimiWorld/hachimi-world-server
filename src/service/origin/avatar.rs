@@ -1,13 +1,15 @@
 use crate::db::origin::{
     OriginArtist, OriginArtistDao, OriginArtistId, OriginArtistName, OriginWorkDao, SongOriginQueryDao,
 };
+use crate::file_hosting::FileHost;
+use crate::service::origin::external::client::commons::WikimediaCommonsClient;
 use crate::service::upload::{scale_down_to_webp, ResizeType};
 use crate::web::state::AppState;
 use super::ORIGIN_MERGE_LOCK_KEY;
 use super::query::resolve_canonical_artist_id_conn;
 use chrono::Utc;
 use redis::AsyncCommands;
-use sqlx::PgTransaction;
+use sqlx::{PgPool, PgTransaction};
 use tracing::{info, warn};
 
 /// Strictly allows CC0, Public Domain, CC BY, and CC BY-SA licenses.
@@ -139,62 +141,24 @@ pub async fn enrich_artist_from_wikidata(
     let mut artist_id = artist.id;
 
     if artist.avatar_url.is_none() && let Some(ref filename) = summary.p18_filename {
-        if let Some(info) = state
-            .origin_external
-            .commons_client
-            .fetch_image_info(filename)
-            .await?
-        {
-            if is_allowed_commons_license(
-                info.license_short_name.as_deref(),
-                info.usage_terms.as_deref(),
-            ) {
-                let raw_bytes = state
-                    .origin_external
-                    .commons_client
-                    .download_image(&info.url)
-                    .await?;
-                let webp = tokio::task::spawn_blocking(move || {
-                    scale_down_to_webp(256, 256, raw_bytes, ResizeType::Fit, 88.0)
-                })
-                .await??;
-                let sha1 = openssl::sha::sha1(&webp);
-                let key = format!("images/origin_artist/{}.webp", hex::encode(sha1));
-                let upload_res = state.file_host.upload(webp.into(), &key).await?;
-                let license = info.license_short_name.or(info.usage_terms);
-                let attribution = match (info.artist, info.credit) {
-                    (Some(a), Some(c)) if a != c => Some(format!("{a} ({c}) via Wikimedia Commons")),
-                    (Some(a), _) => Some(format!("{a} via Wikimedia Commons")),
-                    (None, Some(c)) => Some(format!("{c} via Wikimedia Commons")),
-                    (None, None) => Some("Wikimedia Commons".to_string()),
-                };
-                // The download took a while too: look the artist up again, and keep an avatar set meanwhile.
-                let mut tx = state.sql_pool.begin().await?;
-                let Some(artist) = lock_current_artist(&mut tx, artist_id).await? else {
-                    return Ok(());
-                };
-                artist_id = artist.id;
-                if artist.avatar_url.is_none() {
-                    OriginArtistDao::update_avatar(
-                        &mut *tx,
-                        artist_id,
-                        Some(&upload_res.public_url),
-                        license.as_deref(),
-                        attribution.as_deref(),
-                        Utc::now(),
-                    )
-                    .await?;
-                    info!(artist_id = artist_id.0, qid, "Uploaded CC artist avatar to R2");
-                }
-                tx.commit().await?;
-            } else {
-                info!(
-                    artist_id = artist_id.0,
-                    qid,
-                    license = ?info.license_short_name,
-                    "Skipped non-allowlisted Wikimedia Commons image"
-                );
+        let outcome = store_commons_avatar(
+            &state.sql_pool,
+            state.file_host.as_ref(),
+            &state.origin_external.commons_client,
+            artist_id,
+            filename,
+        )
+        .await?;
+        match outcome {
+            AvatarOutcome::Stored(id) => {
+                artist_id = id;
+                info!(artist_id = artist_id.0, qid, "Uploaded CC artist avatar to R2");
             }
+            AvatarOutcome::LicenseNotAllowed(license) => {
+                info!(artist_id = artist_id.0, qid, ?license, "Skipped non-allowlisted Wikimedia Commons image");
+            }
+            AvatarOutcome::ArtistGone => return Ok(()),
+            AvatarOutcome::NoImage | AvatarOutcome::AlreadySet => {}
         }
     }
 
@@ -203,6 +167,73 @@ pub async fn enrich_artist_from_wikidata(
     super::refresh_songs_for_artist_id(state, artist_id).await;
 
     Ok(())
+}
+
+/// What [`store_commons_avatar`] did.
+#[derive(Debug)]
+pub enum AvatarOutcome {
+    /// Stored on the entry the artist is now (it may have been merged meanwhile).
+    Stored(OriginArtistId),
+    /// The image's license isn't one [`is_allowed_commons_license`] accepts. Holds the license.
+    LicenseNotAllowed(Option<String>),
+    /// Commons has no such file.
+    NoImage,
+    /// The artist got an avatar while the image was being fetched; it's kept.
+    AlreadySet,
+    /// The artist was deleted meanwhile.
+    ArtistGone,
+}
+
+/// Makes the Commons file `filename` (a Wikidata P18 value) the artist's avatar, when its license allows it:
+/// fetches a thumbnail, scales it to WebP, uploads it, and sets it unless the artist has an avatar by then.
+/// Holds no lock while it fetches.
+pub async fn store_commons_avatar(
+    pool: &PgPool,
+    file_host: &dyn FileHost,
+    commons: &WikimediaCommonsClient,
+    artist_id: OriginArtistId,
+    filename: &str,
+) -> anyhow::Result<AvatarOutcome> {
+    let Some(info) = commons.fetch_image_info(filename).await? else {
+        return Ok(AvatarOutcome::NoImage);
+    };
+    if !is_allowed_commons_license(info.license_short_name.as_deref(), info.usage_terms.as_deref()) {
+        return Ok(AvatarOutcome::LicenseNotAllowed(info.license_short_name.or(info.usage_terms)));
+    }
+    let raw_bytes = commons.download_image(&info.url).await?;
+    let webp = tokio::task::spawn_blocking(move || {
+        scale_down_to_webp(256, 256, raw_bytes, ResizeType::Fit, 88.0)
+    })
+    .await??;
+    let sha1 = openssl::sha::sha1(&webp);
+    let key = format!("images/origin_artist/{}.webp", hex::encode(sha1));
+    let upload_res = file_host.upload(webp.into(), &key).await?;
+    let license = info.license_short_name.or(info.usage_terms);
+    let attribution = match (info.artist, info.credit) {
+        (Some(a), Some(c)) if a != c => Some(format!("{a} ({c}) via Wikimedia Commons")),
+        (Some(a), _) => Some(format!("{a} via Wikimedia Commons")),
+        (None, Some(c)) => Some(format!("{c} via Wikimedia Commons")),
+        (None, None) => Some("Wikimedia Commons".to_string()),
+    };
+    // The download took a while: look the artist up again, and keep an avatar set meanwhile.
+    let mut tx = pool.begin().await?;
+    let Some(artist) = lock_current_artist(&mut tx, artist_id).await? else {
+        return Ok(AvatarOutcome::ArtistGone);
+    };
+    if artist.avatar_url.is_some() {
+        return Ok(AvatarOutcome::AlreadySet);
+    }
+    OriginArtistDao::update_avatar(
+        &mut *tx,
+        artist.id,
+        Some(&upload_res.public_url),
+        license.as_deref(),
+        attribution.as_deref(),
+        Utc::now(),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(AvatarOutcome::Stored(artist.id))
 }
 
 #[cfg(test)]
