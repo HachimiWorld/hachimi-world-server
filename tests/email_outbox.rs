@@ -6,6 +6,7 @@ use crate::common::{assert_is_ok, CommonParse, TestEnvironment};
 use chrono::{Duration, Utc};
 use common::with_test_environment;
 use hachimi_world_server::db::email_outbox::{EmailOutbox, EmailOutboxDao};
+use hachimi_world_server::service::approval_celebration;
 use hachimi_world_server::service::email_outbox;
 use hachimi_world_server::service::mailer::{EmailConfig, NotificationEmail};
 use hachimi_world_server::util::redlock::RedLock;
@@ -67,12 +68,13 @@ async fn test_review_flow_enqueues_emails_and_relay_sends_them() {
         let emails = all_emails(&env).await;
         let summary: Vec<(&str, &str)> = emails.iter().map(|x| (x.to_address.as_str(), x.subject.as_str())).collect();
         let comment_subject = format!("稿件评论更新：{}", published.song_display_id);
+        let celebration = approval_celebration::for_review(published.review_id, "Outbox Song", &published.song_display_id);
         assert_eq!(summary, vec![
             (MAINTAINER_EMAIL, "有新的稿件待审核"),
             (MAINTAINER_EMAIL, comment_subject.as_str()),
-            (uploader.email.as_str(), "您提交的作品已通过审核"),
+            (uploader.email.as_str(), celebration.title.as_str()),
         ]);
-        assert!(emails[2].body.contains("《Outbox Song》") && emails[2].body.ends_with("审核留言：Nice"));
+        assert!(emails[2].body.contains(&celebration.body) && emails[2].body.ends_with("附言：Nice"));
         assert!(emails.iter().all(|x| x.sent_time.is_none() && x.attempt_count == 0));
 
         let red_lock = RedLock::new(env.redis.clone()).unwrap();
