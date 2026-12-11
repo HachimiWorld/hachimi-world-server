@@ -9,7 +9,7 @@ use crate::db::user::{User, UserDao, UserId};
 use crate::db::{song_publishing_review, song_publishing_review_history, CrudDao};
 use crate::service::contributor::{check_contributor, ensure_contributor, CommunityCfg};
 use crate::service::mailer::NotificationEmail;
-use crate::service::email_outbox;
+use crate::service::{approval_celebration, email_outbox};
 use crate::service::notification::{to_plain_text, ContentIntent, NewNotification};
 use crate::service::song::{CreationTypeInfo, ExternalLink};
 use crate::service::user::PublicUserProfile;
@@ -829,7 +829,7 @@ pub async fn review_approve(
         }
         service::notification::send_notification(&mut tx, review_result_notification(&review, &data.song_info.title)).await?;
         email_outbox::enqueue(&mut tx, &uploader.email, mailer::review_approved_email(
-            &data.song_info.display_id, &data.song_info.title, &uploader.username, review.review_comment.as_deref(),
+            review.id, &data.song_info.display_id, &data.song_info.title, &uploader.username, review.review_comment.as_deref(),
         )).await?;
         tx.commit().await?;
         email_outbox::wake_relay();
@@ -979,13 +979,18 @@ fn review_result_notification(review: &SongPublishingReview, song_title: &str) -
     let is_create = review.r#type == song_publishing_review::TYPE_CREATE;
     let song = format!("《{}》（{}）", to_plain_text(song_title), review.song_display_id);
     let (notification_type, title, body) = match (is_create, approved) {
-        (true, true) => ("publish.review_approved", "作品已通过审核", format!("你投稿的{song}已通过审核并发布。")),
-        (true, false) => ("publish.review_rejected", "作品未通过审核", format!("你投稿的{song}未通过审核，已退回。")),
-        (false, true) => ("publish.modify_approved", "作品修改已通过", format!("你对{song}提交的修改已通过审核并生效。")),
-        (false, false) => ("publish.modify_rejected", "作品修改未通过", format!("你对{song}提交的修改未通过审核。")),
+        (true, true) => {
+            let c = approval_celebration::for_review(review.id, &to_plain_text(song_title), &review.song_display_id);
+            ("publish.review_approved", c.title, c.body)
+        }
+        (true, false) => ("publish.review_rejected", "作品未通过审核".to_string(), format!("你投稿的{song}未通过审核，已退回。")),
+        (false, true) => ("publish.modify_approved", "作品修改已通过".to_string(), format!("你对{song}提交的修改已通过审核并生效。")),
+        (false, false) => ("publish.modify_rejected", "作品修改未通过".to_string(), format!("你对{song}提交的修改未通过审核。")),
     };
+    // A first publish is a celebration, so the reviewer's words read as a note, not a verdict
+    let comment_label = if is_create && approved { "附言" } else { "审核留言" };
     let body = match review.review_comment.as_deref().map(to_plain_text) {
-        Some(comment) if !comment.trim().is_empty() => format!("{body}\n\n审核留言：{}", comment.trim()),
+        Some(comment) if !comment.trim().is_empty() => format!("{body}\n\n{comment_label}：{}", comment.trim()),
         _ => body,
     };
     let mut data = serde_json::Map::new();
@@ -994,7 +999,7 @@ fn review_result_notification(review: &SongPublishingReview, song_title: &str) -
         id: Uuid::now_v7(),
         recipient_uid: review.user_id,
         notification_type,
-        title: title.to_string(),
+        title,
         body,
         content_intent: Some(ContentIntent::new("creation.review.view", data)),
         occurred_at: review.review_time.unwrap_or_else(Utc::now),

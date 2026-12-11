@@ -15,6 +15,7 @@ pub mod connection_account;
 pub mod follow;
 pub mod sitemap;
 pub mod notification;
+pub mod approval_celebration;
 pub mod email_outbox;
 pub mod email_change;
 pub mod message_center;

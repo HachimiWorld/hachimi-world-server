@@ -6,6 +6,7 @@ use crate::common::publish::{create_approved_song, publish_template, read_test_m
 use crate::common::res_utils::generate_test_image;
 use crate::common::{assert_is_err, ApiResult, CommonParse};
 use crate::common::{assert_is_ok, with_test_environment, ApiClient};
+use hachimi_world_server::service::approval_celebration;
 use hachimi_world_server::service::song::{CreationTypeInfo, ExternalLink};
 use hachimi_world_server::web::routes::publish::jmid::JmidGetNextResp;
 use hachimi_world_server::web::routes::publish::review::{ApproveReviewReq, RejectReviewReq, ReviewHistoryListReq, ReviewHistoryListResp, ReviewModifyReq};
@@ -667,11 +668,9 @@ async fn test_review_results_notify_uploader() {
         assert_eq!(items.len(), 1);
         let n = &items[0];
         assert_eq!(n.notification_type, "publish.review_approved");
-        assert_eq!(n.title, "作品已通过审核");
-        assert_eq!(
-            n.body,
-            format!("你投稿的《Notify Song》（{}）已通过审核并发布。\n\n审核留言：Line one\nLine two", published.song_display_id),
-        );
+        let celebration = approval_celebration::for_review(published.review_id, "Notify Song", &published.song_display_id);
+        assert_eq!(n.title, celebration.title);
+        assert_eq!(n.body, format!("{}\n\n附言：Line one\nLine two", celebration.body));
         let intent = n.content_intent.as_ref().unwrap();
         assert_eq!(intent.action, "creation.review.view");
         assert_eq!(intent.data.get("review_id"), Some(&serde_json::json!(published.review_id)));
