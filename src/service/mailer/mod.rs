@@ -96,7 +96,8 @@ pub fn send_notification_blocking(cfg: &EmailConfig, to: &str, email: &Notificat
     Ok(())
 }
 
-/// Uses the same celebration as the in-app notification of this review.
+/// Uses the same celebration as the in-app notification of this review. The subject stays plain,
+/// so the email isn't mistaken for marketing; the celebration's title heads the body instead.
 pub fn review_approved_email(
     review_id: i64,
     song_display_id: &str,
@@ -106,9 +107,10 @@ pub fn review_approved_email(
 ) -> NotificationEmail {
     let celebration = approval_celebration::for_review(review_id, song_title, song_display_id);
     NotificationEmail {
-        subject: celebration.title,
+        subject: format!("您的作品《{song_title}》已收录"),
         body: format!(
-            "亲爱的 {user_name}：\n\n{}{}",
+            "亲爱的 {user_name}：\n\n【{}】\n{}{}",
+            celebration.title,
             celebration.body,
             comment.map(|c| format!("\n\n附言：{c}")).unwrap_or_default()
         ),

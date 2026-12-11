@@ -72,9 +72,9 @@ async fn test_review_flow_enqueues_emails_and_relay_sends_them() {
         assert_eq!(summary, vec![
             (MAINTAINER_EMAIL, "有新的稿件待审核"),
             (MAINTAINER_EMAIL, comment_subject.as_str()),
-            (uploader.email.as_str(), celebration.title.as_str()),
+            (uploader.email.as_str(), "您的作品《Outbox Song》已收录"),
         ]);
-        assert!(emails[2].body.contains(&celebration.body) && emails[2].body.ends_with("附言：Nice"));
+        assert!(emails[2].body.contains(&format!("【{}】\n{}", celebration.title, celebration.body)) && emails[2].body.ends_with("附言：Nice"));
         assert!(emails.iter().all(|x| x.sent_time.is_none() && x.attempt_count == 0));
 
         let red_lock = RedLock::new(env.redis.clone()).unwrap();
