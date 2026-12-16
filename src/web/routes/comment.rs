@@ -1,6 +1,7 @@
 use crate::db::comment::CommentId;
 use crate::service::comment::{self, CommentError, CommentItem, CommentTarget, CommentThread};
 use crate::service::errors::ServiceError;
+use crate::service::mention::MentionInput;
 use crate::web::jwt::{Claims, OptionalClaims};
 use crate::web::result::{CommonError, WebError, WebResult};
 use crate::web::state::AppState;
@@ -150,6 +151,11 @@ pub struct CreateReq {
     /// The comment to reply to, a top-level comment or a reply under one; omit to comment on the
     /// target.
     pub reply_to_id: Option<CommentId>,
+    /// Inline `@` mention spans (UTF-16 offsets relative to trimmed `content`). Up to 5 distinct
+    /// users and 10 spans.
+    /// @since 261216
+    #[serde(default)]
+    pub mentions: Vec<MentionInput>,
 }
 
 /// @since 261021
@@ -174,6 +180,7 @@ async fn create(claims: Claims, state: State<AppState>, req: Json<CreateReq>) ->
         req.target_id,
         &req.content,
         req.reply_to_id,
+        &req.mentions,
     ).await?;
     ok!(CreateResp { comment })
 }
@@ -212,6 +219,8 @@ impl From<ServiceError<CommentError>> for WebError<CommonError> {
                     CommentError::CommentNotFound => "comment_not_found",
                     CommentError::ContentEmpty => "comment_empty",
                     CommentError::ContentTooLong => "comment_too_long",
+                    CommentError::TooManyMentions => "too_many_mentions",
+                    CommentError::InvalidMentions => "invalid_mentions",
                     CommentError::Rejected => "comment_rejected",
                     CommentError::RateLimited => "rate_limited",
                     CommentError::UserBanned => "user_banned",

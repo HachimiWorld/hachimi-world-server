@@ -21,6 +21,10 @@ use crate::db::CrudDao;
 use crate::service::content_check::{self, ContentChecker, Verdict};
 use crate::service::content_review::{self, ReviewItem};
 use crate::service::errors::{ServiceError, ServiceResult};
+use crate::service::mention::{
+    self, MentionError, MentionInput, MentionItem, MentionSource, StoredMention,
+    MOMENT_MAX_ENTITIES, MOMENT_MAX_USERS,
+};
 use crate::service::notification::{self, to_plain_text, NewNotification};
 use crate::service::playlist::PlaylistMetadata;
 use crate::service::song::PublicSongDetail;
@@ -66,6 +70,12 @@ pub enum MomentError {
     Empty,
     #[error("the text is too long")]
     ContentTooLong,
+    /// @since 261216
+    #[error("too many mentions")]
+    TooManyMentions,
+    /// @since 261216
+    #[error("invalid mentions")]
+    InvalidMentions,
     #[error("too many images")]
     TooManyImages,
     #[error("too many attachments")]
@@ -172,6 +182,10 @@ pub struct MomentItem {
     pub author: MomentUser,
     /// May be empty.
     pub content: String,
+    /// Inline `@` mention spans in `content`.
+    /// @since 261216
+    #[serde(default)]
+    pub mentions: Vec<MentionItem>,
     pub images: Vec<MomentImage>,
     pub attachments: Vec<AttachmentView>,
     pub like_count: i32,
@@ -194,6 +208,9 @@ pub struct MomentItem {
 pub struct PendingMoment {
     pub user_id: UserId,
     pub content: String,
+    /// Inline `@` mention spans, recorded in the inbox only once saved.
+    #[serde(default)]
+    pub mentions: Vec<StoredMention>,
     pub images: Vec<StoredImage>,
     /// Keys of the images that couldn't be checked when uploaded, to check with the moment.
     pub unchecked_image_keys: Vec<String>,
@@ -337,6 +354,7 @@ pub async fn create(
     content: &str,
     image_ids: &[String],
     attachments: &[AttachmentInput],
+    mentions: &[MentionInput],
 ) -> ServiceResult<Option<MomentItem>, MomentError> {
     let pool = &state.sql_pool;
     let checker = state.content_checker.as_deref();
@@ -344,6 +362,23 @@ pub async fn create(
     if content.chars().count() > CONTENT_MAX_CHARS {
         return business(MomentError::ContentTooLong);
     }
+    let stored_mentions = mention::validate_and_prepare(
+        pool,
+        content,
+        mentions,
+        MOMENT_MAX_USERS,
+        MOMENT_MAX_ENTITIES,
+    )
+    .await
+    .map_err(|e| match e {
+        ServiceError::BusinessError(MentionError::TooManyMentions) => {
+            ServiceError::BusinessError(MomentError::TooManyMentions)
+        }
+        ServiceError::BusinessError(MentionError::InvalidMentions) => {
+            ServiceError::BusinessError(MomentError::InvalidMentions)
+        }
+        ServiceError::Other(e) => ServiceError::Other(e),
+    })?;
     if image_ids.len() > MAX_IMAGES {
         return business(MomentError::TooManyImages);
     }
@@ -387,6 +422,7 @@ pub async fn create(
     let mut pending = PendingMoment {
         user_id: uid,
         content: content.to_string(),
+        mentions: stored_mentions,
         images: images.iter().map(|x| x.image.clone()).collect(),
         unchecked_image_keys: if checker.is_some() {
             images.iter().filter(|x| !x.checked).map(|x| x.image.key.clone()).collect()
@@ -457,6 +493,7 @@ async fn save(tx: &mut sqlx::PgTransaction<'_>, pending: &PendingMoment) -> anyh
         id: MomentId(0),
         user_id: pending.user_id,
         content: pending.content.clone(),
+        mentions: serde_json::to_value(&pending.mentions)?,
         images: serde_json::to_value(&pending.images)?,
         attachments: serde_json::to_value(&pending.attachments)?,
         is_hidden: false,
@@ -467,6 +504,16 @@ async fn save(tx: &mut sqlx::PgTransaction<'_>, pending: &PendingMoment) -> anyh
     };
     moment.id = MomentDao::insert(&mut **tx, &moment).await?;
     ContentCheckDao::set_target_id(&mut **tx, &pending.check_record_ids, moment.id.0).await?;
+    mention::record_inbox(
+        tx,
+        MentionSource::moment(),
+        moment.id.0,
+        moment.user_id,
+        &pending.mentions,
+        None,
+        moment.create_time,
+    )
+    .await?;
     Ok(moment)
 }
 
@@ -512,7 +559,10 @@ pub async fn delete(pool: &PgPool, uid: UserId, moment_id: MomentId) -> ServiceR
         return business(MomentError::MomentNotFound);
     };
     let now = Utc::now();
-    MomentDao::update_visibility(pool, moment.id, moment.is_hidden, Some(now), now).await?;
+    let mut tx = pool.begin().await?;
+    MomentDao::update_visibility(&mut *tx, moment.id, moment.is_hidden, Some(now), now).await?;
+    mention::set_source_visible(&mut tx, MentionSource::moment(), moment.id.0, false).await?;
+    tx.commit().await?;
     Ok(())
 }
 
@@ -522,6 +572,8 @@ pub async fn set_hidden(tx: &mut sqlx::PgTransaction<'_>, moment_id: MomentId, h
         return Ok(());
     };
     MomentDao::update_visibility(&mut **tx, moment.id, hidden, moment.delete_time, Utc::now()).await?;
+    let is_visible = !hidden && moment.delete_time.is_none();
+    mention::set_source_visible(tx, MentionSource::moment(), moment.id.0, is_visible).await?;
     Ok(())
 }
 
@@ -626,12 +678,18 @@ pub async fn unlike(pool: &PgPool, uid: UserId, moment_id: MomentId) -> ServiceR
 pub(crate) async fn hydrate(state: &AppState, moments: Vec<Moment>, viewer_uid: Option<UserId>) -> anyhow::Result<Vec<MomentItem>> {
     let pool = &state.sql_pool;
     let ids: Vec<MomentId> = moments.iter().map(|x| x.id).collect();
-    let mut user_ids: Vec<UserId> = moments.iter().map(|x| x.user_id).collect();
+    let parsed_mentions: Vec<Vec<StoredMention>> = moments.iter().map(|x| mention::parse_stored(&x.mentions)).collect();
+    let mut user_ids: Vec<UserId> = moments.iter().map(|x| x.user_id)
+        .chain(parsed_mentions.iter().flat_map(|list| list.iter().map(|m| m.uid)))
+        .collect();
     user_ids.sort();
     user_ids.dedup();
     let users: HashMap<UserId, MomentUser> = UserDao::list_by_ids(pool, &user_ids).await?
         .into_iter()
         .map(|x| (x.id, MomentUser { uid: x.id, username: x.username, avatar_url: x.avatar_url }))
+        .collect();
+    let usernames: HashMap<UserId, String> = users.iter()
+        .map(|(&uid, u)| (uid, u.username.clone()))
         .collect();
     let liked: HashSet<MomentId> = match viewer_uid {
         Some(uid) => MomentLikeDao::list_liked_by_user(pool, uid, &ids).await?.into_iter().collect(),
@@ -650,7 +708,7 @@ pub(crate) async fn hydrate(state: &AppState, moments: Vec<Moment>, viewer_uid: 
         .collect::<Result<_, _>>()?;
     let views = show_attachments(state, &attachments).await?;
 
-    Ok(moments.into_iter().zip(images).zip(views).map(|((x, images), attachments)| MomentItem {
+    Ok(moments.into_iter().zip(parsed_mentions).zip(images).zip(views).map(|(((x, spans), images), attachments)| MomentItem {
         id: x.id,
         author: users.get(&x.user_id).cloned().unwrap_or_else(|| MomentUser {
             uid: x.user_id,
@@ -658,6 +716,7 @@ pub(crate) async fn hydrate(state: &AppState, moments: Vec<Moment>, viewer_uid: 
             avatar_url: None,
         }),
         content: x.content,
+        mentions: mention::hydrate_with_usernames(spans, &usernames),
         images: images.into_iter().map(|x| MomentImage { url: x.url, thumb_url: x.thumb_url, width: x.width, height: x.height }).collect(),
         attachments,
         like_count: x.like_count,

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "INSERT INTO moments (user_id, content, images, attachments, is_hidden, like_count, delete_time, create_time, update_time)\n            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id AS \"id: MomentId\"",
+  "query": "INSERT INTO moments (user_id, content, mentions, images, attachments, is_hidden, like_count, delete_time, create_time, update_time)\n            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id AS \"id: MomentId\"",
   "describe": {
     "columns": [
       {
@@ -21,6 +21,7 @@
         "Text",
         "Jsonb",
         "Jsonb",
+        "Jsonb",
         "Bool",
         "Int4",
         "Timestamptz",
@@ -32,5 +33,5 @@
       false
     ]
   },
-  "hash": "c9a8ef4a3a1dc419463eec13f5f0b3ed7787ae733235e36f4d68e1e5cb322033"
+  "hash": "ffca37862116720d1eeec58d66ba0b2612680388219576f6ec3386114e24e0de"
 }

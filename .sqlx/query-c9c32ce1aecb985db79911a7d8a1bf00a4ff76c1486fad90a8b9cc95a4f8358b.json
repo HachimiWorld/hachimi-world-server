@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT COUNT(*) AS \"count!\" FROM (\n                SELECT 1 FROM received_mentions\n                WHERE target_uid = $1 AND is_visible AND create_time > $2\n                LIMIT $3\n            ) AS unread",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "count!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Timestamptz",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "c9c32ce1aecb985db79911a7d8a1bf00a4ff76c1486fad90a8b9cc95a4f8358b"
+}
