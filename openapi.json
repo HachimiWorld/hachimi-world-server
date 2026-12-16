@@ -11912,6 +11912,57 @@
           "song_id"
         ]
       },
+      "AppPlaySourceExtra": {
+        "description": "Bounded, low-cardinality context accepted on `/play_history/touch` and `/play_history/touch_anonymous`.\n\n Only whitelisted typed fields belonging to the resolved `source` scene are kept; empty fields\n and unrelated entity IDs are stripped, and an all-empty payload maps to SQL `NULL`.\n @since 261216",
+        "type": "object",
+        "properties": {
+          "moment_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "origin_work_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "playlist_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "profile_uid": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "tag_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "trigger": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PlayTrigger"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
       "ApproveReviewReq": {
         "type": "object",
         "properties": {
@@ -15934,6 +15985,14 @@
           "play_time"
         ]
       },
+      "PlayTrigger": {
+        "description": "How playback was triggered in the client.\n @since 261216",
+        "type": "string",
+        "enum": [
+          "manual",
+          "auto"
+        ]
+      },
       "PlaylistItem": {
         "type": "object",
         "properties": {
@@ -18475,6 +18534,26 @@
           "song_id": {
             "type": "integer",
             "format": "int64"
+          },
+          "source": {
+            "description": "Optional playback scene within the `app` namespace (e.g. `home.hot_weekly`, `playlist`,\n `queue`, `share`). Omitted or unrecognized values fall back to `app.unknown`.\n @since 261216",
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "source_extra": {
+            "description": "Optional bounded structured context for the playback scene (e.g. `playlist_id`, `trigger`).\n @since 261216",
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AppPlaySourceExtra"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [
