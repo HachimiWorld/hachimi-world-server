@@ -32,7 +32,7 @@ pub struct ServerVersion {
 
 async fn server() -> WebResult<ServerVersion> {
     ok!(ServerVersion {
-        version: 261206,
+        version: 261216,
         min_version: 250905
     })
 }
