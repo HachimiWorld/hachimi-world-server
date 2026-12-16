@@ -187,10 +187,17 @@ async fn get_test_file_host() -> impl FileHost {
             })
         })
     }});
-    mock.expect_download().returning(move |key| {
-        let file = files.lock().unwrap().get(key).cloned();
-        let key = key.to_string();
-        Box::pin(async move { file.ok_or_else(|| anyhow::anyhow!("No file at {key}")) })
+    mock.expect_download().returning({
+        let files = files.clone();
+        move |key| {
+            let file = files.lock().unwrap().get(key).cloned();
+            let key = key.to_string();
+            Box::pin(async move { file.ok_or_else(|| anyhow::anyhow!("No file at {key}")) })
+        }
+    });
+    mock.expect_exists().returning(move |key| {
+        let exists = files.lock().unwrap().contains_key(key);
+        Box::pin(async move { Ok(exists) })
     });
     mock.expect_key_from_public_url().returning(|url| {
         let parsed = url::Url::parse(url).ok()?;

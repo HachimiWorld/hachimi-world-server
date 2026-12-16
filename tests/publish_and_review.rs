@@ -114,6 +114,44 @@ async fn test_upload_cover_image() {
 }
 
 #[tokio::test]
+async fn test_upload_cover_image_stores_derived_jpeg() {
+    with_test_environment(|mut env| async move {
+        let _user = with_new_random_test_user(&mut env).await;
+
+        let img_bytes = generate_test_image(1200, 600, ImageFormat::Png);
+        let resp: UploadImageResp = env.api
+            .post_raw("/publish/upload_cover_image")
+            .multipart(Form::new().part("file", Part::bytes(img_bytes)))
+            .send().await.unwrap()
+            .parse_resp().await.unwrap();
+
+        let cover_url: String = redis::AsyncCommands::get(
+            &mut env.redis,
+            format!("songs_upload:cover_temp:{}", resp.temp_id),
+        )
+        .await
+        .unwrap();
+        let primary_key = env.file_host.key_from_public_url(&cover_url).unwrap();
+        assert!(primary_key.starts_with("images/cover/"));
+        assert!(primary_key.ends_with(".webp"));
+
+        let derived_key = hachimi_world_server::service::upload::derived_jpeg_key(&primary_key);
+        assert!(env.file_host.exists(&primary_key).await.unwrap());
+        assert!(env.file_host.exists(&derived_key).await.unwrap());
+
+        let webp_bytes = env.file_host.download(&primary_key).await.unwrap();
+        assert_eq!(image::guess_format(&webp_bytes).unwrap(), ImageFormat::WebP);
+        let webp_img = image::load_from_memory_with_format(&webp_bytes, ImageFormat::WebP).unwrap();
+        assert_eq!((webp_img.width(), webp_img.height()), (1024, 512));
+
+        let jpeg_bytes = env.file_host.download(&derived_key).await.unwrap();
+        assert_eq!(image::guess_format(&jpeg_bytes).unwrap(), ImageFormat::Jpeg);
+        let jpeg_img = image::load_from_memory_with_format(&jpeg_bytes, ImageFormat::Jpeg).unwrap();
+        assert_eq!((jpeg_img.width(), jpeg_img.height()), (1024, 512));
+    }).await
+}
+
+#[tokio::test]
 async fn test_publish_song_with_minium_data() {
     with_test_environment(|mut env| async move {
         let _user = with_new_random_test_user(&mut env).await;
