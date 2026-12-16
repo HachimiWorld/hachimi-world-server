@@ -4,13 +4,14 @@ use crate::common::auth::{with_new_random_test_user, with_test_contributor_user}
 use crate::common::publish::create_approved_song;
 use crate::common::{assert_is_ok, with_test_environment, CommonParse, TestEnvironment};
 use chrono::Utc;
-use hachimi_world_server::db::song::{ISongDao, SongDao, SongPlay};
+use hachimi_world_server::db::song::{ISongDao, SongDao, SongId, SongPlay};
+use hachimi_world_server::db::CrudDao;
 use hachimi_world_server::service::song_play::{
     self, PlayActor, PlayChannel, PlayCooldown, PlaySourceSpec, RecordPlayOutcome, RecordPlayParams,
 };
-use hachimi_world_server::util::redlock::RedLock;
+use hachimi_world_server::util::{self, redlock::RedLock};
 use hachimi_world_server::web::routes::play_history::{CursorReq, CursorResp};
-use hachimi_world_server::web::routes::song::HotResp;
+use hachimi_world_server::web::routes::song::{HotResp, PreviewPlayResp};
 use redis::AsyncCommands;
 use serde_json::json;
 
@@ -467,6 +468,299 @@ async fn test_get_play_count_uses_plays_cache_without_polluting_likes() {
             .ok()
             .expect("get_play_count cache hit should succeed");
         assert_eq!(cached_again, 2);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_web_preview_play_records_source_referrer_and_sanitizes_raw_urls() {
+    with_test_environment(|mut env| async move {
+        let (_owner, songs) = setup_songs(&mut env, 3).await;
+        env.api.clear_token();
+
+        let ip = "203.0.113.10";
+        let expected_anon_uid = util::convert_ip_to_anonymous_uid(ip).unwrap();
+
+        // 1. Valid closed referrer_kind + spoofed channel/source fields ignored by ACL.
+        let resp: PreviewPlayResp = env
+            .api
+            .post_raw("/song/preview_play")
+            .header("X-Real-IP", ip)
+            .json(&json!({
+                "song_id": songs[0].id,
+                "referrer_kind": "search",
+                "channel": "vrchat",
+                "source": "app.playlist"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .parse_resp()
+            .await
+            .unwrap();
+        assert!(resp.recorded);
+
+        // 2. Omitted referrer_kind leaves `source_extra` as NULL.
+        let resp: PreviewPlayResp = env
+            .api
+            .post_raw("/song/preview_play")
+            .header("X-Real-IP", ip)
+            .json(&json!({ "song_id": songs[1].id }))
+            .send()
+            .await
+            .unwrap()
+            .parse_resp()
+            .await
+            .unwrap();
+        assert!(resp.recorded);
+
+        // 3. Raw URL or unknown referrer_kind normalizes to `other`, never storing the URL.
+        let resp: PreviewPlayResp = env
+            .api
+            .post_raw("/song/preview_play")
+            .header("X-Real-IP", ip)
+            .json(&json!({
+                "song_id": songs[2].id,
+                "referrer_kind": "https://evil.com/leak?token=secret"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .parse_resp()
+            .await
+            .unwrap();
+        assert!(resp.recorded);
+
+        let p0 = SongDao::list_plays_by_song_id(&env.pool, songs[0].id, 10).await.unwrap();
+        assert_eq!(p0.len(), 1);
+        assert_eq!(p0[0].user_id, None);
+        assert_eq!(p0[0].anonymous_uid, Some(expected_anon_uid));
+        assert_eq!(p0[0].source_type.as_deref(), Some("web_preview.song_page"));
+        assert_eq!(p0[0].source_extra, Some(json!({ "referrer_kind": "search" })));
+
+        let p1 = SongDao::list_plays_by_song_id(&env.pool, songs[1].id, 10).await.unwrap();
+        assert_eq!(p1.len(), 1);
+        assert_eq!(p1[0].source_type.as_deref(), Some("web_preview.song_page"));
+        assert_eq!(p1[0].source_extra, None);
+
+        let p2 = SongDao::list_plays_by_song_id(&env.pool, songs[2].id, 10).await.unwrap();
+        assert_eq!(p2.len(), 1);
+        assert_eq!(p2[0].source_type.as_deref(), Some("web_preview.song_page"));
+        assert_eq!(p2[0].source_extra, Some(json!({ "referrer_kind": "other" })));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_web_preview_play_cooldown_is_300s_and_isolated_from_app_touch_anonymous() {
+    with_test_environment(|mut env| async move {
+        let (_owner, songs) = setup_songs(&mut env, 2).await;
+        env.api.clear_token();
+
+        let ip_a = "203.0.113.50";
+        let ip_b = "203.0.113.51";
+        let anon_a = util::convert_ip_to_anonymous_uid(ip_a).unwrap();
+
+        // First web preview play records and sets 300s scoped Redis cooldown.
+        let first: PreviewPlayResp = env
+            .api
+            .post_raw("/song/preview_play")
+            .header("X-Real-IP", ip_a)
+            .json(&json!({ "song_id": songs[0].id, "referrer_kind": "bilibili" }))
+            .send()
+            .await
+            .unwrap()
+            .parse_resp()
+            .await
+            .unwrap();
+        assert!(first.recorded);
+
+        let cd_key = format!("play:cooldown:web_preview:{}:{}", anon_a, songs[0].id);
+        let ttl: i64 = env.redis.ttl(&cd_key).await.unwrap();
+        assert!((250..=300).contains(&ttl), "unexpected cooldown ttl={ttl}");
+
+        // Second web preview play within 300s returns ok=true with recorded=false, no duplicate row.
+        let second: PreviewPlayResp = env
+            .api
+            .post_raw("/song/preview_play")
+            .header("X-Real-IP", ip_a)
+            .json(&json!({ "song_id": songs[0].id, "referrer_kind": "bilibili" }))
+            .send()
+            .await
+            .unwrap()
+            .parse_resp()
+            .await
+            .unwrap();
+        assert!(!second.recorded);
+
+        // App /play_history/touch_anonymous from the same IP + song is unaffected by web_preview cooldown.
+        let app_resp = env
+            .api
+            .post_raw("/play_history/touch_anonymous")
+            .header("X-Real-IP", ip_a)
+            .json(&json!({ "song_id": songs[0].id, "source": "share" }))
+            .send()
+            .await
+            .unwrap();
+        assert_is_ok(app_resp).await;
+
+        // Different IP records web_preview independently.
+        let other_ip: PreviewPlayResp = env
+            .api
+            .post_raw("/song/preview_play")
+            .header("X-Real-IP", ip_b)
+            .json(&json!({ "song_id": songs[0].id, "referrer_kind": "social" }))
+            .send()
+            .await
+            .unwrap()
+            .parse_resp()
+            .await
+            .unwrap();
+        assert!(other_ip.recorded);
+
+        let rows_0 = SongDao::list_plays_by_song_id(&env.pool, songs[0].id, 10).await.unwrap();
+        assert_eq!(rows_0.len(), 3);
+
+        // Reverse direction: App touch_anonymous cooldown does not block web_preview on songs[1].
+        assert_is_ok(
+            env.api
+                .post_raw("/play_history/touch_anonymous")
+                .header("X-Real-IP", ip_a)
+                .json(&json!({ "song_id": songs[1].id, "source": "share" }))
+                .send()
+                .await
+                .unwrap(),
+        )
+        .await;
+        let app_cd = env
+            .api
+            .post_raw("/play_history/touch_anonymous")
+            .header("X-Real-IP", ip_a)
+            .json(&json!({ "song_id": songs[1].id, "source": "share" }))
+            .send()
+            .await
+            .unwrap()
+            .parse_resp::<()>()
+            .await
+            .unwrap_err();
+        assert_eq!(app_cd.code, "cooldown");
+
+        let preview_after_app: PreviewPlayResp = env
+            .api
+            .post_raw("/song/preview_play")
+            .header("X-Real-IP", ip_a)
+            .json(&json!({ "song_id": songs[1].id, "referrer_kind": "direct" }))
+            .send()
+            .await
+            .unwrap()
+            .parse_resp()
+            .await
+            .unwrap();
+        assert!(preview_after_app.recorded);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_web_preview_play_rejects_missing_hidden_and_private_songs() {
+    with_test_environment(|mut env| async move {
+        let (_owner, songs) = setup_songs(&mut env, 2).await;
+        let hidden_id = songs[0].id;
+        let private_id = songs[1].id;
+
+        let mut tx = env.pool.begin().await.unwrap();
+        hachimi_world_server::service::song::set_hidden(&mut tx, hidden_id, true)
+            .await
+            .unwrap();
+        let mut priv_song = SongDao::get_by_id(&mut *tx, private_id).await.unwrap().unwrap();
+        priv_song.is_private = true;
+        SongDao::update_by_id(&mut *tx, &priv_song).await.unwrap();
+        tx.commit().await.unwrap();
+
+        env.api.clear_token();
+        let ip = "203.0.113.77";
+        let anon_uid = util::convert_ip_to_anonymous_uid(ip).unwrap();
+
+        for bad_id in [SongId(0), SongId(-1), SongId(999_999_999), hidden_id, private_id] {
+            let err = env
+                .api
+                .post_raw("/song/preview_play")
+                .header("X-Real-IP", ip)
+                .json(&json!({ "song_id": bad_id, "referrer_kind": "direct" }))
+                .send()
+                .await
+                .unwrap()
+                .parse_resp::<PreviewPlayResp>()
+                .await
+                .unwrap_err();
+            assert_eq!(err.code, "not_found", "song_id={bad_id:?}");
+
+            let cd_key = format!("play:cooldown:web_preview:{}:{}", anon_uid, bad_id);
+            let exists: bool = env.redis.exists(&cd_key).await.unwrap();
+            assert!(!exists, "cooldown key should not exist for rejected song_id={bad_id:?}");
+        }
+
+        assert!(SongDao::list_plays_by_song_id(&env.pool, hidden_id, 10)
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(SongDao::list_plays_by_song_id(&env.pool, private_id, 10)
+            .await
+            .unwrap()
+            .is_empty());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_web_preview_play_does_not_pollute_dau_anonymous_and_counts_in_plays() {
+    with_test_environment(|mut env| async move {
+        let (_owner, songs) = setup_songs(&mut env, 2).await;
+        env.api.clear_token();
+
+        let resp: PreviewPlayResp = env
+            .api
+            .post_raw("/song/preview_play")
+            .header("X-Real-IP", "198.51.100.7")
+            .json(&json!({ "song_id": songs[0].id, "referrer_kind": "other" }))
+            .send()
+            .await
+            .unwrap()
+            .parse_resp()
+            .await
+            .unwrap();
+        assert!(resp.recorded);
+
+        // Must NOT touch `dau_anonymous:hll:*`.
+        let hll_keys: Vec<String> = env.redis.keys("dau_anonymous:hll:*").await.unwrap();
+        assert!(hll_keys.is_empty(), "web preview must not write dau_anonymous:hll: {hll_keys:?}");
+
+        // Play count and weekly hot ranking naturally include `web_preview.song_page`.
+        let red_lock = RedLock::new(env.redis.clone()).unwrap();
+        let count = song_play::get_play_count(&mut env.redis, &red_lock, &env.pool, songs[0].id)
+            .await
+            .ok()
+            .unwrap();
+        assert_eq!(count, 1);
+
+        let hot: HotResp = env.api.get("/song/hot/weekly").await.parse_resp().await.unwrap();
+        assert!(hot.songs.iter().any(|s| s.id == songs[0].id));
+
+        // App /play_history/touch_anonymous records only its own IP in `dau_anonymous:hll`.
+        assert_is_ok(
+            env.api
+                .post_raw("/play_history/touch_anonymous")
+                .header("X-Real-IP", "198.51.100.8")
+                .json(&json!({ "song_id": songs[1].id, "source": "share" }))
+                .send()
+                .await
+                .unwrap(),
+        )
+        .await;
+        let hll_keys: Vec<String> = env.redis.keys("dau_anonymous:hll:*").await.unwrap();
+        assert_eq!(hll_keys.len(), 1);
+        let daau_count: i64 = env.redis.pfcount(&hll_keys[0]).await.unwrap();
+        assert_eq!(daau_count, 1);
     })
     .await;
 }

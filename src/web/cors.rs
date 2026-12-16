@@ -76,4 +76,64 @@ mod test {
         assert!(!matches(rule, "https://evil.com:.hachimi-world-client.pages.dev"));
         assert!(!matches(rule, "https://8ca6645a.hachimi-world-client.pages.dev.evil.com"));
     }
+
+    #[tokio::test]
+    async fn allows_website_origin_for_preview_play_cors() {
+        use axum::body::Body;
+        use axum::http::{header, Method, Request, StatusCode};
+        use axum::routing::post;
+        use axum::Router;
+        use tower::ServiceExt;
+
+        let app = Router::new()
+            .route("/api/song/preview_play", post(|| async { "ok" }))
+            .layer(super::cors_layer(&["https://hachimi.world"]));
+
+        // Preflight OPTIONS from https://hachimi.world for POST + Content-Type
+        let preflight = Request::builder()
+            .method(Method::OPTIONS)
+            .uri("/api/song/preview_play")
+            .header(header::ORIGIN, "https://hachimi.world")
+            .header(header::ACCESS_CONTROL_REQUEST_METHOD, "POST")
+            .header(header::ACCESS_CONTROL_REQUEST_HEADERS, "content-type")
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.clone().oneshot(preflight).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            resp.headers().get(header::ACCESS_CONTROL_ALLOW_ORIGIN).and_then(|v| v.to_str().ok()),
+            Some("https://hachimi.world")
+        );
+        let allow_methods = resp
+            .headers()
+            .get(header::ACCESS_CONTROL_ALLOW_METHODS)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert!(allow_methods.contains("POST"), "allow_methods={allow_methods}");
+
+        // Actual POST request from https://hachimi.world
+        let actual = Request::builder()
+            .method(Method::POST)
+            .uri("/api/song/preview_play")
+            .header(header::ORIGIN, "https://hachimi.world")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(r#"{"song_id":1,"referrer_kind":"direct"}"#))
+            .unwrap();
+        let resp = app.clone().oneshot(actual).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            resp.headers().get(header::ACCESS_CONTROL_ALLOW_ORIGIN).and_then(|v| v.to_str().ok()),
+            Some("https://hachimi.world")
+        );
+
+        // Untrusted origin receives no ACAO header
+        let untrusted = Request::builder()
+            .method(Method::POST)
+            .uri("/api/song/preview_play")
+            .header(header::ORIGIN, "https://evil.example")
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.oneshot(untrusted).await.unwrap();
+        assert!(resp.headers().get(header::ACCESS_CONTROL_ALLOW_ORIGIN).is_none());
+    }
 }
