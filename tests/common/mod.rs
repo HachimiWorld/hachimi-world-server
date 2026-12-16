@@ -43,6 +43,7 @@ pub struct TestEnvironment {
     pub pool: PgPool,
     pub redis: ConnectionManager,
     pub file_host: Arc<dyn FileHost>,
+    pub app_state: AppState,
 }
 
 
@@ -137,7 +138,13 @@ where
 
     // A trick to wait for the server to start. Especially for waiting the invocation of `initialize_jwt_key`
     tokio::time::sleep(Duration::from_millis(100)).await;
-    let test_env = TestEnvironment { api, pool: app_state.sql_pool.clone(), redis: app_state.redis_conn.clone(), file_host: app_state.file_host.clone() };
+    let test_env = TestEnvironment {
+        api,
+        pool: app_state.sql_pool.clone(),
+        redis: app_state.redis_conn.clone(),
+        file_host: app_state.file_host.clone(),
+        app_state: app_state.clone(),
+    };
     f(test_env).await;
 
     // Hold the instances until the end of the test to make sure the connections are still valid
@@ -184,6 +191,21 @@ async fn get_test_file_host() -> impl FileHost {
         let file = files.lock().unwrap().get(key).cloned();
         let key = key.to_string();
         Box::pin(async move { file.ok_or_else(|| anyhow::anyhow!("No file at {key}")) })
+    });
+    mock.expect_key_from_public_url().returning(|url| {
+        let parsed = url::Url::parse(url).ok()?;
+        if parsed.scheme() != "https"
+            || parsed.host_str() != Some("mock-file-host")
+            || parsed.port().is_some()
+            || !parsed.username().is_empty()
+            || parsed.password().is_some()
+            || parsed.query().is_some()
+            || parsed.fragment().is_some()
+        {
+            return None;
+        }
+        let key = parsed.path().strip_prefix('/')?;
+        (!key.is_empty()).then(|| key.to_string())
     });
     mock
 }

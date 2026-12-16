@@ -1,0 +1,27 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE song_publishing_review SET\n                user_id = $1,\n                song_display_id = $2,\n                data = $3,\n                submit_time = $4,\n                update_time = $5,\n                review_time = $6,\n                review_comment = $7,\n                status = $8,\n                type = $9,\n                comment = $10,\n                revision = $11,\n                check_status = $12,\n                check_data = $13\n            WHERE id = $14",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Jsonb",
+        "Timestamptz",
+        "Timestamptz",
+        "Timestamptz",
+        "Text",
+        "Int4",
+        "Int4",
+        "Text",
+        "Int4",
+        "Text",
+        "Jsonb",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7adcb4edd046f9bd84af7998d34c5feb13ac88477548caebcec7f2c9650e9ec8"
+}

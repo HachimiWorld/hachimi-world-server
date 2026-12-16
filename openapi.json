@@ -14176,6 +14176,25 @@
           "time"
         ]
       },
+      "FieldFlaggedReason": {
+        "description": "@since 261215",
+        "type": "object",
+        "properties": {
+          "blocked_by": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "field": {
+            "$ref": "#/components/schemas/SongReviewCheckField"
+          }
+        },
+        "required": [
+          "field",
+          "blocked_by"
+        ]
+      },
       "FollowReq": {
         "type": "object",
         "properties": {
@@ -16713,6 +16732,17 @@
           "following_count"
         ]
       },
+      "PublishContentCheckStatus": {
+        "description": "Machine content-check status stored in `song_publishing_review.check_status`.\n @since 261215",
+        "type": "string",
+        "enum": [
+          "pending",
+          "passed",
+          "flagged",
+          "failed",
+          "skipped"
+        ]
+      },
       "PublishReq": {
         "type": "object",
         "properties": {
@@ -16807,6 +16837,76 @@
           "song_display_id"
         ]
       },
+      "PublishReviewContentCheckDetail": {
+        "description": "Full check detail returned only to contributors on `review/detail` (never to regular authors).\n @since 261215",
+        "type": "object",
+        "properties": {
+          "checked_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "errored_fields": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SongReviewCheckField"
+            }
+          },
+          "flagged_fields": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SongReviewCheckField"
+            }
+          },
+          "flagged_reasons": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FieldFlaggedReason"
+            }
+          },
+          "status": {
+            "$ref": "#/components/schemas/PublishContentCheckStatus"
+          }
+        },
+        "required": [
+          "status",
+          "flagged_fields"
+        ]
+      },
+      "PublishReviewContentCheckSummary": {
+        "description": "Lightweight check summary returned in contributor review lists (`page_contributor`).\n @since 261215",
+        "type": "object",
+        "properties": {
+          "checked_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "errored_fields": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SongReviewCheckField"
+            }
+          },
+          "flagged_fields": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SongReviewCheckField"
+            }
+          },
+          "status": {
+            "$ref": "#/components/schemas/PublishContentCheckStatus"
+          }
+        },
+        "required": [
+          "status",
+          "flagged_fields"
+        ]
+      },
       "PublishSongPublishReviewData": {
         "type": "object",
         "properties": {
@@ -16823,6 +16923,17 @@
             "type": [
               "string",
               "null"
+            ]
+          },
+          "content_check": {
+            "description": "Machine content check detail for the current revision (contributors only; never returned to regular authors).\n @since 261215",
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PublishReviewContentCheckDetail"
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "cover_url": {
@@ -18555,6 +18666,17 @@
           "artist": {
             "type": "string"
           },
+          "content_check": {
+            "description": "Machine content check summary for the current revision (contributors only; never returned to regular authors).\n @since 261215",
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PublishReviewContentCheckSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "cover_url": {
             "type": "string"
           },
@@ -18600,6 +18722,15 @@
           "submit_time",
           "status",
           "type"
+        ]
+      },
+      "SongReviewCheckField": {
+        "description": "Checked parts of a song publish/modify review.\n @since 261215",
+        "type": "string",
+        "enum": [
+          "metadata",
+          "lyrics",
+          "cover"
         ]
       },
       "SubmitCaptchaReq": {

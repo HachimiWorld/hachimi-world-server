@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+### New
+
+- Async machine content checks for song publishing (`/publish/publish`), song edits (`/publish/modify`), and pending review edits (`/publish/review/modify`):
+  - Adds 3 subjects: `song.metadata` (title, subtitle, description, tags, credits, links, free-text origins), `song.lyrics`, and `song.cover` (image). **Rolling deploy note**: as long as `content_check.policy_dir` defines `defaults.text` and `defaults.image`, roll out the new server binary *first* (new instances will use the defaults for the 3 new subjects) and only add per-subject entries such as `subjects.song.lyrics` *after* all older instances are retired, because older instances reject unknown subjects in `decision.yaml` on startup.
+  - Check state is stored directly on `song_publishing_review` (`revision`, `check_status`, `check_data`). Submissions save immediately as `STATUS_PENDING` and are checked in the background via `Notify` wakeups, polling fallback, and `RedLock`. Flagged or failed checks stay in the manual review queue and never expose `blocked_by` or check status to ordinary authors.
+  - Non-audio `TYPE_MODIFY` submissions on unhidden songs auto-approve atomically via `service::publish::approve_review` when all checks pass, sending the exact same approval notification and email as manual review so machine moderation stays transparent to authors.
+  - Lyrics preprocessing strips `[mm:ss(.fff)]` and `<mm:ss(.fff)>` time tags while keeping header tags (`[ti:]`, `[ar:]`, `[al:]`, `[by:]`, `[tool:]`), skips blank/placeholder-only lyrics, checks lyrics up to `3,500` characters, and routes lyrics over `3,500` characters directly to manual review.
+  - `/publish/review/page_contributor` (`content_check: PublishReviewContentCheckSummary`) and `/publish/review/detail` for contributors (`content_check: PublishReviewContentCheckDetail`) expose check status and flagged fields/reasons; author responses keep `content_check` omitted.
+  - Emits Prometheus metrics `song_publish_check_settled_total` (`type`, `outcome`), `song_publish_check_pending`, and `song_publish_check_oldest_pending_seconds`.
+
+### Changed
+
+- Submitting `POST /publish/modify` on a song that already has a pending `TYPE_MODIFY` review now merges into that pending review in place (`revision += 1`, appends an `ACTION_MODIFY` history entry, resets `check_status = 'pending'`, and returns the reused `review_id`) instead of creating duplicate pending modify reviews.
+- `POST /publish/review/modify` no longer sends immediate contributor reminder emails for potentially auto-approvable `TYPE_MODIFY` edits (non-audio, unhidden, content checks enabled), reducing email noise before auto-approval.
+
 ## 261216
 
 ### New

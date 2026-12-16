@@ -29,3 +29,5 @@ pub mod moment;
 pub mod mention;
 pub mod feed;
 pub mod origin;
+pub mod publish;
+pub mod song_publish_check;

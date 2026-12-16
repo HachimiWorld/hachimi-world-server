@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            SELECT\n                id,\n                user_id as \"user_id: _\",\n                song_display_id,\n                data,\n                submit_time,\n                update_time,\n                review_time,\n                review_comment,\n                status,\n                type,\n                comment\n            FROM song_publishing_review\n            ORDER BY id DESC LIMIT $1 OFFSET $2",
+  "query": "\n            SELECT\n                id,\n                user_id as \"user_id: _\",\n                song_display_id,\n                data,\n                submit_time,\n                update_time,\n                review_time,\n                review_comment,\n                status,\n                type,\n                comment,\n                revision,\n                check_status,\n                check_data\n            FROM song_publishing_review\n            ",
   "describe": {
     "columns": [
       {
@@ -123,13 +123,43 @@
             "name": "comment"
           }
         }
+      },
+      {
+        "ordinal": 11,
+        "name": "revision",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "song_publishing_review",
+            "name": "revision"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "check_status",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "song_publishing_review",
+            "name": "check_status"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "check_data",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "song_publishing_review",
+            "name": "check_data"
+          }
+        }
       }
     ],
     "parameters": {
-      "Left": [
-        "Int8",
-        "Int8"
-      ]
+      "Left": []
     },
     "nullable": [
       false,
@@ -142,8 +172,11 @@
       true,
       false,
       false,
+      true,
+      false,
+      true,
       true
     ]
   },
-  "hash": "45f12ce328a663abcfd8121e9ca04c9ea0b28877f31de1ab5d93f35ce010d969"
+  "hash": "83908d19ff9a5b1066c50ea860cc2778cb5d80d6d347d9b548b5f97df0dfa990"
 }

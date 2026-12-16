@@ -15,6 +15,10 @@ pub trait FileHost: Send + Sync {
     /// Reads back a file uploaded at `key`.
     /// @since 261106
     async fn download(&self, key: &str) -> anyhow::Result<Bytes>;
+    /// Extracts the storage key from a `public_url` hosted by this file host.
+    /// Returns `None` if the URL does not match this file host's domain/scheme.
+    /// @since 261215
+    fn key_from_public_url(&self, url: &str) -> Option<String>;
 }
 
 pub struct S3FileHost {
@@ -83,6 +87,32 @@ impl FileHost for S3FileHost {
             .into_bytes();
         Ok(bytes)
     }
+
+    fn key_from_public_url(&self, url: &str) -> Option<String> {
+        let base_raw = if self.public_domain.contains("://") {
+            format!("{}/", self.public_domain.trim_end_matches('/'))
+        } else {
+            format!("https://{}/", self.public_domain.trim_end_matches('/'))
+        };
+        let base = url::Url::parse(&base_raw).ok()?;
+        let parsed = url::Url::parse(url).ok()?;
+        if parsed.scheme() != "https"
+            || base.scheme() != "https"
+            || parsed.host_str() != base.host_str()
+            || parsed.port_or_known_default() != base.port_or_known_default()
+            || !parsed.username().is_empty()
+            || parsed.password().is_some()
+            || parsed.query().is_some()
+            || parsed.fragment().is_some()
+        {
+            return None;
+        }
+        let key = parsed.path().strip_prefix(base.path())?;
+        if key.is_empty() || key.starts_with('/') {
+            return None;
+        }
+        Some(key.to_string())
+    }
 }
 
 /// Content-Type to store with an object, guessed from its key's extension. Without one, R2 serves
@@ -111,7 +141,7 @@ pub struct UploadResult {
 
 #[cfg(test)]
 mod tests {
-    use super::content_type_for_key;
+    use super::{content_type_for_key, FileHost, S3FileHost};
 
     #[test]
     fn content_type_from_extension() {
@@ -121,5 +151,34 @@ mod tests {
         assert_eq!(content_type_for_key("sitemap/secret/index.xml"), Some("application/xml"));
         assert_eq!(content_type_for_key("songs/abc.aac"), None);
         assert_eq!(content_type_for_key("no-extension"), None);
+    }
+
+    #[tokio::test]
+    async fn key_from_public_url_accepts_only_matching_https_host() {
+        let cfg = aws_sdk_s3::Config::builder()
+            .region(aws_sdk_s3::config::Region::new("auto"))
+            .behavior_version_latest()
+            .build();
+        let host = S3FileHost::new(
+            "bucket".to_string(),
+            aws_sdk_s3::Client::from_conf(cfg),
+            "storage.example.com".to_string(),
+        );
+        assert_eq!(
+            host.key_from_public_url("https://storage.example.com/images/cover/abc.webp").as_deref(),
+            Some("images/cover/abc.webp")
+        );
+        assert_eq!(
+            host.key_from_public_url("https://STORAGE.EXAMPLE.COM/images/cover/abc.webp").as_deref(),
+            Some("images/cover/abc.webp")
+        );
+        assert_eq!(host.key_from_public_url("http://storage.example.com/images/cover/abc.webp"), None);
+        assert_eq!(host.key_from_public_url("https://evil.com/images/cover/abc.webp"), None);
+        assert_eq!(host.key_from_public_url("https://storage.example.com.evil.com/images/cover/abc.webp"), None);
+        assert_eq!(host.key_from_public_url("https://storage.example.com@evil.com/images/cover/abc.webp"), None);
+        assert_eq!(host.key_from_public_url("https://storage.example.com/images/cover/abc.webp?x=1"), None);
+        assert_eq!(host.key_from_public_url("https://storage.example.com/images/cover/abc.webp#frag"), None);
+        assert_eq!(host.key_from_public_url("https://storage.example.com/"), None);
+        assert_eq!(host.key_from_public_url("not-a-url"), None);
     }
 }

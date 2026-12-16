@@ -1,7 +1,7 @@
 extern crate hachimi_world_server as app;
 
 use app::config::Config;
-use app::service::{content_review, email_change, email_outbox, notification};
+use app::service::{content_review, email_change, email_outbox, notification, song_publish_check};
 use app::service::origin::config::OriginCfg;
 use app::service::origin::external::OriginExternalRuntime;
 use app::service::sitemap::{self, SitemapCfg};
@@ -89,6 +89,7 @@ async fn main() -> anyhow::Result<()> {
     email_outbox::start_relay(state.clone(), cancel_token.clone());
     email_change::start_apply_job(state.clone(), cancel_token.clone()).await?;
     content_review::start_worker(state.clone(), cancel_token.clone());
+    song_publish_check::start_worker(state.clone(), cancel_token.clone());
 
     info!("Starting web server at {}", server_cfg.listen);
     web::run_web_app(server_cfg, state, cancel_token).await?;

@@ -4,20 +4,29 @@ use crate::db::origin::OriginWorkId;
 use crate::db::song::{Song, SongDao, SongProductionCrew};
 use crate::db::song_publishing_review::{ISongPublishingReviewDao, SongPublishingReview, SongPublishingReviewDao};
 use crate::db::song_publishing_review_comment::{ISongPublishingReviewCommentDao, SongPublishingReviewComment, SongPublishingReviewCommentDao};
-use crate::db::song_publishing_review_history::{ISongPublishingReviewHistoryDao, SongPublishingReviewHistory, SongPublishingReviewHistoryDao};
+use crate::db::song_publishing_review_history::{ISongPublishingReviewHistoryDao, SongPublishingReviewHistoryDao};
 use crate::db::user::{User, UserDao, UserId};
-use crate::db::{song_publishing_review, song_publishing_review_history, CrudDao};
+use crate::db::{song_publishing_review, CrudDao};
 use crate::service::contributor::{check_contributor, ensure_contributor, CommunityCfg};
+use crate::service::email_outbox;
 use crate::service::mailer::NotificationEmail;
-use crate::service::{approval_celebration, email_outbox};
-use crate::service::notification::{to_plain_text, ContentIntent, NewNotification};
+use crate::service::publish::{
+    approve_review, can_auto_approve_modify, parse_jmid, review_result_notification,
+    update_pending_review_snapshot_tx, ApprovalActor, InternalSongPublishReviewData,
+};
 use crate::service::song::{CreationTypeInfo, ExternalLink};
+use crate::service::song_publish_check::{
+    self, PublishReviewContentCheckDetail, PublishReviewContentCheckSummary,
+};
 use crate::service::user::PublicUserProfile;
-use crate::service::{mailer, user};
+use crate::service::{mailer, notification, user};
 use crate::util::IsBlank;
 use crate::web::jwt::Claims;
 use crate::web::result::{CommonError, WebError, WebResult};
-use crate::web::routes::publish::{build_image_temp_key, build_internal_review_data, build_temp_key, parse_jmid, refresh_song_search_and_caches, CreationInfo, InternalSongPublishReviewData, PageReq, PageResp, ProductionItem, SongPublishReviewBrief, SongTempData};
+use crate::web::routes::publish::{
+    build_image_temp_key, build_internal_review_data, build_temp_key,
+    CreationInfo, PageReq, PageResp, ProductionItem, SongPublishReviewBrief, SongTempData,
+};
 use crate::web::routes::song::TagItem;
 use crate::web::state::AppState;
 use crate::{common, err, ok, service};
@@ -29,7 +38,6 @@ use redis::AsyncTypedCommands;
 use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, Postgres, Transaction};
 use std::collections::{HashMap, HashSet};
-use uuid::Uuid;
 use tracing::warn;
 
 pub async fn page(
@@ -41,29 +49,10 @@ pub async fn page(
         err!("page_size_exceeded", "Page size too large");
     }
     let result = SongPublishingReviewDao::page_by_user(&state.sql_pool, claims.uid(), req.page_index, req.page_size).await?;
-    let brief: Vec<_> = result.into_iter().map(|x| {
-        match SongPublishReviewBrief::try_from(x.clone()) {
-            Ok(v) => {
-                v
-            }
-            Err(err) => {
-                warn!("Error during decoding song publish review data: {:?}", err);
-                SongPublishReviewBrief {
-                    review_id: x.id,
-                    display_id: "Unknown".to_string(),
-                    title: "Unknown".to_string(),
-                    subtitle: "Unknown".to_string(),
-                    artist: "Unknown".to_string(),
-                    cover_url: "Unknown".to_string(),
-                    submit_time: x.submit_time,
-                    review_time: x.review_time,
-                    review_comment: x.review_comment,
-                    status: x.status,
-                    r#type: x.r#type,
-                }
-            }
-        }
-    }).collect();
+    let brief: Vec<_> = result
+        .into_iter()
+        .map(|x| SongPublishReviewBrief::from_review(x, None))
+        .collect();
     let count = SongPublishingReviewDao::count_by_user(&state.sql_pool, claims.uid()).await?;
     let resp = PageResp {
         data: brief,
@@ -85,29 +74,13 @@ pub async fn page_contributor(
     ensure_contributor(&state, claims.uid()).await?;
 
     let result = SongPublishingReviewDao::page(&state.sql_pool, req.page_index, req.page_size).await?;
-    let brief: Vec<_> = result.into_iter().map(|x| {
-        match SongPublishReviewBrief::try_from(x.clone()) {
-            Ok(v) => {
-                v
-            }
-            Err(err) => {
-                warn!("Error during decoding song publish review data: {:?}", err);
-                SongPublishReviewBrief {
-                    review_id: x.id,
-                    display_id: "Unknown".to_string(),
-                    title: "Unknown".to_string(),
-                    subtitle: "Unknown".to_string(),
-                    artist: "Unknown".to_string(),
-                    cover_url: "Unknown".to_string(),
-                    submit_time: x.submit_time,
-                    review_time: x.review_time,
-                    review_comment: x.review_comment,
-                    status: x.status,
-                    r#type: x.r#type,
-                }
-            }
-        }
-    }).collect();
+    let brief: Vec<_> = result
+        .into_iter()
+        .map(|x| {
+            let summary = PublishReviewContentCheckSummary::from_review(&x);
+            SongPublishReviewBrief::from_review(x, summary)
+        })
+        .collect();
     let count = SongPublishingReviewDao::count(&state.sql_pool).await?;
     let resp = PageResp {
         data: brief,
@@ -149,6 +122,10 @@ pub struct PublishSongPublishReviewData {
     pub origin_infos: Vec<CreationTypeInfo>,
     pub external_link: Vec<ExternalLink>,
     pub explicit: Option<bool>,
+    /// Machine content check detail for the current revision (contributors only; never returned to regular authors).
+    /// @since 261215
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_check: Option<PublishReviewContentCheckDetail>,
 }
 
 struct PublishSongPublishReviewMeta {
@@ -158,6 +135,7 @@ struct PublishSongPublishReviewMeta {
     comment: Option<String>,
     review_comment: Option<String>,
     status: i32,
+    content_check: Option<PublishReviewContentCheckDetail>,
 }
 
 async fn compose_publish_song_publish_review_data(
@@ -223,6 +201,7 @@ async fn compose_publish_song_publish_review_data(
             url: x.url,
         }).collect(),
         explicit: data.song_info.explicit,
+        content_check: meta.content_check,
     })
 }
 
@@ -238,6 +217,16 @@ pub async fn detail(
     if let Some(review) = review {
         ensure_review_visible(&state, &review, claims.uid()).await?;
 
+        let is_contributor = check_contributor(
+            &state.config,
+            state.redis_conn.clone(),
+            &state.red_lock,
+            &state.sql_pool,
+            claims.uid(),
+        ).await?;
+        let content_check = is_contributor
+            .then(|| PublishReviewContentCheckDetail::from_review(&review))
+            .flatten();
         let data = serde_json::from_value::<InternalSongPublishReviewData>(review.data)
             .with_context(|| format!("Error during decoding song publish review({}) data", review.id))?;
 
@@ -250,6 +239,7 @@ pub async fn detail(
                 comment: review.comment,
                 review_comment: review.review_comment,
                 status: review.status,
+                content_check,
             },
             data,
         ).await?;
@@ -288,7 +278,7 @@ pub async fn review_modify(
         err!("comment_too_long", "Comment is too long")
     }
 
-    let mut review = SongPublishingReviewDao::get_by_id(&state.sql_pool, req.review_id).await?
+    let review = SongPublishingReviewDao::get_by_id(&state.sql_pool, req.review_id).await?
         .ok_or_else(|| common!("not_found", "Review not found"))?;
     if review.user_id != claims.uid() {
         err!("permission_denied", "You are not allowed to modify this review")
@@ -360,39 +350,54 @@ pub async fn review_modify(
         &req.external_links,
         Some(&current_data.song_origin_infos),
     ).await?;
+    let serialized_data = serde_json::to_value(&review_data)?;
 
     let mut tx = state.sql_pool.begin().await?;
-    let history_count = SongPublishingReviewHistoryDao::count_by_review_id(&mut *tx, review.id).await?;
-    if history_count == 0 {
-        SongPublishingReviewHistoryDao::insert(&mut *tx, &SongPublishingReviewHistory {
-            id: 0,
-            review_id: review.id,
-            user_id: review.user_id,
-            action_type: song_publishing_review_history::ACTION_SUBMIT,
-            note: review.comment.clone(),
-            snapshot_data: review.data.clone(),
-            create_time: review.submit_time,
-        }).await?;
+    let review = SongPublishingReviewDao::get_by_id_for_update(&mut *tx, req.review_id).await?
+        .ok_or_else(|| common!("not_found", "Review not found"))?;
+    if review.user_id != claims.uid() {
+        err!("permission_denied", "You are not allowed to modify this review")
+    }
+    if review.status != song_publishing_review::STATUS_PENDING {
+        err!("invalid_status", "Invalid review status")
     }
 
-    review.data = serde_json::to_value(&review_data)?;
-    review.update_time = now;
-    review.comment = req.comment.clone();
-    SongPublishingReviewDao::update_by_id(&mut *tx, &review).await?;
-    SongPublishingReviewHistoryDao::insert(&mut *tx, &SongPublishingReviewHistory {
-        id: 0,
-        review_id: review.id,
-        user_id: review.user_id,
-        action_type: song_publishing_review_history::ACTION_MODIFY,
-        note: req.comment.clone(),
-        snapshot_data: serde_json::to_value(&review_data)?,
-        create_time: now,
-    }).await?;
-    let actor = UserDao::get_by_id(&mut *tx, claims.uid()).await?
-        .ok_or_else(|| common!("user_not_found", "User not found"))?;
-    enqueue_review_modified_emails(&mut tx, &state.config, &review, &actor, req.comment.as_deref()).await?;
+    update_pending_review_snapshot_tx(
+        &mut tx,
+        &review,
+        serialized_data,
+        req.comment.clone(),
+        now,
+        state.content_checker.is_some(),
+    )
+    .await?;
+
+    // Avoid email noise to contributors when a non-audio modify on an unhidden song may auto-approve shortly.
+    let potentially_auto_approvable = if review.r#type == song_publishing_review::TYPE_MODIFY
+        && state.content_checker.is_some()
+        && req.song_temp_id.is_none()
+    {
+        SongDao::get_by_id(&mut *tx, review_data.song_info.id)
+            .await?
+            .is_some_and(|orig| can_auto_approve_modify(&orig, &review_data))
+    } else {
+        false
+    };
+    let mut sent_email = false;
+    if !potentially_auto_approvable {
+        let actor = UserDao::get_by_id(&mut *tx, claims.uid()).await?
+            .ok_or_else(|| common!("user_not_found", "User not found"))?;
+        enqueue_review_modified_emails(&mut tx, &state.config, &review, &actor, req.comment.as_deref()).await?;
+        sent_email = true;
+    }
+
     tx.commit().await?;
-    email_outbox::wake_relay();
+    if sent_email {
+        email_outbox::wake_relay();
+    }
+    if state.content_checker.is_some() {
+        song_publish_check::wake_worker();
+    }
 
     ok!(())
 }
@@ -604,6 +609,7 @@ pub async fn review_history_list(
                     comment: x.note.clone(),
                     review_comment: None,
                     status: song_publishing_review::STATUS_PENDING,
+                    content_check: None,
                 },
                 v,
             ).await {
@@ -778,125 +784,15 @@ pub async fn review_approve(
         err!("comment_too_long", "Comment is too long")
     }
 
-    let mut review = SongPublishingReviewDao::get_by_id(&state.sql_pool, req.review_id).await?
-        .ok_or_else(|| common!("not_found", "Review not found"))?;
-    if review.status != 0 {
-        err!("invalid_status", "Invalid review status")
-    }
-
-    let mut data: InternalSongPublishReviewData = serde_json::from_value(review.data.clone())
-        .with_context(|| format!("Error during decoding song publish review({}) data", review.id))?;
-    let uploader = UserDao::get_by_id(&state.sql_pool, review.user_id).await?
-        .with_context(|| format!("User {} not found", review.user_id))?;
-
-    let mut tx = state.sql_pool.begin().await?;
-
-    // Update review data
-    review.review_comment = req.comment.clone();
-    review.review_time = Some(Utc::now());
-    review.status = 1;
-    SongPublishingReviewDao::update_by_id(&mut *tx, &review).await?;
-
-    if review.r#type == song_publishing_review::TYPE_CREATE {
-        // Create new song
-
-        // Formally insert data to the song table
-        data.song_info.create_time = Utc::now();
-        let song_id = SongDao::insert(&mut *tx, &data.song_info).await?;
-
-        // Update corresponding data
-        let tag_ids = data.song_tags.iter().map(|x| x.id).collect();
-        let affected_origins =
-            service::origin::apply_approved_song_origins_tx(&mut tx, song_id, &mut data.song_origin_infos).await?;
-        SongDao::update_song_production_crew(&mut tx, song_id, &data.song_production_crew).await?;
-        SongDao::update_song_external_links(&mut tx, song_id, &data.song_external_links).await?;
-        SongDao::update_song_tags(&mut tx, song_id, tag_ids).await?;
-
-        // Activate the jmid prefix
-        let (prefix, _number) = parse_jmid(&review.song_display_id)
-            .ok_or_else(|| common!("invalid_song_display_id", "Invalid song display id"))?; // This error should never happen
-
-        let creator = CreatorDao::get_by_user_id(&mut *tx, review.user_id).await?;
-        if let Some(mut x) = creator
-            && x.jmid_prefix == prefix && x.active == false
-        {
-            // This is a first PR, and we should activate the jmid prefix
-            x.active = true;
-            x.update_time = Utc::now();
-            CreatorDao::update_by_id(&mut *tx, &x).await?;
-        } else {
-            // This pr might be the old data, do not create creator, just ignore
-        }
-        service::notification::send_notification(&mut tx, review_result_notification(&review, &data.song_info.title)).await?;
-        email_outbox::enqueue(&mut tx, &uploader.email, mailer::review_approved_email(
-            review.id, &data.song_info.display_id, &data.song_info.title, &uploader.username, review.review_comment.as_deref(),
-        )).await?;
-        tx.commit().await?;
-        email_outbox::wake_relay();
-
-        refresh_song_search_and_caches(&state, song_id).await;
-        service::origin::refresh_origin_search(&state, &affected_origins.work_ids, &affected_origins.artist_ids).await;
-    } else if review.r#type == song_publishing_review::TYPE_MODIFY {
-        // Update existing song
-        let song_id = data.song_info.id;
-        let orig_song = SongDao::get_by_id(&mut *tx, song_id).await?
-            .ok_or_else(|| common!("not_found", "Song not found"))?;
-        let was_hidden = orig_song.is_hidden;
-        let new_song = Song {
-            id: orig_song.id,
-            display_id: orig_song.display_id,
-            title: data.song_info.title,
-            subtitle: data.song_info.subtitle,
-            description: data.song_info.description,
-            artist: data.song_info.artist,
-            file_url: data.song_info.file_url,
-            cover_art_url: data.song_info.cover_art_url,
-            lyrics: data.song_info.lyrics,
-            duration_seconds: data.song_info.duration_seconds,
-            uploader_uid: data.song_info.uploader_uid,
-            creation_type: data.song_info.creation_type,
-            play_count: data.song_info.play_count,
-            like_count: data.song_info.like_count,
-            is_private: data.song_info.is_private,
-            is_hidden: orig_song.is_hidden,
-            release_time: data.song_info.release_time,
-            create_time: orig_song.create_time,
-            update_time: Utc::now(), // Current time
-            explicit: data.song_info.explicit,
-            gain: data.song_info.gain,
-        };
-
-        SongDao::update_by_id(&mut *tx, &new_song).await?;
-        // Update corresponding data
-        let tag_ids = data.song_tags.iter().map(|x| x.id).collect();
-        let affected_origins =
-            service::origin::apply_approved_song_origins_tx(&mut tx, song_id, &mut data.song_origin_infos).await?;
-        SongDao::update_song_production_crew(&mut tx, song_id, &data.song_production_crew).await?;
-        SongDao::update_song_external_links(&mut tx, song_id, &data.song_external_links).await?;
-        SongDao::update_song_tags(&mut tx, song_id, tag_ids).await?;
-        // A modification that passes review lifts a hide
-        let unhidden = if was_hidden {
-            service::song::set_hidden(&mut tx, song_id, false).await?
-        } else {
-            None
-        };
-        let mut notification = review_result_notification(&review, &new_song.title);
-        if unhidden.is_some() {
-            notification.body.push_str("\n\n作品已恢复显示。");
-        }
-        service::notification::send_notification(&mut tx, notification).await?;
-        email_outbox::enqueue(&mut tx, &uploader.email, mailer::review_modify_approved_email(
-            &data.song_info.display_id, &uploader.username, review.review_comment.as_deref(),
-        )).await?;
-        tx.commit().await?;
-        email_outbox::wake_relay();
-
-        refresh_song_search_and_caches(&state, song_id).await;
-        if let Some(song) = unhidden {
-            service::song::refresh_after_visibility_change(&state, &song).await;
-        }
-        service::origin::refresh_origin_search(&state, &affected_origins.work_ids, &affected_origins.artist_ids).await;
-    }
+    approve_review(
+        &state,
+        req.review_id,
+        ApprovalActor::Contributor {
+            uid: claims.uid(),
+            comment: req.comment.clone(),
+        },
+    )
+    .await?;
     ok!(())
 }
 
@@ -920,21 +816,23 @@ pub async fn review_reject(
         err!("comment_too_long", "Comment is too long")
     }
 
-    let mut review = SongPublishingReviewDao::get_by_id(&state.sql_pool, req.review_id).await?
+    let now = Utc::now();
+    let mut tx = state.sql_pool.begin().await?;
+    let mut review = SongPublishingReviewDao::get_by_id_for_update(&mut *tx, req.review_id).await?
         .ok_or_else(|| common!("not_found", "Review not found"))?;
 
-    if review.status != 0 {
+    if review.status != song_publishing_review::STATUS_PENDING {
         err!("invalid_status", "Invalid review status")
     }
 
-    let uploader = UserDao::get_by_id(&state.sql_pool, review.user_id).await?
+    let uploader = UserDao::get_by_id(&mut *tx, review.user_id).await?
         .with_context(|| format!("User {} not found", review.user_id))?;
 
     review.review_comment = Some(req.comment.clone());
-    review.review_time = Some(Utc::now());
-    review.status = 2;
+    review.review_time = Some(now);
+    review.status = song_publishing_review::STATUS_REJECTED;
+    review.skip_if_check_pending();
 
-    let mut tx = state.sql_pool.begin().await?;
     SongPublishingReviewDao::update_by_id(&mut *tx, &review).await?;
 
     if review.r#type == song_publishing_review::TYPE_CREATE {
@@ -953,7 +851,7 @@ pub async fn review_reject(
         } else {
             // This pr might be the old data, do not create creator, just ignore
         }
-        service::notification::send_notification(&mut tx, review_result_notification(&review, &data.song_info.title)).await?;
+        notification::send_notification(&mut tx, review_result_notification(&review, &data.song_info.title)).await?;
         email_outbox::enqueue(&mut tx, &uploader.email, mailer::review_rejected_email(
             &review.song_display_id, &data.song_info.title, &uploader.username, &req.comment,
         )).await?;
@@ -962,7 +860,7 @@ pub async fn review_reject(
     } else if review.r#type == song_publishing_review::TYPE_MODIFY {
         let data: InternalSongPublishReviewData = serde_json::from_value(review.data.clone())
             .with_context(|| format!("Error during decoding song publish review({}) data", review.id))?;
-        service::notification::send_notification(&mut tx, review_result_notification(&review, &data.song_info.title)).await?;
+        notification::send_notification(&mut tx, review_result_notification(&review, &data.song_info.title)).await?;
         email_outbox::enqueue(&mut tx, &uploader.email, mailer::review_modify_rejected_email(
             &review.song_display_id, &uploader.username, &req.comment,
         )).await?;
@@ -970,38 +868,4 @@ pub async fn review_reject(
         email_outbox::wake_relay();
     }
     ok!(())
-}
-
-/// In-app notification telling the uploader the review result. `review` must already have its
-/// final status, comment and review time.
-fn review_result_notification(review: &SongPublishingReview, song_title: &str) -> NewNotification {
-    let approved = review.status == 1;
-    let is_create = review.r#type == song_publishing_review::TYPE_CREATE;
-    let song = format!("《{}》（{}）", to_plain_text(song_title), review.song_display_id);
-    let (notification_type, title, body) = match (is_create, approved) {
-        (true, true) => {
-            let c = approval_celebration::for_review(review.id, &to_plain_text(song_title), &review.song_display_id);
-            ("publish.review_approved", c.title, c.body)
-        }
-        (true, false) => ("publish.review_rejected", "作品未通过审核".to_string(), format!("你投稿的{song}未通过审核，已退回。")),
-        (false, true) => ("publish.modify_approved", "作品修改已通过".to_string(), format!("你对{song}提交的修改已通过审核并生效。")),
-        (false, false) => ("publish.modify_rejected", "作品修改未通过".to_string(), format!("你对{song}提交的修改未通过审核。")),
-    };
-    // A first publish is a celebration, so the reviewer's words read as a note, not a verdict
-    let comment_label = if is_create && approved { "附言" } else { "审核留言" };
-    let body = match review.review_comment.as_deref().map(to_plain_text) {
-        Some(comment) if !comment.trim().is_empty() => format!("{body}\n\n{comment_label}：{}", comment.trim()),
-        _ => body,
-    };
-    let mut data = serde_json::Map::new();
-    data.insert("review_id".to_string(), review.id.into());
-    NewNotification {
-        id: Uuid::now_v7(),
-        recipient_uid: review.user_id,
-        notification_type,
-        title,
-        body,
-        content_intent: Some(ContentIntent::new("creation.review.view", data)),
-        occurred_at: review.review_time.unwrap_or_else(Utc::now),
-    }
 }
