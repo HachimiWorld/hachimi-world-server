@@ -49,6 +49,86 @@ pub enum ResizeType {
     Crop, Fit, Exact
 }
 
+/// Max width/height for stored song covers (WebP and derived JPEG).
+/// @since 261216
+pub const SONG_COVER_MAX_SIDE: u32 = 1024;
+/// WebP encoding quality for primary song covers.
+/// @since 261216
+pub const SONG_COVER_WEBP_QUALITY: f32 = 90.0;
+/// Baseline JPEG encoding quality for derived song covers (`{key}.jpg`).
+/// @since 261216
+pub const SONG_COVER_JPEG_QUALITY: u8 = 85;
+
+/// Derives the R2 object key for a cover's companion JPEG (`{primary_key}.jpg`).
+/// @since 261216
+pub fn derived_jpeg_key(primary_key: &str) -> String {
+    format!("{primary_key}.jpg")
+}
+
+/// Primary WebP and derived JPEG song cover ready to upload to R2.
+/// @since 261216
+pub struct PreparedSongCover {
+    pub webp: Vec<u8>,
+    pub jpeg: Vec<u8>,
+    pub key: String,
+    pub jpeg_key: String,
+}
+
+fn decode_and_resize(
+    w: u32,
+    h: u32,
+    bytes: &[u8],
+    resize_type: ResizeType,
+) -> anyhow::Result<DynamicImage> {
+    let image = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()?
+        .decode()?;
+    // Convert to rgb8/rgba8 if needed because the webp encoder only supports rgb8/rgba8
+    let image = match image {
+        x @ DynamicImage::ImageRgb8(_) => x,
+        x @ DynamicImage::ImageRgba8(_) => x,
+        x => {
+            info!("Converting image to rgb8");
+            DynamicImage::ImageRgb8(x.into_rgb8())
+        }
+    };
+    if image.width() > w || image.height() > h {
+        Ok(match resize_type {
+            ResizeType::Crop => image.resize_to_fill(w, h, FilterType::Lanczos3),
+            ResizeType::Fit | ResizeType::Exact => image.resize(w, h, FilterType::Lanczos3),
+        })
+    } else {
+        Ok(image)
+    }
+}
+
+fn to_opaque_rgb8(img: &DynamicImage) -> image::RgbImage {
+    if !img.color().has_alpha() {
+        return img.to_rgb8();
+    }
+    let rgba = img.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    let mut rgb = image::RgbImage::new(w, h);
+    for (dst, src) in rgb.pixels_mut().zip(rgba.pixels()) {
+        let a = src[3] as u16;
+        if a == 255 {
+            *dst = image::Rgb([src[0], src[1], src[2]]);
+        } else {
+            let inv = 255 - a;
+            let blend = |c: u8| -> u8 { ((c as u16 * a + 255 * inv + 127) / 255) as u8 };
+            *dst = image::Rgb([blend(src[0]), blend(src[1]), blend(src[2])]);
+        }
+    }
+    rgb
+}
+
+fn encode_jpeg(img: &DynamicImage, quality: u8) -> anyhow::Result<Vec<u8>> {
+    let rgb = to_opaque_rgb8(img);
+    let mut out = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality).encode_image(&rgb)?;
+    Ok(out)
+}
+
 pub fn scale_down_to_webp(
     w: u32,
     h: u32,
@@ -58,28 +138,7 @@ pub fn scale_down_to_webp(
 ) -> anyhow::Result<Vec<u8>> {
     let start = Instant::now();
     let len = bytes.len();
-    let image = ImageReader::new(Cursor::new(bytes))
-        .with_guessed_format()?
-        .decode()?;
-    // Convert to rgb8 if needed because the webp encoder only supports rgb8/rgba8
-    let image = match image {
-        x @ DynamicImage::ImageRgb8(_) => x,
-        x @ DynamicImage::ImageRgba8(_) => x,
-        x => {
-            info!("Converting image to rgb8");
-            DynamicImage::ImageRgb8(x.into_rgb8())
-        }
-    };
-    // Resize image
-    let resized = if image.width() > w || image.height() > h {
-        match resize_type {
-            ResizeType::Crop => image.resize_to_fill(w, h, FilterType::Lanczos3),
-            ResizeType::Fit => image.resize(w, h, FilterType::Lanczos3),
-            ResizeType::Exact => image.resize(w, h, FilterType::Lanczos3)
-        }
-    } else {
-        image
-    };
+    let resized = decode_and_resize(w, h, &bytes, resize_type)?;
 
     let webp_encoder = webp::Encoder::from_image(&resized).map_err(|_| anyhow!("Failed to encode image to webp"))?;
     let webp = webp_encoder.encode(quality);
@@ -87,6 +146,48 @@ pub fn scale_down_to_webp(
     info!("Image scale down to webp took {:?}, size from {} to {}", start.elapsed(), len, webp.len());
     histogram!("image_scale_down_to_webp_duration_secs").record(start.elapsed().as_secs_f64());
     Ok(webp.to_vec())
+}
+
+/// Decodes and scales an uploaded song cover once, encoding both the primary WebP
+/// (`images/cover/{sha1}.webp`) and its derived baseline JPEG (`{key}.jpg`).
+/// @since 261216
+pub fn prepare_song_cover(bytes: Bytes) -> anyhow::Result<PreparedSongCover> {
+    let start = Instant::now();
+    let len = bytes.len();
+    let resized = decode_and_resize(SONG_COVER_MAX_SIDE, SONG_COVER_MAX_SIDE, &bytes, ResizeType::Fit)?;
+
+    let webp_encoder =
+        webp::Encoder::from_image(&resized).map_err(|_| anyhow!("Failed to encode image to webp"))?;
+    let webp = webp_encoder.encode(SONG_COVER_WEBP_QUALITY).to_vec();
+    let jpeg = encode_jpeg(&resized, SONG_COVER_JPEG_QUALITY)?;
+
+    let sha1 = openssl::sha::sha1(&webp);
+    let key = format!("images/cover/{}.webp", hex::encode(sha1));
+    let jpeg_key = derived_jpeg_key(&key);
+
+    info!(
+        "Prepared song cover in {:?}, origin={}B webp={}B jpeg={}B",
+        start.elapsed(),
+        len,
+        webp.len(),
+        jpeg.len()
+    );
+    histogram!("song_cover_prepare_duration_secs").record(start.elapsed().as_secs_f64());
+
+    Ok(PreparedSongCover {
+        webp,
+        jpeg,
+        key,
+        jpeg_key,
+    })
+}
+
+/// Re-encodes a stored cover image (e.g. primary `.webp` from R2) into the derived JPEG format
+/// (`Fit <= 1024x1024`, quality 85).
+/// @since 261216
+pub fn transcode_cover_to_derived_jpeg(bytes: &[u8]) -> anyhow::Result<Vec<u8>> {
+    let resized = decode_and_resize(SONG_COVER_MAX_SIDE, SONG_COVER_MAX_SIDE, bytes, ResizeType::Fit)?;
+    encode_jpeg(&resized, SONG_COVER_JPEG_QUALITY)
 }
 
 /// Re-encodes an image as a JPEG that fits TypeSafe's limits for images: each side between 256
@@ -302,5 +403,75 @@ mod tests {
         assert_eq!(dimensions_of(&to_content_check_jpeg(&make_test_image(2000, 100, ImageFormat::Png)).unwrap()), (1568, 280));
 
         assert!(to_content_check_jpeg(&[0u8; 10]).is_err());
+    }
+
+    #[test]
+    fn test_derived_jpeg_key() {
+        assert_eq!(
+            super::derived_jpeg_key("images/cover/deadbeef.webp"),
+            "images/cover/deadbeef.webp.jpg"
+        );
+        assert_eq!(
+            super::derived_jpeg_key("images/cover/legacy.png"),
+            "images/cover/legacy.png.jpg"
+        );
+    }
+
+    #[test]
+    fn test_prepare_song_cover_resizes_and_derives_matching_jpeg() {
+        let png = make_test_image(1600, 800, ImageFormat::Png);
+        let prepared = super::prepare_song_cover(png.into()).unwrap();
+
+        let expected_sha1 = hex::encode(openssl::sha::sha1(&prepared.webp));
+        assert_eq!(prepared.key, format!("images/cover/{expected_sha1}.webp"));
+        assert_eq!(prepared.jpeg_key, format!("{}.jpg", prepared.key));
+
+        let webp_img = image::load_from_memory_with_format(&prepared.webp, ImageFormat::WebP).unwrap();
+        assert_eq!((webp_img.width(), webp_img.height()), (1024, 512));
+        assert_eq!(dimensions_of(&prepared.jpeg), (1024, 512));
+    }
+
+    #[test]
+    fn test_prepare_song_cover_does_not_upscale_small_image() {
+        let png = make_test_image(200, 150, ImageFormat::Png);
+        let prepared = super::prepare_song_cover(png.into()).unwrap();
+
+        let webp_img = image::load_from_memory_with_format(&prepared.webp, ImageFormat::WebP).unwrap();
+        assert_eq!((webp_img.width(), webp_img.height()), (200, 150));
+        assert_eq!(dimensions_of(&prepared.jpeg), (200, 150));
+    }
+
+    #[test]
+    fn test_prepare_song_cover_flattens_transparency_on_white() {
+        let img = DynamicImage::ImageRgba8(ImageBuffer::from_fn(64, 64, |x, _| {
+            if x < 32 {
+                image::Rgba([0, 0, 0, 0])
+            } else {
+                image::Rgba([20, 40, 200, 255])
+            }
+        }));
+        let mut png = Vec::new();
+        img.write_to(&mut Cursor::new(&mut png), ImageFormat::Png).unwrap();
+
+        let prepared = super::prepare_song_cover(png.into()).unwrap();
+        let jpeg_rgb = image::load_from_memory_with_format(&prepared.jpeg, ImageFormat::Jpeg)
+            .unwrap()
+            .to_rgb8();
+        let transparent_px = jpeg_rgb.get_pixel(8, 32);
+        assert!(
+            transparent_px[0] >= 250 && transparent_px[1] >= 250 && transparent_px[2] >= 250,
+            "expected white background for transparent pixels, got {:?}",
+            transparent_px
+        );
+    }
+
+    #[test]
+    fn test_transcode_cover_to_derived_jpeg_from_webp_and_invalid_bytes() {
+        let png = make_test_image(1200, 600, ImageFormat::Png);
+        let prepared = super::prepare_song_cover(png.into()).unwrap();
+
+        let derived = super::transcode_cover_to_derived_jpeg(&prepared.webp).unwrap();
+        assert_eq!(dimensions_of(&derived), (1024, 512));
+        assert!(super::transcode_cover_to_derived_jpeg(&[0u8; 10]).is_err());
     }
 }
