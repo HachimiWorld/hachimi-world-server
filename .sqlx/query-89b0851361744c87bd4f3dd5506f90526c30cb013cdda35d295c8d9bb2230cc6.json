@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, song_id as \"song_id: _\", user_id as \"user_id: _\", anonymous_uid, create_time FROM (\n                SELECT id, song_id, user_id, anonymous_uid, create_time,\n                       ROW_NUMBER() OVER (PARTITION BY song_id ORDER BY create_time DESC) AS rn\n                FROM song_plays\n                WHERE user_id = $1 AND create_time < $2\n            ) t\n            WHERE rn = 1\n            ORDER BY create_time DESC\n            LIMIT $3",
+  "query": "SELECT id, song_id as \"song_id: _\", user_id as \"user_id: _\", anonymous_uid, create_time, source_type, source_extra FROM (\n                SELECT id, song_id, user_id, anonymous_uid, create_time, source_type, source_extra,\n                       ROW_NUMBER() OVER (PARTITION BY song_id ORDER BY create_time DESC) AS rn\n                FROM song_plays\n                WHERE user_id = $1 AND create_time < $2\n            ) t\n            WHERE rn = 1\n            ORDER BY create_time DESC\n            LIMIT $3",
   "describe": {
     "columns": [
       {
@@ -57,6 +57,28 @@
             "name": "create_time"
           }
         }
+      },
+      {
+        "ordinal": 5,
+        "name": "source_type",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "song_plays",
+            "name": "source_type"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "source_extra",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "song_plays",
+            "name": "source_extra"
+          }
+        }
       }
     ],
     "parameters": {
@@ -71,8 +93,10 @@
       false,
       true,
       true,
-      false
+      false,
+      true,
+      true
     ]
   },
-  "hash": "dd7608ae9ead12386e7beb7fbf6816b31b8e015e58282a56fdc4c88232be7dba"
+  "hash": "89b0851361744c87bd4f3dd5506f90526c30cb013cdda35d295c8d9bb2230cc6"
 }

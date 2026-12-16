@@ -177,7 +177,9 @@ macro_rules! query_song_plays {
                 song_id as "song_id: _",
                 user_id as "user_id: _",
                 anonymous_uid,
-                create_time
+                create_time,
+                source_type,
+                source_extra
             FROM song_plays
             "#
         )
@@ -190,7 +192,9 @@ macro_rules! query_song_plays {
                 song_id as "song_id: _",
                 user_id as "user_id: _",
                 anonymous_uid,
-                create_time
+                create_time,
+                source_type,
+                source_extra
             FROM song_plays
             "# + $extra,
             $($arg),*
@@ -307,6 +311,14 @@ pub struct SongPlay {
     pub user_id: Option<UserId>,
     pub anonymous_uid: Option<i64>,
     pub create_time: DateTime<Utc>,
+    /// Namespaced playback source (e.g. `app.playlist`, `app.home.hot_weekly`, `vrchat.chart`).
+    /// `None` for legacy rows recorded before source tracking rolled out.
+    /// @since 261216
+    pub source_type: Option<String>,
+    /// Low-cardinality structured context for the playback source.
+    /// `None` when no extra context applies.
+    /// @since 261216
+    pub source_extra: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, FromRow, Serialize, Deserialize, schemars::JsonSchema)]
@@ -640,14 +652,24 @@ where
     }
 
     async fn insert_plays(executor: E, values: &[SongPlay]) -> sqlx::Result<()> {
+        if values.is_empty() {
+            return Ok(());
+        }
         let ids = values.iter().map(|x| x.song_id).collect::<Vec<_>>();
         let user_ids = values.iter().map(|x| x.user_id).collect::<Vec<_>>();
         let anonymous_uids = values.iter().map(|x| x.anonymous_uid).collect::<Vec<_>>();
         let create_times = values.iter().map(|x| x.create_time).collect::<Vec<_>>();
+        let source_types = values.iter().map(|x| x.source_type.clone()).collect::<Vec<_>>();
+        let source_extras = values.iter().map(|x| x.source_extra.clone()).collect::<Vec<_>>();
         sqlx::query!(
-            "INSERT INTO song_plays (song_id, user_id, anonymous_uid, create_time)
-            SELECT * FROM UNNEST($1::bigint[], $2::bigint[], $3::bigint[], $4::timestamptz[])",
-            &ids[..] as &[SongId], &user_ids[..] as &[Option<UserId>], &anonymous_uids as &[Option<i64>], &create_times[..]
+            "INSERT INTO song_plays (song_id, user_id, anonymous_uid, create_time, source_type, source_extra)
+            SELECT * FROM UNNEST($1::bigint[], $2::bigint[], $3::bigint[], $4::timestamptz[], $5::text[], $6::jsonb[])",
+            &ids[..] as &[SongId],
+            &user_ids[..] as &[Option<UserId>],
+            &anonymous_uids as &[Option<i64>],
+            &create_times[..],
+            &source_types as &[Option<String>],
+            &source_extras as &[Option<serde_json::Value>]
         ).execute(executor).await?;
         Ok(())
     }
@@ -660,8 +682,8 @@ where
     async fn cursor_plays_distinct_latest(executor: E, user_id: UserId, create_before: DateTime<Utc>, size: usize) -> sqlx::Result<Vec<SongPlay>> {
         sqlx::query_as!(
             SongPlay,
-            r#"SELECT id, song_id as "song_id: _", user_id as "user_id: _", anonymous_uid, create_time FROM (
-                SELECT id, song_id, user_id, anonymous_uid, create_time,
+            r#"SELECT id, song_id as "song_id: _", user_id as "user_id: _", anonymous_uid, create_time, source_type, source_extra FROM (
+                SELECT id, song_id, user_id, anonymous_uid, create_time, source_type, source_extra,
                        ROW_NUMBER() OVER (PARTITION BY song_id ORDER BY create_time DESC) AS rn
                 FROM song_plays
                 WHERE user_id = $1 AND create_time < $2
@@ -682,6 +704,18 @@ pub struct SongSitemapEntry {
 }
 
 impl<'e> SongDao {
+    /// Lists recent play rows for a song, newest first.
+    /// @since 261216
+    pub async fn list_plays_by_song_id(
+        executor: impl PgExecutor<'e>,
+        song_id: SongId,
+        limit: i64,
+    ) -> sqlx::Result<Vec<SongPlay>> {
+        query_song_plays!("WHERE song_id = $1 ORDER BY id DESC LIMIT $2", song_id as SongId, limit)
+            .fetch_all(executor)
+            .await
+    }
+
     /// Returns whether the song exists.
     /// @since 261008
     pub async fn set_hidden(executor: impl PgExecutor<'e>, id: SongId, hidden: bool) -> sqlx::Result<bool> {

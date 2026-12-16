@@ -4,6 +4,8 @@
 
 ### New
 
+- Fine-grained playback source tracking on `song_plays` (`source_type` namespaced as `<channel>.<scene>` plus compact `source_extra` JSONB) and a shared `service::song_play::record_play` helper for internal callers (VRChat gateway, FM radio, web preview) with configurable cooldown scopes
+  - `/play_history/touch` and `/play_history/touch_anonymous` (POST): accept optional `source` (within the `app` namespace, e.g. `home.recommend`, `home.hot_weekly`, `home.recent`, `category`, `search`, `playlist`, `queue`, `share`, `recent_play`, `likes`, `user_space`, `moment`, `comment`, `origin`; omitted or unrecognized values fall back to `app.unknown`) and optional `source_extra` (`playlist_id`, `tag_id`, `profile_uid`, `moment_id`, `origin_work_id`, `trigger`: `manual` | `auto`)
 - Linking an origin artist to a MusicBrainz or VocaDB artist, as works already can
   - `/origin/external/search_artists` (GET, login): `provider`, `q`, `limit` (1..=25, default 10), the same as `/origin/external/search`. Response: `items`, each `provider`, `external_id`, `name`, `disambiguation` (MusicBrainz's note telling namesakes apart, or VocaDB's other names), `artist_type` (the provider's own kind, such as `Person`, `Group` or `Producer`), `country` (MusicBrainz only), `local_artist_id` (the artist that already has it, or null). Errors: `invalid_input`, `provider_not_found`, `provider_unavailable`
   - `/origin/artist/link_external` (POST, contributor): `artist_id`, `provider`, `external_id`. Adds the external artist's IDs (including its Wikidata QID) and names to the artist. An unverified artist takes the external name, keeps the typed one as an alias, and becomes verified; a verified one keeps its name. Wikidata labels and an avatar the artist lacks follow in the background, as on import. Response: the artist's detail. Errors: `external_id_conflict` (another artist already has one of those IDs; merge the two instead), `not_found`, `invalid_input`, `provider_not_found`, `provider_unavailable`
@@ -33,6 +35,7 @@
 
 ### Fixed
 
+- `service::song_play::set_plays_cache` wrote play counts to `song:likes:{id}` instead of `song:plays:{id}`, which missed the play-count cache and could overwrite the likes cache
 - Origin artists never got their avatar from Wikidata: every Wikimedia Commons lookup failed to decode, because Commons sends one metadata value as a number. Enrichment now reads it, and fetches a 500 px thumbnail instead of the original image. Enrichment runs only once per Wikidata QID, so existing artists need `mig_261207_backfill_origin_artist_avatars` (dry run by default, `--apply` to store; reads `db`, `s3` and `origin.user_agent`) after deploying
 - Importing from MusicBrainz failed with `provider_unavailable` whenever one lookup got a 503 or timed out. Every MusicBrainz request, lookups included, now retries a 503 or a timeout twice (after 1.5 s and 3 s) instead of only search retrying a 503 once
 
