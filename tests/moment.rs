@@ -56,7 +56,7 @@ async fn upload(env: &TestEnvironment, bytes: Vec<u8>) -> Result<UploadImageResp
 
 /// Posts a moment; `None` if it waits for content checks.
 async fn try_create(env: &TestEnvironment, content: &str, image_ids: Vec<String>, attachments: Vec<AttachmentInput>) -> Result<Option<MomentItem>, String> {
-    env.api.post("/moment/create", &CreateReq { content: content.into(), image_ids, attachments }).await
+    env.api.post("/moment/create", &CreateReq { content: content.into(), image_ids, attachments, mentions: vec![] }).await
         .parse_resp::<CreateResp>().await.map(|x| x.moment).map_err(|e| e.code)
 }
 
@@ -165,7 +165,7 @@ async fn moments_with_images_and_attachments() {
         let shown = detail(&env, first.id).await.unwrap();
         assert_eq!((shown.like_count, shown.liked), (1, true));
         let _: CommentCreateResp = env.api.post("/comment/create", &CommentCreateReq {
-            target_type: "moment".into(), target_id: first.id.0, content: "确实好听".into(), reply_to_id: None,
+            target_type: "moment".into(), target_id: first.id.0, content: "确实好听".into(), reply_to_id: None, mentions: vec![],
         }).await.parse_resp().await.unwrap();
         assert_eq!(detail(&env, first.id).await.unwrap().comment_count, 1);
         act(&env, "unlike", first.id).await.unwrap();

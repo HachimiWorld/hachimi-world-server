@@ -17,6 +17,7 @@ macro_rules! query_moments {
                 m.id as "id: _",
                 m.user_id as "user_id: _",
                 m.content,
+                m.mentions,
                 m.images,
                 m.attachments,
                 m.is_hidden,
@@ -40,6 +41,9 @@ pub struct Moment {
     pub user_id: UserId,
     /// May be empty when there are images or attachments.
     pub content: String,
+    /// Inline `@` mention spans as `[StoredMention]`, sorted by offset.
+    /// @since 261216
+    pub mentions: Value,
     /// `[MomentImage]`, in order.
     pub images: Value,
     /// `[{ type, data }]`, in order; each attachment type reads its own `data`.
@@ -78,9 +82,9 @@ impl MomentDao {
     /// The `id` of `value` is ignored; returns the new id.
     pub async fn insert<'e>(executor: impl PgExecutor<'e>, value: &Moment) -> sqlx::Result<MomentId> {
         sqlx::query_scalar!(
-            r#"INSERT INTO moments (user_id, content, images, attachments, is_hidden, like_count, delete_time, create_time, update_time)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id AS "id: MomentId""#,
-            value.user_id as UserId, value.content, value.images, value.attachments,
+            r#"INSERT INTO moments (user_id, content, mentions, images, attachments, is_hidden, like_count, delete_time, create_time, update_time)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id AS "id: MomentId""#,
+            value.user_id as UserId, value.content, value.mentions, value.images, value.attachments,
             value.is_hidden, value.like_count, value.delete_time, value.create_time, value.update_time
         ).fetch_one(executor).await
     }

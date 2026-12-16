@@ -255,9 +255,9 @@ async fn search(
     ).await?;
 
     let user_ids: Vec<UserId> = result.hits.iter().map(|u| u.id).collect();
-    let users = service::user::get_public_profile(state.redis_conn.clone(), &state.sql_pool, &user_ids, None).await?
-        .into_iter().map(|(_, v)| v)
-        .collect_vec();
+    let mut profiles = service::user::get_public_profile(state.redis_conn.clone(), &state.sql_pool, &user_ids, None).await?;
+    // Keep Meilisearch relevance order rather than HashMap iteration order
+    let users = user_ids.into_iter().filter_map(|uid| profiles.remove(&uid)).collect_vec();
 
     ok!(SearchResp {
         hits: users,

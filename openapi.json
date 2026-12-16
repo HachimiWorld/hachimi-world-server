@@ -8058,6 +8058,92 @@
         }
       }
     },
+    "/message/received_mentions": {
+      "get": {
+        "tags": [
+          "message"
+        ],
+        "description": "@since 261216",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "cursor",
+            "description": "`next_cursor` of the previous page; omit for the first page.",
+            "schema": {
+              "description": "`next_cursor` of the previous page; omit for the first page.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "style": "form"
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "description": "1..=50, defaults to 20.",
+            "schema": {
+              "description": "1..=50, defaults to 20.",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            },
+            "style": "form"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/ReceivedMentionsResp"
+                        },
+                        "ok": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "ok",
+                        "data"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/CommonError"
+                        },
+                        "ok": {
+                          "const": false
+                        }
+                      },
+                      "required": [
+                        "ok",
+                        "data"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "text/plain; charset=utf-8": {}
+            }
+          }
+        }
+      }
+    },
     "/report/submit": {
       "post": {
         "tags": [
@@ -12512,6 +12598,14 @@
             "description": "Whether the viewer liked it.",
             "type": "boolean"
           },
+          "mentions": {
+            "description": "Inline `@` mention spans in `content`. Empty when `removed`.\n @since 261216",
+            "type": "array",
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/MentionItem"
+            }
+          },
           "removed": {
             "description": "Deleted or hidden, kept only so its replies have a place. Shown as \"this comment was removed\".",
             "type": "boolean"
@@ -12560,6 +12654,22 @@
           "like_count",
           "liked",
           "create_time"
+        ]
+      },
+      "CommentMentionView": {
+        "description": "A comment that mentioned the viewer, and what the comment is on.\n @since 261216",
+        "type": "object",
+        "properties": {
+          "comment": {
+            "$ref": "#/components/schemas/CommentItem"
+          },
+          "target": {
+            "$ref": "#/components/schemas/ReplyTarget"
+          }
+        },
+        "required": [
+          "comment",
+          "target"
         ]
       },
       "CommentPreview": {
@@ -12878,6 +12988,14 @@
             "description": "Up to 500 characters, trimmed.",
             "type": "string"
           },
+          "mentions": {
+            "description": "Inline `@` mention spans (UTF-16 offsets relative to trimmed `content`). Up to 5 distinct\n users and 10 spans.\n @since 261216",
+            "type": "array",
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/MentionInput"
+            }
+          },
           "reply_to_id": {
             "description": "The comment to reply to, a top-level comment or a reply under one; omit to comment on the\n target.",
             "type": [
@@ -12924,6 +13042,14 @@
             "default": [],
             "items": {
               "type": "string"
+            }
+          },
+          "mentions": {
+            "description": "Inline `@` mention spans (UTF-16 offsets relative to trimmed `content`). Up to 10 distinct\n users and 20 spans.\n @since 261216",
+            "type": "array",
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/MentionInput"
             }
           }
         }
@@ -14949,7 +15075,7 @@
         "type": "object",
         "properties": {
           "channel": {
-            "description": "`like`, `follow` or `reply` (since 261021). System notifications are marked through\n `/notification/*`.",
+            "description": "`like`, `follow`, `reply` (since 261021) or `mention` (since 261216). System notifications\n are marked through `/notification/*`.",
             "type": "string"
           }
         },
@@ -15067,6 +15193,125 @@
         },
         "required": [
           "members"
+        ]
+      },
+      "MentionActor": {
+        "description": "Who created the content that mentioned the viewer.\n @since 261216",
+        "type": "object",
+        "properties": {
+          "avatar_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "uid": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "username": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "uid",
+          "username"
+        ]
+      },
+      "MentionInput": {
+        "description": "A mention span submitted by the client when creating a comment or moment.\n `offset` and `length` are UTF-16 code units relative to the trimmed `content`.\n @since 261216",
+        "type": "object",
+        "properties": {
+          "length": {
+            "description": "Span length in UTF-16 code units (including the leading `@`).",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "offset": {
+            "description": "Start index in UTF-16 code units, relative to trimmed `content`.",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "uid": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "required": [
+          "uid",
+          "offset",
+          "length"
+        ]
+      },
+      "MentionItem": {
+        "description": "A hydrated mention span returned alongside a comment or moment.\n @since 261216",
+        "type": "object",
+        "properties": {
+          "length": {
+            "description": "Span length in UTF-16 code units (including the leading `@`).",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "offset": {
+            "description": "Start index in UTF-16 code units, relative to `content`.",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "uid": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "username": {
+            "description": "Current username of `uid`; the original `@username` snapshot stays in `content`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "uid",
+          "offset",
+          "length",
+          "username"
+        ]
+      },
+      "MentionSourceView": {
+        "description": "Polymorphic payload of a received mention, tagged by `kind` with `data`.\n Clients decode unknown `kind`s as `Unknown` so new mention sources never break old clients.\n @since 261216",
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/CommentMentionView"
+              },
+              "kind": {
+                "type": "string",
+                "const": "comment"
+              }
+            },
+            "required": [
+              "kind",
+              "data"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/MomentMentionView"
+              },
+              "kind": {
+                "type": "string",
+                "const": "moment"
+              }
+            },
+            "required": [
+              "kind",
+              "data"
+            ]
+          }
         ]
       },
       "ModifyReq": {
@@ -15246,6 +15491,14 @@
           "liked": {
             "description": "Whether the viewer liked it.",
             "type": "boolean"
+          },
+          "mentions": {
+            "description": "Inline `@` mention spans in `content`.\n @since 261216",
+            "type": "array",
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/MentionItem"
+            }
           }
         },
         "required": [
@@ -15259,6 +15512,37 @@
           "comment_count",
           "is_hidden",
           "create_time"
+        ]
+      },
+      "MomentMentionView": {
+        "description": "A lightweight projection of a moment that mentioned the viewer.\n @since 261216",
+        "type": "object",
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "image_thumb_url": {
+            "description": "Thumbnail of the first image, if any.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mentions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MentionItem"
+            }
+          },
+          "moment_id": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "required": [
+          "moment_id",
+          "content",
+          "mentions"
         ]
       },
       "MomentPreview": {
@@ -16874,6 +17158,76 @@
           "has_more"
         ]
       },
+      "ReceivedMentionItem": {
+        "description": "One item in the \"Mentions\" channel of the message center.\n @since 261216",
+        "type": "object",
+        "properties": {
+          "actor": {
+            "$ref": "#/components/schemas/MentionActor"
+          },
+          "create_time": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "source": {
+            "$ref": "#/components/schemas/MentionSourceView"
+          }
+        },
+        "required": [
+          "id",
+          "create_time",
+          "actor",
+          "source"
+        ]
+      },
+      "ReceivedMentionsReq": {
+        "description": "@since 261216",
+        "type": "object",
+        "properties": {
+          "cursor": {
+            "description": "`next_cursor` of the previous page; omit for the first page.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "limit": {
+            "description": "1..=50, defaults to 20.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        }
+      },
+      "ReceivedMentionsResp": {
+        "description": "@since 261216",
+        "type": "object",
+        "properties": {
+          "items": {
+            "description": "Newest first.",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReceivedMentionItem"
+            }
+          },
+          "next_cursor": {
+            "description": "Pass it back as `cursor` for the next page; `None` when there's no more.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ]
+      },
       "ReceivedRepliesReq": {
         "description": "@since 261021",
         "type": "object",
@@ -18333,6 +18687,16 @@
             "type": "integer",
             "format": "int64"
           },
+          "mention_read_time": {
+            "description": "Mentions after this are unread.\n @since 261216",
+            "type": "string",
+            "format": "date-time"
+          },
+          "mention_unread": {
+            "description": "At most 100, which the client shows as \"99+\".\n @since 261216",
+            "type": "integer",
+            "format": "int64"
+          },
           "reply_read_time": {
             "description": "Replies after this are unread.\n @since 261021",
             "type": "string",
@@ -18359,9 +18723,11 @@
           "like_unread",
           "follow_unread",
           "reply_unread",
+          "mention_unread",
           "like_read_time",
           "follow_read_time",
-          "reply_read_time"
+          "reply_read_time",
+          "mention_read_time"
         ]
       },
       "TagCreateReq": {

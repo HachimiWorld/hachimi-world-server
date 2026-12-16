@@ -1,6 +1,7 @@
 use crate::db::user::UserId;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use sqlx::PgExecutor;
 
 define_id!(
@@ -21,6 +22,7 @@ macro_rules! query_comments {
                 reply_to_id as "reply_to_id: _",
                 reply_to_uid as "reply_to_uid: _",
                 content,
+                mentions,
                 is_hidden,
                 like_count,
                 visible_reply_count,
@@ -51,6 +53,9 @@ pub struct Comment {
     /// The author of `reply_to_id`, or the target's owner for a top-level comment.
     pub reply_to_uid: UserId,
     pub content: String,
+    /// Inline `@` mention spans as `[StoredMention]`, sorted by offset.
+    /// @since 261216
+    pub mentions: Value,
     /// Hidden by a report decision.
     pub is_hidden: bool,
     /// Derived: how many rows `comment_likes` has for it, which is the source of truth. Changed
@@ -88,10 +93,10 @@ impl CommentDao {
     /// The `id` of `value` is ignored; returns the new id.
     pub async fn insert<'e>(executor: impl PgExecutor<'e>, value: &Comment) -> sqlx::Result<CommentId> {
         sqlx::query_scalar!(
-            r#"INSERT INTO comments (target_type, target_id, user_id, root_id, reply_to_id, reply_to_uid, content, is_hidden, like_count, visible_reply_count, delete_time, create_time, update_time)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING id AS "id: CommentId""#,
+            r#"INSERT INTO comments (target_type, target_id, user_id, root_id, reply_to_id, reply_to_uid, content, mentions, is_hidden, like_count, visible_reply_count, delete_time, create_time, update_time)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING id AS "id: CommentId""#,
             value.target_type, value.target_id, value.user_id as UserId, value.root_id as Option<CommentId>,
-            value.reply_to_id as Option<CommentId>, value.reply_to_uid as UserId, value.content,
+            value.reply_to_id as Option<CommentId>, value.reply_to_uid as UserId, value.content, value.mentions,
             value.is_hidden, value.like_count, value.visible_reply_count, value.delete_time, value.create_time, value.update_time
         ).fetch_one(executor).await
     }

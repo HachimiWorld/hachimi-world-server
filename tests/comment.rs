@@ -38,6 +38,7 @@ async fn try_post(env: &TestEnvironment, song_id: SongId, content: &str, reply_t
         target_id: song_id.0,
         content: content.into(),
         reply_to_id,
+        mentions: vec![],
     }).await.parse_resp::<CreateResp>().await.map(|x| x.comment).map_err(|e| e.code)
 }
 
@@ -138,7 +139,7 @@ async fn comments_replies_and_likes() {
         assert_eq!(replies.total, 2);
         assert!(!replies.replies[0].liked);
         let resp = env.api.post("/comment/create", &CreateReq {
-            target_type: "song".into(), target_id: song_id.0, content: "匿名".into(), reply_to_id: None,
+            target_type: "song".into(), target_id: song_id.0, content: "匿名".into(), reply_to_id: None, mentions: vec![],
         }).await;
         assert_eq!(resp.status(), reqwest::StatusCode::UNAUTHORIZED);
 
@@ -282,7 +283,7 @@ async fn invalid_comments_are_refused() {
         post(&env, song_id, &"哈".repeat(500), None).await.unwrap();
         assert_eq!(post(&env, SongId(i64::MAX), "好听", None).await.unwrap_err(), "target_not_found");
         let resp = env.api.post("/comment/create", &CreateReq {
-            target_type: "user".into(), target_id: user.uid.0, content: "好听".into(), reply_to_id: None,
+            target_type: "user".into(), target_id: user.uid.0, content: "好听".into(), reply_to_id: None, mentions: vec![],
         }).await.parse_resp::<CreateResp>().await.unwrap_err();
         assert_eq!(resp.code, "invalid_target_type");
         assert_eq!(list_page(&env, song_id, Some("hot"), None, None).await.unwrap_err(), "invalid_order");
@@ -337,6 +338,7 @@ async fn comments_are_limited_per_hour() {
                 reply_to_id: None,
                 reply_to_uid: user.uid,
                 content: "刷屏".into(),
+                mentions: serde_json::json!([]),
                 is_hidden: false,
                 like_count: 0,
                 visible_reply_count: 0,
@@ -713,6 +715,7 @@ async fn post_on_post(env: &TestEnvironment, post_id: i64, content: &str, reply_
         target_id: post_id,
         content: content.into(),
         reply_to_id,
+        mentions: vec![],
     }).await.parse_resp::<CreateResp>().await.map(|x| x.comment.expect("Published at once")).map_err(|e| e.code)
 }
 
