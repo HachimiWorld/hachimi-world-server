@@ -2618,6 +2618,74 @@
         }
       }
     },
+    "/song/preview_play": {
+      "post": {
+        "tags": [
+          "song"
+        ],
+        "description": "@since 261216",
+        "requestBody": {
+          "description": "@since 261216",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreviewPlayReq"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/PreviewPlayResp"
+                        },
+                        "ok": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "ok",
+                        "data"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/CommonError"
+                        },
+                        "ok": {
+                          "const": false
+                        }
+                      },
+                      "required": [
+                        "ok",
+                        "data"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "text/plain; charset=utf-8": {}
+            }
+          }
+        }
+      }
+    },
     "/song/search": {
       "get": {
         "tags": [
@@ -16504,6 +16572,44 @@
           "title"
         ]
       },
+      "PreviewPlayReq": {
+        "description": "@since 261216",
+        "type": "object",
+        "properties": {
+          "referrer_kind": {
+            "description": "Optional low-cardinality referrer classification (`search`, `bilibili`, `social`, `direct`, `other`).\n @since 261216",
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReferrerKind"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "song_id": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "required": [
+          "song_id"
+        ]
+      },
+      "PreviewPlayResp": {
+        "description": "@since 261216",
+        "type": "object",
+        "properties": {
+          "recorded": {
+            "description": "`true` when recorded into `song_plays`; `false` when deduplicated within the 5-minute cooldown.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "recorded"
+        ]
+      },
       "ProductionItem": {
         "type": "object",
         "properties": {
@@ -17464,6 +17570,17 @@
         },
         "required": [
           "songs"
+        ]
+      },
+      "ReferrerKind": {
+        "description": "Closed low-cardinality referrer classification for website song previews.\n @since 261216",
+        "type": "string",
+        "enum": [
+          "search",
+          "bilibili",
+          "social",
+          "direct",
+          "other"
         ]
       },
       "RefreshTokenReq": {
