@@ -19,6 +19,10 @@ use crate::db::CrudDao;
 use crate::service::content_check::{ContentChecker, Verdict};
 use crate::service::content_review;
 use crate::service::errors::{ServiceError, ServiceResult};
+use crate::service::mention::{
+    self, MentionError, MentionInput, MentionItem, MentionSource, StoredMention,
+    COMMENT_MAX_ENTITIES, COMMENT_MAX_USERS,
+};
 use crate::service::notification::ContentIntent;
 use crate::service::ugc::UgcPreview;
 use crate::util::redlock::RedLock;
@@ -126,6 +130,12 @@ pub enum CommentError {
     ContentEmpty,
     #[error("comment is too long")]
     ContentTooLong,
+    /// @since 261216
+    #[error("too many mentions")]
+    TooManyMentions,
+    /// @since 261216
+    #[error("invalid mentions")]
+    InvalidMentions,
     /// Blocked by a content check. Users aren't told why.
     #[error("comment contains inappropriate content")]
     Rejected,
@@ -166,6 +176,10 @@ pub struct CommentItem {
     pub author: Option<CommentUser>,
     /// Empty when `removed`.
     pub content: String,
+    /// Inline `@` mention spans in `content`. Empty when `removed`.
+    /// @since 261216
+    #[serde(default)]
+    pub mentions: Vec<MentionItem>,
     /// Deleted or hidden, kept only so its replies have a place. Shown as "this comment was removed".
     pub removed: bool,
     pub like_count: i32,
@@ -193,12 +207,21 @@ pub(crate) async fn hydrate(pool: &PgPool, comments: Vec<Comment>, viewer_uid: O
         .filter(|x| x.reply_to_id.is_some() && x.reply_to_id != x.root_id)
         .map(|x| (x.id, x.reply_to_uid))
         .collect();
-    let mut user_ids: Vec<UserId> = comments.iter().map(|x| x.user_id).chain(reply_to_uids.values().copied()).collect();
+    let parsed_mentions: Vec<Vec<StoredMention>> = comments.iter()
+        .map(|x| if x.is_visible() { mention::parse_stored(&x.mentions) } else { vec![] })
+        .collect();
+    let mut user_ids: Vec<UserId> = comments.iter().map(|x| x.user_id)
+        .chain(reply_to_uids.values().copied())
+        .chain(parsed_mentions.iter().flat_map(|list| list.iter().map(|m| m.uid)))
+        .collect();
     user_ids.sort();
     user_ids.dedup();
     let users: HashMap<UserId, CommentUser> = UserDao::list_by_ids(pool, &user_ids).await?
         .into_iter()
         .map(|x| (x.id, CommentUser { uid: x.id, username: x.username, avatar_url: x.avatar_url }))
+        .collect();
+    let usernames: HashMap<UserId, String> = users.iter()
+        .map(|(&uid, u)| (uid, u.username.clone()))
         .collect();
     let liked: HashSet<CommentId> = match viewer_uid {
         Some(uid) => {
@@ -208,7 +231,7 @@ pub(crate) async fn hydrate(pool: &PgPool, comments: Vec<Comment>, viewer_uid: O
         None => HashSet::new(),
     };
 
-    Ok(comments.into_iter().map(|x| {
+    Ok(comments.into_iter().zip(parsed_mentions).map(|(x, spans)| {
         let removed = !x.is_visible();
         CommentItem {
             id: x.id,
@@ -219,6 +242,7 @@ pub(crate) async fn hydrate(pool: &PgPool, comments: Vec<Comment>, viewer_uid: O
             reply_to_user: reply_to_uids.get(&x.id).and_then(|uid| users.get(uid)).cloned(),
             author: if removed { None } else { users.get(&x.user_id).cloned() },
             content: if removed { String::new() } else { x.content },
+            mentions: if removed { vec![] } else { mention::hydrate_with_usernames(spans, &usernames) },
             removed,
             like_count: x.like_count,
             liked: liked.contains(&x.id),
@@ -331,6 +355,7 @@ pub async fn create(
     target_id: i64,
     content: &str,
     reply_to_id: Option<CommentId>,
+    mentions: &[MentionInput],
 ) -> ServiceResult<Option<CommentItem>, CommentError> {
     let content = content.trim();
     if content.is_empty() {
@@ -339,6 +364,23 @@ pub async fn create(
     if content.chars().count() > CONTENT_MAX_CHARS {
         return business(CommentError::ContentTooLong);
     }
+    let stored_mentions = mention::validate_and_prepare(
+        pool,
+        content,
+        mentions,
+        COMMENT_MAX_USERS,
+        COMMENT_MAX_ENTITIES,
+    )
+    .await
+    .map_err(|e| match e {
+        ServiceError::BusinessError(MentionError::TooManyMentions) => {
+            ServiceError::BusinessError(CommentError::TooManyMentions)
+        }
+        ServiceError::BusinessError(MentionError::InvalidMentions) => {
+            ServiceError::BusinessError(CommentError::InvalidMentions)
+        }
+        ServiceError::Other(e) => ServiceError::Other(e),
+    })?;
     let user = UserDao::get_by_id(pool, uid).await?.ok_or_else(|| anyhow!("User {uid} not found"))?;
     if user.is_banned {
         return business(CommentError::UserBanned);
@@ -381,6 +423,7 @@ pub async fn create(
         reply_to_id,
         reply_to_uid,
         content: content.to_string(),
+        mentions: stored_mentions,
         create_time: now,
     };
     let checked = match checker {
@@ -428,6 +471,9 @@ pub struct PendingComment {
     pub reply_to_id: Option<CommentId>,
     pub reply_to_uid: UserId,
     pub content: String,
+    /// Inline `@` mention spans, recorded in the inbox only once saved.
+    #[serde(default)]
+    pub mentions: Vec<StoredMention>,
     /// When it was posted, which it keeps once saved.
     pub create_time: DateTime<Utc>,
 }
@@ -444,6 +490,7 @@ async fn save(tx: &mut sqlx::PgTransaction<'_>, pending: &PendingComment) -> sql
         reply_to_id: pending.reply_to_id,
         reply_to_uid: pending.reply_to_uid,
         content: pending.content.clone(),
+        mentions: serde_json::to_value(&pending.mentions).unwrap_or_else(|_| serde_json::json!([])),
         is_hidden: false,
         like_count: 0,
         visible_reply_count: 0,
@@ -455,6 +502,17 @@ async fn save(tx: &mut sqlx::PgTransaction<'_>, pending: &PendingComment) -> sql
     if let Some(root_id) = comment.root_id {
         CommentDao::add_visible_reply_count(&mut **tx, root_id, 1).await?;
     }
+    // Replies already notify `reply_to_uid` in the reply channel, so exclude them from mentions inbox.
+    mention::record_inbox(
+        tx,
+        MentionSource::comment(),
+        comment.id.0,
+        comment.user_id,
+        &pending.mentions,
+        Some(comment.reply_to_uid),
+        comment.create_time,
+    )
+    .await?;
     Ok(comment)
 }
 
@@ -526,8 +584,11 @@ async fn change_visibility(tx: &mut sqlx::PgTransaction<'_>, comment_id: Comment
     change(&mut after);
     after.update_time = Utc::now();
     CommentDao::update_visibility(&mut **tx, &after).await?;
-    if let Some(root_id) = after.root_id && before.is_visible() != after.is_visible() {
-        CommentDao::add_visible_reply_count(&mut **tx, root_id, if after.is_visible() { 1 } else { -1 }).await?;
+    if before.is_visible() != after.is_visible() {
+        if let Some(root_id) = after.root_id {
+            CommentDao::add_visible_reply_count(&mut **tx, root_id, if after.is_visible() { 1 } else { -1 }).await?;
+        }
+        mention::set_source_visible(tx, MentionSource::comment(), comment_id.0, after.is_visible()).await?;
     }
     Ok(())
 }
@@ -610,4 +671,52 @@ pub async fn received_replies(
         })
         .collect();
     Ok((items, has_more))
+}
+
+/// Loads visible comments and their visible targets for `viewer_uid`, for the mention inbox.
+pub(crate) async fn load_mention_views(
+    pool: &PgPool,
+    viewer_uid: UserId,
+    ids: &[CommentId],
+) -> sqlx::Result<HashMap<CommentId, (CommentItem, ReplyTarget)>> {
+    let comments: Vec<Comment> = CommentDao::list_by_ids(pool, ids)
+        .await?
+        .into_iter()
+        .filter(|x| x.is_visible())
+        .collect();
+    if comments.is_empty() {
+        return Ok(HashMap::new());
+    }
+
+    let mut targets: HashMap<(CommentTarget, i64), TargetInfo> = HashMap::new();
+    for target in CommentTarget::iter() {
+        let target_ids: Vec<i64> = comments
+            .iter()
+            .filter(|x| CommentTarget::parse(&x.target_type) == Some(target))
+            .map(|x| x.target_id)
+            .collect();
+        if target_ids.is_empty() {
+            continue;
+        }
+        for (id, info) in target.load_many(pool, &target_ids).await? {
+            if info.visible_to(Some(viewer_uid)) {
+                targets.insert((target, id), info);
+            }
+        }
+    }
+
+    let hydrated = hydrate(pool, comments, Some(viewer_uid)).await?;
+    Ok(hydrated
+        .into_iter()
+        .filter_map(|comment| {
+            let kind = CommentTarget::parse(&comment.target_type)?;
+            let info = targets.get(&(kind, comment.target_id))?;
+            let target = ReplyTarget {
+                target_type: comment.target_type.clone(),
+                target_id: comment.target_id,
+                preview: info.preview.clone(),
+            };
+            Some((comment.id, (comment, target)))
+        })
+        .collect())
 }

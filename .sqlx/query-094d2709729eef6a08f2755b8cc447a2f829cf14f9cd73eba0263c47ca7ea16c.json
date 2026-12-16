@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            SELECT\n                m.id as \"id: _\",\n                m.user_id as \"user_id: _\",\n                m.content,\n                m.images,\n                m.attachments,\n                m.is_hidden,\n                m.like_count,\n                m.delete_time,\n                m.create_time,\n                m.update_time\n            FROM moments m\n            JOIN users u ON u.id = m.user_id\n            WHERE NOT m.is_hidden AND m.delete_time IS NULL AND NOT u.is_banned\n                AND (m.create_time, m.id) < ($1, $2)\n            ORDER BY m.create_time DESC, m.id DESC\n            LIMIT $3",
+  "query": "\n            SELECT\n                m.id as \"id: _\",\n                m.user_id as \"user_id: _\",\n                m.content,\n                m.mentions,\n                m.images,\n                m.attachments,\n                m.is_hidden,\n                m.like_count,\n                m.delete_time,\n                m.create_time,\n                m.update_time\n            FROM moments m\n            JOIN users u ON u.id = m.user_id\n            WHERE NOT m.is_hidden AND m.delete_time IS NULL AND NOT u.is_banned\n                AND (m.create_time, m.id) < ($1, $2)\n            ORDER BY m.create_time DESC, m.id DESC\n            LIMIT $3",
   "describe": {
     "columns": [
       {
@@ -38,6 +38,17 @@
       },
       {
         "ordinal": 3,
+        "name": "mentions",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "moments",
+            "name": "mentions"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
         "name": "images",
         "type_info": "Jsonb",
         "origin": {
@@ -48,7 +59,7 @@
         }
       },
       {
-        "ordinal": 4,
+        "ordinal": 5,
         "name": "attachments",
         "type_info": "Jsonb",
         "origin": {
@@ -59,7 +70,7 @@
         }
       },
       {
-        "ordinal": 5,
+        "ordinal": 6,
         "name": "is_hidden",
         "type_info": "Bool",
         "origin": {
@@ -70,7 +81,7 @@
         }
       },
       {
-        "ordinal": 6,
+        "ordinal": 7,
         "name": "like_count",
         "type_info": "Int4",
         "origin": {
@@ -81,7 +92,7 @@
         }
       },
       {
-        "ordinal": 7,
+        "ordinal": 8,
         "name": "delete_time",
         "type_info": "Timestamptz",
         "origin": {
@@ -92,7 +103,7 @@
         }
       },
       {
-        "ordinal": 8,
+        "ordinal": 9,
         "name": "create_time",
         "type_info": "Timestamptz",
         "origin": {
@@ -103,7 +114,7 @@
         }
       },
       {
-        "ordinal": 9,
+        "ordinal": 10,
         "name": "update_time",
         "type_info": "Timestamptz",
         "origin": {
@@ -129,10 +140,11 @@
       false,
       false,
       false,
+      false,
       true,
       false,
       false
     ]
   },
-  "hash": "911c0801731ab304d5d6bf3f22dbee42d41d2317f8267466cbefc3c11ac841d8"
+  "hash": "094d2709729eef6a08f2755b8cc447a2f829cf14f9cd73eba0263c47ca7ea16c"
 }

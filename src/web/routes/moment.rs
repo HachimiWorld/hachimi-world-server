@@ -2,6 +2,7 @@ use crate::db::moment::MomentId;
 use crate::db::user::UserId;
 use crate::service::content_check::{self, ImageUpload, Verdict};
 use crate::service::errors::ServiceError;
+use crate::service::mention::MentionInput;
 use crate::service::moment::{self, AttachmentInput, ImageCheck, MomentCursor, MomentError, MomentItem, StoredImage};
 use crate::web::jwt::{Claims, OptionalClaims};
 use crate::web::result::{CommonError, WebError, WebResult};
@@ -122,6 +123,11 @@ pub struct CreateReq {
     /// (`{ "id": <playlist id> }`, public).
     #[serde(default)]
     pub attachments: Vec<AttachmentInput>,
+    /// Inline `@` mention spans (UTF-16 offsets relative to trimmed `content`). Up to 10 distinct
+    /// users and 20 spans.
+    /// @since 261216
+    #[serde(default)]
+    pub mentions: Vec<MentionInput>,
 }
 
 /// @since 261106
@@ -136,7 +142,7 @@ pub struct CreateResp {
 /// Posts a moment. One the check blocks isn't saved and errors with `moment_rejected`.
 #[framed]
 async fn create(claims: Claims, state: State<AppState>, req: Json<CreateReq>) -> WebResult<CreateResp> {
-    let moment = moment::create(&state, claims.uid(), &req.content, &req.image_ids, &req.attachments).await?;
+    let moment = moment::create(&state, claims.uid(), &req.content, &req.image_ids, &req.attachments, &req.mentions).await?;
     ok!(CreateResp { moment })
 }
 
@@ -213,6 +219,8 @@ impl From<ServiceError<MomentError>> for WebError<CommonError> {
                     MomentError::MomentNotFound => "moment_not_found",
                     MomentError::Empty => "moment_empty",
                     MomentError::ContentTooLong => "content_too_long",
+                    MomentError::TooManyMentions => "too_many_mentions",
+                    MomentError::InvalidMentions => "invalid_mentions",
                     MomentError::TooManyImages => "too_many_images",
                     MomentError::TooManyAttachments => "too_many_attachments",
                     MomentError::ImageNotFound => "image_not_found",

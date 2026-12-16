@@ -9,6 +9,7 @@ use crate::db::received_like::ReceivedLikeDao;
 use crate::db::song::{ISongDao, Song, SongDao, SongId};
 use crate::db::user::{IUserDao, UserDao, UserId};
 use crate::service::comment;
+use crate::service::mention;
 use crate::service::notification;
 use chrono::{DateTime, Duration, SubsecRound, Utc};
 use serde::{Deserialize, Serialize};
@@ -29,6 +30,9 @@ pub enum Channel {
     /// Replies to the user's comments, and comments on their songs.
     /// @since 261021
     Reply,
+    /// `@` mentions of the user in comments, moments, or future sources.
+    /// @since 261216
+    Mention,
 }
 
 impl Channel {
@@ -37,6 +41,7 @@ impl Channel {
             "like" => Some(Self::Like),
             "follow" => Some(Self::Follow),
             "reply" => Some(Self::Reply),
+            "mention" => Some(Self::Mention),
             _ => None,
         }
     }
@@ -46,6 +51,7 @@ impl Channel {
             Self::Like => "like",
             Self::Follow => "follow",
             Self::Reply => "reply",
+            Self::Mention => "mention",
         }
     }
 }
@@ -59,6 +65,9 @@ pub struct Summary {
     /// At most [comment::MAX_UNREAD_REPLIES], shown as "99+".
     /// @since 261021
     pub reply_unread: i64,
+    /// At most [mention::MAX_UNREAD_MENTIONS], shown as "99+".
+    /// @since 261216
+    pub mention_unread: i64,
     /// Likes after this are unread.
     pub like_read_time: DateTime<Utc>,
     /// Followers who followed after this are new.
@@ -66,6 +75,9 @@ pub struct Summary {
     /// Replies after this are unread.
     /// @since 261021
     pub reply_read_time: DateTime<Utc>,
+    /// Mentions after this are unread.
+    /// @since 261216
+    pub mention_read_time: DateTime<Utc>,
 }
 
 pub async fn summary(pool: &PgPool, uid: UserId) -> sqlx::Result<Summary> {
@@ -78,15 +90,18 @@ pub async fn summary(pool: &PgPool, uid: UserId) -> sqlx::Result<Summary> {
     let like_read_time = read_time(Channel::Like);
     let follow_read_time = read_time(Channel::Follow);
     let reply_read_time = read_time(Channel::Reply);
+    let mention_read_time = read_time(Channel::Mention);
 
     Ok(Summary {
         system_unread: notification::unread_count(pool, uid).await?,
         like_unread: ReceivedLikeDao::count_after(pool, uid, like_read_time).await?,
         follow_unread: FollowDao::count_followers_after(pool, uid, follow_read_time).await?,
         reply_unread: comment::count_received_replies_after(pool, uid, reply_read_time).await?,
+        mention_unread: mention::count_unread_after(pool, uid, mention_read_time).await?,
         like_read_time,
         follow_read_time,
         reply_read_time,
+        mention_read_time,
     })
 }
 
