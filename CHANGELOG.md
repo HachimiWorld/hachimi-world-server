@@ -4,6 +4,8 @@
 
 ### New
 
+- Website 60-second preview playback tracking (`PlayChannel::WebPreview`)
+  - `/song/preview_play` (POST, public): records an effective 60-second website preview play for a visible public song (`song_id`, optional closed `referrer_kind`: `search` | `bilibili` | `social` | `direct` | `other`; unknown/unrecognized values normalize to `other`, omitted leaves `source_extra` null, raw URLs are never stored). Writes `song_plays` as `web_preview.song_page`, deduplicates per IP + song for 5 minutes in an isolated `web_preview` cooldown scope without touching App's `dau_anonymous` HLL, returns `{ recorded }`, and exports `web_preview_plays_total` (`outcome`, `referrer_kind`)
 - Async machine content checks for song publishing (`/publish/publish`), song edits (`/publish/modify`), and pending review edits (`/publish/review/modify`):
   - Adds 3 subjects: `song.metadata` (title, subtitle, description, tags, credits, links, free-text origins), `song.lyrics`, and `song.cover` (image). **Rolling deploy note**: as long as `content_check.policy_dir` defines `defaults.text` and `defaults.image`, roll out the new server binary *first* (new instances will use the defaults for the 3 new subjects) and only add per-subject entries such as `subjects.song.lyrics` *after* all older instances are retired, because older instances reject unknown subjects in `decision.yaml` on startup.
   - Check state is stored directly on `song_publishing_review` (`revision`, `check_status`, `check_data`). Submissions save immediately as `STATUS_PENDING` and are checked in the background via `Notify` wakeups, polling fallback, and `RedLock`. Flagged or failed checks stay in the manual review queue and never expose `blocked_by` or check status to ordinary authors.
