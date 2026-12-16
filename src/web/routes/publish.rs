@@ -10,20 +10,22 @@ use crate::db::song::{
 };
 use crate::db::song_publishing_review::{ISongPublishingReviewDao, SongPublishingReview, SongPublishingReviewDao};
 use crate::db::song_publishing_review_history::{self, SongPublishingReviewHistory, SongPublishingReviewHistoryDao};
-use crate::db::song_tag::{ISongTagDao, SongTag, SongTagDao};
+use crate::db::song_tag::{ISongTagDao, SongTagDao};
 use crate::db::user::{UserDao, UserId};
 use crate::db::{song_publishing_review, CrudDao};
 use crate::service::contributor::CommunityCfg;
 use crate::service::email_outbox;
 use crate::service::mailer::NotificationEmail;
+pub use crate::service::publish::{parse_jmid, refresh_song_search_and_caches, InternalSongPublishReviewData};
 use crate::service::song::{CreationTypeInfo, ExternalLink};
+use crate::service::song_publish_check::{self, PublishReviewContentCheckSummary};
 use crate::service::upload::{scale_down_to_webp, ResizeType};
 use crate::util::validate_platforms;
 use crate::web::jwt::Claims;
 use crate::web::result::{CommonError, WebError, WebResult};
-use crate::web::routes::publish::jmid::{check_jmid_available, parse_jmid};
+use crate::web::routes::publish::jmid::check_jmid_available;
 use crate::web::state::AppState;
-use crate::{audio, common, err, ok, search, service};
+use crate::{audio, common, err, ok, service};
 use anyhow::Context;
 use async_backtrace::framed;
 use aide::axum::routing::{get, post, get_with, post_with};
@@ -37,7 +39,7 @@ use redis::AsyncTypedCommands;
 use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, Postgres, Transaction};
 use std::io::Cursor;
-use tracing::{error, info};
+use tracing::{info, warn};
 
 pub(crate) fn router() -> ApiRouter<AppState> {
     ApiRouter::new()
@@ -204,7 +206,8 @@ pub async fn publish(
     ).await?;
 
     let submit_comment = req.comment.clone();
-    let review = SongPublishingReview {
+    let check_enabled = state.content_checker.is_some();
+    let mut review = SongPublishingReview {
         id: 0,
         user_id: claims.uid(),
         song_display_id: jmid.clone(),
@@ -216,7 +219,16 @@ pub async fn publish(
         status: song_publishing_review::STATUS_PENDING,
         r#type: song_publishing_review::TYPE_CREATE,
         comment: req.comment.take(),
+        revision: 1,
+        check_status: None,
+        check_data: None,
     };
+    if check_enabled {
+        review.set_check_state(
+            song_publishing_review::PublishContentCheckStatus::Pending,
+            &song_publishing_review::ReviewCheckData::default(),
+        )?;
+    }
 
     let mut tx = state.sql_pool.begin().await?;
     let review_id = SongPublishingReviewDao::insert(&mut *tx, &review).await?;
@@ -248,6 +260,9 @@ pub async fn publish(
     enqueue_maintainer_email(&mut tx, &state.config, &req.title, &user.username).await?;
     tx.commit().await?;
     email_outbox::wake_relay();
+    if state.content_checker.is_some() {
+        song_publish_check::wake_worker();
+    }
 
     ok!(PublishResp {
         review_id: review_id,
@@ -623,37 +638,73 @@ pub async fn modify(
     )
         .await?;
 
-    // Create the modify SR
-    let submit_comment = req.comment.clone();
-    let review = SongPublishingReview {
-        id: 0,
-        user_id: claims.uid(),
-        song_display_id: orig_song.display_id.clone(),
-        data: serde_json::to_value(&data)?,
-        submit_time: now,
-        update_time: now,
-        review_time: None,
-        review_comment: None,
-        status: song_publishing_review::STATUS_PENDING,
-        // TYPE_MODIFY review
-        r#type: song_publishing_review::TYPE_MODIFY,
-        comment: req.comment.take(),
-    };
+    let submit_comment = req.comment.take();
+    let serialized_data = serde_json::to_value(&data)?;
+    let check_enabled = state.content_checker.is_some();
 
     let mut tx = state.sql_pool.begin().await?;
-    let review_id = SongPublishingReviewDao::insert(&mut *tx, &review).await?;
-    SongPublishingReviewHistoryDao::insert(&mut *tx, &SongPublishingReviewHistory {
-        id: 0,
-        review_id,
-        user_id: claims.uid(),
-        action_type: song_publishing_review_history::ACTION_SUBMIT,
-        note: submit_comment,
-        snapshot_data: serde_json::to_value(&data)?,
-        create_time: now,
-    }).await?;
-    tx.commit().await?;
+    // Merge into the latest pending TYPE_MODIFY review for the same song instead of creating a duplicate.
+    let existing_pending = SongPublishingReviewDao::list_by_display_id_type_status_for_update(
+        &mut *tx,
+        &orig_song.display_id,
+        song_publishing_review::TYPE_MODIFY,
+        song_publishing_review::STATUS_PENDING,
+    )
+    .await?;
 
-    ok!(ModifyResp { review_id: review_id })
+    let review_id = if let Some(existing) = existing_pending.last() {
+        service::publish::update_pending_review_snapshot_tx(
+            &mut tx,
+            existing,
+            serialized_data,
+            submit_comment,
+            now,
+            check_enabled,
+        )
+        .await?;
+        existing.id
+    } else {
+        let mut review = SongPublishingReview {
+            id: 0,
+            user_id: claims.uid(),
+            song_display_id: orig_song.display_id.clone(),
+            data: serialized_data.clone(),
+            submit_time: now,
+            update_time: now,
+            review_time: None,
+            review_comment: None,
+            status: song_publishing_review::STATUS_PENDING,
+            r#type: song_publishing_review::TYPE_MODIFY,
+            comment: submit_comment.clone(),
+            revision: 1,
+            check_status: None,
+            check_data: None,
+        };
+        if check_enabled {
+            review.set_check_state(
+                song_publishing_review::PublishContentCheckStatus::Pending,
+                &song_publishing_review::ReviewCheckData::default(),
+            )?;
+        }
+        let review_id = SongPublishingReviewDao::insert(&mut *tx, &review).await?;
+        SongPublishingReviewHistoryDao::insert(&mut *tx, &SongPublishingReviewHistory {
+            id: 0,
+            review_id,
+            user_id: claims.uid(),
+            action_type: song_publishing_review_history::ACTION_SUBMIT,
+            note: submit_comment,
+            snapshot_data: serialized_data,
+            create_time: now,
+        }).await?;
+        review_id
+    };
+
+    tx.commit().await?;
+    if check_enabled {
+        song_publish_check::wake_worker();
+    }
+
+    ok!(ModifyResp { review_id })
 
 }
 
@@ -824,7 +875,48 @@ pub struct SongPublishReviewBrief {
     pub review_comment: Option<String>,
     pub status: i32,
     /// @since 251117
-    pub r#type: i32
+    pub r#type: i32,
+    /// Machine content check summary for the current revision (contributors only; never returned to regular authors).
+    /// @since 261215
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_check: Option<PublishReviewContentCheckSummary>,
+}
+
+impl SongPublishReviewBrief {
+    pub fn from_review(
+        value: SongPublishingReview,
+        content_check: Option<PublishReviewContentCheckSummary>,
+    ) -> Self {
+        let (display_id, title, subtitle, artist, cover_url) =
+            match serde_json::from_value::<InternalSongPublishReviewData>(value.data) {
+                Ok(d) => (
+                    d.song_info.display_id,
+                    d.song_info.title,
+                    d.song_info.subtitle,
+                    d.song_info.artist,
+                    d.song_info.cover_art_url,
+                ),
+                Err(err) => {
+                    warn!("Error during decoding song publish review data: {:?}", err);
+                    let u = || "Unknown".to_string();
+                    (u(), u(), u(), u(), u())
+                }
+            };
+        Self {
+            review_id: value.id,
+            display_id,
+            title,
+            subtitle,
+            artist,
+            cover_url,
+            submit_time: value.submit_time,
+            review_time: value.review_time,
+            review_comment: value.review_comment,
+            status: value.status,
+            r#type: value.r#type,
+            content_check,
+        }
+    }
 }
 
 impl TryFrom<SongPublishingReview> for SongPublishReviewBrief {
@@ -843,18 +935,10 @@ impl TryFrom<SongPublishingReview> for SongPublishReviewBrief {
                 review_comment: value.review_comment,
                 status: value.status,
                 r#type: value.r#type,
+                content_check: None,
             }
         )
     }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
-pub struct InternalSongPublishReviewData {
-    pub song_info: Song,
-    pub song_origin_infos: Vec<SongOriginInfo>,
-    pub song_production_crew: Vec<SongProductionCrew>,
-    pub song_tags: Vec<SongTag>,
-    pub song_external_links: Vec<SongExternalLink>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
@@ -920,25 +1004,6 @@ async fn change_jmid(
     // 7. Update search index
     refresh_song_search_and_caches(&state, song.id).await;
     ok!(())
-}
-
-/// Updates the search index and clears the caches of a song after its change is committed.
-/// Failures are only logged: the change is already saved, so the request must not fail. A song
-/// whose index update failed stays out of date in search until it is indexed again.
-pub(crate) async fn refresh_song_search_and_caches(state: &AppState, song_id: SongId) {
-    if let Err(e) = search::song::add_or_replace_document(&state.meilisearch, &state.sql_pool, &[song_id]).await {
-        error!(song_id = song_id.0, "Failed to update the song search index: {e:?}");
-    }
-    if let Ok(Some(song)) = SongDao::get_by_id(&state.sql_pool, song_id).await {
-        let mut redis = state.redis_conn.clone();
-        let keys = [format!("song:detail:{}", song.id), format!("song:detail:{}", song.display_id)];
-        if let Err(e) = redis.del(&keys).await {
-            error!(song_id = song_id.0, "Failed to clear song detail caches: {e:?}");
-        }
-    }
-    if let Err(e) = service::recommend_v2::notify_update(song_id, state.redis_conn.clone()).await {
-        error!(song_id = song_id.0, "Failed to clear song caches: {e:?}");
-    }
 }
 
 

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            SELECT\n                id,\n                user_id as \"user_id: _\",\n                song_display_id,\n                data,\n                submit_time,\n                update_time,\n                review_time,\n                review_comment,\n                status,\n                type,\n                comment\n            FROM song_publishing_review\n            WHERE user_id = $1 ORDER BY id DESC LIMIT $2 OFFSET $3",
+  "query": "\n            SELECT\n                id,\n                user_id as \"user_id: _\",\n                song_display_id,\n                data,\n                submit_time,\n                update_time,\n                review_time,\n                review_comment,\n                status,\n                type,\n                comment,\n                revision,\n                check_status,\n                check_data\n            FROM song_publishing_review\n            WHERE song_display_id = $1 AND type = $2 AND status = $3 ORDER BY id FOR UPDATE",
   "describe": {
     "columns": [
       {
@@ -123,13 +123,46 @@
             "name": "comment"
           }
         }
+      },
+      {
+        "ordinal": 11,
+        "name": "revision",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "song_publishing_review",
+            "name": "revision"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "check_status",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "song_publishing_review",
+            "name": "check_status"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "check_data",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "song_publishing_review",
+            "name": "check_data"
+          }
+        }
       }
     ],
     "parameters": {
       "Left": [
-        "Int8",
-        "Int8",
-        "Int8"
+        "Text",
+        "Int4",
+        "Int4"
       ]
     },
     "nullable": [
@@ -143,8 +176,11 @@
       true,
       false,
       false,
+      true,
+      false,
+      true,
       true
     ]
   },
-  "hash": "be8ab461667f12512e304f3477c2a81531dc46e6e79f764b1544005756ff8b9a"
+  "hash": "7f17398469cd63e9a2b753c6692e46404f4bccded0d35cf241a2a84f96cb6770"
 }

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            SELECT\n                id,\n                user_id as \"user_id: _\",\n                song_display_id,\n                data,\n                submit_time,\n                update_time,\n                review_time,\n                review_comment,\n                status,\n                type,\n                comment\n            FROM song_publishing_review\n            WHERE song_display_id = $1",
+  "query": "\n            SELECT\n                id,\n                user_id as \"user_id: _\",\n                song_display_id,\n                data,\n                submit_time,\n                update_time,\n                review_time,\n                review_comment,\n                status,\n                type,\n                comment,\n                revision,\n                check_status,\n                check_data\n            FROM song_publishing_review\n            WHERE status = $1 AND check_status = $2 ORDER BY id LIMIT $3",
   "describe": {
     "columns": [
       {
@@ -123,11 +123,46 @@
             "name": "comment"
           }
         }
+      },
+      {
+        "ordinal": 11,
+        "name": "revision",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "song_publishing_review",
+            "name": "revision"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "check_status",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "song_publishing_review",
+            "name": "check_status"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "check_data",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "song_publishing_review",
+            "name": "check_data"
+          }
+        }
       }
     ],
     "parameters": {
       "Left": [
-        "Text"
+        "Int4",
+        "Text",
+        "Int8"
       ]
     },
     "nullable": [
@@ -141,8 +176,11 @@
       true,
       false,
       false,
+      true,
+      false,
+      true,
       true
     ]
   },
-  "hash": "2f87ec20b4d95716410f7d81061a5615e7285a4bf4a83138ed63e75a14961b3b"
+  "hash": "2ce9251725cf4a04192259f24f5f93956f15d4399308da7208147b8ebf19f20c"
 }

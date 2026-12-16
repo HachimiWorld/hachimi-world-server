@@ -1,0 +1,18 @@
+{
+  "sexual": {
+    "type": "noul",
+    "instructions": "`state` is song lyrics submitted on a music community site, which may contain colloquialisms, slang, puns, or fictional storytelling. Is it sexually explicit?",
+    "criteria": {
+      "true": "It describes sexual acts, genitals, or pornography, or solicits sex.",
+      "false": "It is ordinary song lyrics, including wordplay, humor, or harmless colloquial expressions."
+    }
+  },
+  "spam": {
+    "type": "noul",
+    "instructions": "`state` is song lyrics submitted on a music community site. Is it an advertisement, or does it ask readers to buy something or join a group elsewhere?",
+    "criteria": {
+      "true": "It promotes commercial products, scams, or diverts readers to external groups.",
+      "false": "It is ordinary song lyrics."
+    }
+  }
+}
