@@ -1,5 +1,5 @@
 //! One-off migration binary: backfills derived JPEG song covers (`{key}.jpg`) in R2 for
-//! existing `songs` and pending `song_publishing_reviews` (`status = 0`).
+//! existing `songs` and pending `song_publishing_review` (`status = 0`).
 //!
 //! Dry run by default (also accepts `--dry-run`): checks R2 existence via `HeadObject` and prints
 //! what would be generated. Pass `--apply` to download missing primaries, transcode to baseline

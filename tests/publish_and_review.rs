@@ -859,3 +859,42 @@ fn next_jmid(jmid: &str) -> String {
     let (prefix, number) = jmid.rsplit_once('-').unwrap();
     format!("{prefix}-{:03}", number.parse::<u32>().unwrap() + 1)
 }
+
+#[tokio::test]
+async fn test_collect_song_cover_urls_includes_songs_and_pending_reviews() {
+    with_test_environment(|mut env| async move {
+        let uploader = with_new_random_test_user(&mut env).await;
+        let contributor = with_test_contributor_user(&mut env).await;
+        let uploader_token = uploader.token.access_token.clone();
+        let contributor_token = contributor.token.access_token.clone();
+
+        let approved = create_approved_song(&mut env, &uploader_token, &contributor_token, "Approved").await;
+        let approved_song = SongDao::get_by_display_id(&env.pool, &approved.jmid).await.unwrap().unwrap();
+
+        // Submit a second song (left pending) with a different cover dimensions/hash
+        env.api.set_token(uploader_token);
+        let mut pending_req = publish_template(&env).await;
+        let pending_img: UploadImageResp = env.api
+            .post_raw("/publish/upload_cover_image")
+            .multipart(Form::new().part("file", Part::bytes(generate_test_image(200, 160, ImageFormat::Png))))
+            .send().await.unwrap().parse_resp().await.unwrap();
+        let pending_cover_url: String = redis::AsyncCommands::get(
+            &mut env.redis,
+            format!("songs_upload:cover_temp:{}", pending_img.temp_id),
+        )
+        .await
+        .unwrap();
+        pending_req.cover_temp_id = pending_img.temp_id;
+        pending_req.jmid = None;
+        pending_req.title = "Pending".to_string();
+        let _pending_resp: PublishResp = env.api.post("/publish/publish", &pending_req).await.parse_resp().await.unwrap();
+
+        let urls = hachimi_world_server::mig::song_cover_jpeg_backfill::collect_song_cover_urls(&env.pool)
+            .await
+            .unwrap();
+        let unique: std::collections::HashSet<&str> = urls.iter().map(String::as_str).collect();
+        assert_eq!(unique.len(), urls.len(), "collect_song_cover_urls must deduplicate");
+        assert!(unique.contains(approved_song.cover_art_url.as_str()));
+        assert!(unique.contains(pending_cover_url.as_str()));
+    }).await
+}
