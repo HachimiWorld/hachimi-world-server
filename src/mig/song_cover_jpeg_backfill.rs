@@ -42,7 +42,7 @@ enum KeyOutcome {
     Failed(String),
 }
 
-/// Collects distinct cover URLs from `songs` and pending (`status = 0`) `song_publishing_reviews`.
+/// Collects distinct cover URLs from `songs` and pending (`status = 0`) `song_publishing_review`.
 pub async fn collect_song_cover_urls(pool: &PgPool) -> anyhow::Result<Vec<String>> {
     let song_urls: Vec<String> = sqlx::query_scalar(
         "SELECT DISTINCT cover_art_url FROM songs WHERE cover_art_url IS NOT NULL AND cover_art_url <> ''",
@@ -52,7 +52,7 @@ pub async fn collect_song_cover_urls(pool: &PgPool) -> anyhow::Result<Vec<String
 
     let review_urls: Vec<String> = sqlx::query_scalar(
         "SELECT DISTINCT data->'song_info'->>'cover_art_url'
-         FROM song_publishing_reviews
+         FROM song_publishing_review
          WHERE status = 0
            AND data->'song_info'->>'cover_art_url' IS NOT NULL
            AND data->'song_info'->>'cover_art_url' <> ''",
