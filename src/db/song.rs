@@ -716,6 +716,14 @@ impl<'e> SongDao {
             .await
     }
 
+    /// Loads a song row and locks it for the current transaction.
+    /// @since 261215
+    pub async fn get_by_id_for_update(executor: impl PgExecutor<'e>, id: SongId) -> sqlx::Result<Option<Song>> {
+        query_songs!("WHERE id = $1 FOR UPDATE", id as SongId)
+            .fetch_optional(executor)
+            .await
+    }
+
     /// Returns whether the song exists.
     /// @since 261008
     pub async fn set_hidden(executor: impl PgExecutor<'e>, id: SongId, hidden: bool) -> sqlx::Result<bool> {

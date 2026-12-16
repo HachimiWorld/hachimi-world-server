@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            SELECT\n                id,\n                user_id as \"user_id: _\",\n                song_display_id,\n                data,\n                submit_time,\n                update_time,\n                review_time,\n                review_comment,\n                status,\n                type,\n                comment\n            FROM song_publishing_review\n            WHERE id = $1",
+  "query": "\n            SELECT\n                id,\n                user_id as \"user_id: _\",\n                song_display_id,\n                data,\n                submit_time,\n                update_time,\n                review_time,\n                review_comment,\n                status,\n                type,\n                comment,\n                revision,\n                check_status,\n                check_data\n            FROM song_publishing_review\n            WHERE id = $1",
   "describe": {
     "columns": [
       {
@@ -123,6 +123,39 @@
             "name": "comment"
           }
         }
+      },
+      {
+        "ordinal": 11,
+        "name": "revision",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "song_publishing_review",
+            "name": "revision"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "check_status",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "song_publishing_review",
+            "name": "check_status"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "check_data",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "song_publishing_review",
+            "name": "check_data"
+          }
+        }
       }
     ],
     "parameters": {
@@ -141,8 +174,11 @@
       true,
       false,
       false,
+      true,
+      false,
+      true,
       true
     ]
   },
-  "hash": "389bbde9b7412ede16e2aaeeff3d8a9a92868ab2a3c64655e7f4e90e7be0ad3f"
+  "hash": "8e420900220301413a448217e2688c1e816c1feab0fcd2516ab93a4bb86bdc1b"
 }

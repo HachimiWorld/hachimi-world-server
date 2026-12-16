@@ -115,18 +115,9 @@ pub async fn check_jmid_available(
     Ok(!has_pending_prs)
 }
 
-pub fn parse_jmid(input: &str) -> Option<(&str, &str)> {
-    let regex = regex::Regex::new(r"^JM-([A-Z]{3,4})-?(\d{3})$").ok()?;
-    let captures = regex.captures(input)?;
-    Some((
-        captures.get(1)?.as_str(),
-        captures.get(2)?.as_str()
-    ))
-}
-
 #[cfg(test)]
 mod tests {
-    use crate::web::routes::publish::parse_jmid;
+    use crate::service::publish::parse_jmid;
 
     #[test]
     fn test_parse_jmid() {

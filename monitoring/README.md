@@ -86,3 +86,17 @@ unchecked.
 checks are off. The gauges are read from the database
 every 30 seconds by every replica, so they are the same everywhere: read them with `max`. The
 rechecks themselves are calls to TypeSafe and also count in the content check metrics.
+
+### Song publish checks
+
+Song publish/modify reviews are checked asynchronously by `service::song_publish_check` and never
+auto-approved when checks fail or time out.
+
+| Metric | Type | Labels |
+|---|---|---|
+| `song_publish_check_settled_total` | counter | `type` (`create`, `modify`), `outcome` (`passed`, `auto_approved`, `flagged`, `failed`, `skipped`) |
+| `song_publish_check_pending` | gauge | — |
+| `song_publish_check_oldest_pending_seconds` | gauge | — |
+
+The two gauges are read from the database by every replica (at most once per poll interval), so
+they report the same global value everywhere: aggregate them with `max`, not `sum`.

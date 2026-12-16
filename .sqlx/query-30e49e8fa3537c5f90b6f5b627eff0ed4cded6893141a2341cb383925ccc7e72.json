@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "INSERT INTO song_publishing_review (user_id, song_display_id, data, submit_time, update_time, review_time, review_comment, status, type, comment)\n                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)\n                RETURNING id",
+  "query": "INSERT INTO song_publishing_review (\n                user_id, song_display_id, data, submit_time, update_time, review_time,\n                review_comment, status, type, comment, revision, check_status, check_data\n            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)\n            RETURNING id",
   "describe": {
     "columns": [
       {
@@ -26,12 +26,15 @@
         "Text",
         "Int4",
         "Int4",
-        "Text"
+        "Text",
+        "Int4",
+        "Text",
+        "Jsonb"
       ]
     },
     "nullable": [
       false
     ]
   },
-  "hash": "120a4aee25863ddeefd72670d05b092f58445d8b7eef8cb915fd09f1966f1c32"
+  "hash": "30e49e8fa3537c5f90b6f5b627eff0ed4cded6893141a2341cb383925ccc7e72"
 }

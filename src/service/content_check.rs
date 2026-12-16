@@ -66,15 +66,30 @@ pub const SUBJECT_MOMENT_TEXT: &str = "moment.text";
 /// again with its moment, which waits for [crate::service::content_review]. Checked as an image.
 /// @since 261106
 pub const SUBJECT_MOMENT_IMAGE: &str = "moment.image";
+/// Song metadata (title, subtitle, description, tags, credits, links, origins) checked asynchronously.
+/// @since 261215
+pub const SUBJECT_SONG_METADATA: &str = "song.metadata";
+/// Song lyrics checked asynchronously when published or modified.
+/// @since 261215
+pub const SUBJECT_SONG_LYRICS: &str = "song.lyrics";
+/// Song cover image checked asynchronously when published or modified. Checked as an image.
+/// @since 261215
+pub const SUBJECT_SONG_COVER: &str = "song.cover";
 /// Every subject the server checks. A policy must cover exactly these.
 pub(crate) const SUBJECTS: &[&str] = &[
     SUBJECT_USERNAME, SUBJECT_BIO, SUBJECT_AVATAR,
     SUBJECT_PLAYLIST_NAME, SUBJECT_PLAYLIST_DESCRIPTION, SUBJECT_PLAYLIST_COVER,
     SUBJECT_SONG_COMMENT, SUBJECT_POST_COMMENT,
     SUBJECT_MOMENT_TEXT, SUBJECT_MOMENT_IMAGE, SUBJECT_MOMENT_COMMENT,
+    SUBJECT_SONG_METADATA, SUBJECT_SONG_LYRICS, SUBJECT_SONG_COVER,
 ];
 /// The subjects whose content is an image; the rest are text.
-const IMAGE_SUBJECTS: &[&str] = &[SUBJECT_AVATAR, SUBJECT_PLAYLIST_COVER, SUBJECT_MOMENT_IMAGE];
+const IMAGE_SUBJECTS: &[&str] = &[
+    SUBJECT_AVATAR,
+    SUBJECT_PLAYLIST_COVER,
+    SUBJECT_MOMENT_IMAGE,
+    SUBJECT_SONG_COVER,
+];
 /// Sent to TypeSafe at startup to try the policy; harmless under any policy.
 const PROBE_TEXT: &str = "哈基米";
 /// How many images of one subject a user may have checked in an hour. Each check costs tokens, and
