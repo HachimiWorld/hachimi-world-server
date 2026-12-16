@@ -3,9 +3,13 @@ use crate::db::song_tag::{ISongTagDao, SongTag, SongTagDao};
 use crate::db::CrudDao;
 use crate::db::user::UserId;
 use crate::service::song::PublicSongDetail;
+use crate::service::song_play::{
+    self, PlayActor, PlayChannel, PlayCooldown, PlaySourceSpec, RecordPlayOutcome,
+    RecordPlayParams,
+};
 use crate::service::tag_recommend;
 use crate::service::{recommend_v2, song, song_like};
-use crate::util::IsBlank;
+use crate::util::{self, IsBlank};
 use crate::web::extractors::XRealIP;
 use crate::web::jwt::{Claims, OptionalClaims};
 use crate::web::result::WebResult;
@@ -15,7 +19,7 @@ use crate::{err, ok, search};
 use async_backtrace::framed;
 use axum::extract::{DefaultBodyLimit, Query, State};
 use aide::axum::routing::{get, post, get_with, post_with};
-use crate::web::routes::since_experimental;
+use crate::web::routes::{since, since_experimental};
 use aide::axum::ApiRouter;
 use axum::Json;
 use chrono::{DateTime, TimeDelta, Utc};
@@ -37,6 +41,7 @@ pub fn router() -> ApiRouter<AppState> {
         .api_route("/detail", get(detail))
         .api_route("/detail_by_id", get(detail_by_id))
         .api_route("/page_by_user", get(page_by_user))
+        .api_route("/preview_play", post_with(preview_play, since("261216")))
         // Discovery
         .api_route("/search", get(search))
         .api_route("/recent_v2", get(recent_v2))
@@ -711,4 +716,236 @@ async fn tag_recommend_anonymous(
     ).await?;
 
     ok!(TagRecommendResp { result })
+}
+
+const WEB_PREVIEW_COOLDOWN_SECS: u64 = 300;
+const METRIC_WEB_PREVIEW_PLAYS_TOTAL: &str = "web_preview_plays_total";
+
+/// Closed low-cardinality referrer classification for website song previews.
+/// @since 261216
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ReferrerKind {
+    Search,
+    Bilibili,
+    Social,
+    Direct,
+    Other,
+}
+
+impl ReferrerKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Search => "search",
+            Self::Bilibili => "bilibili",
+            Self::Social => "social",
+            Self::Direct => "direct",
+            Self::Other => "other",
+        }
+    }
+
+    /// Normalizes a raw string into a bounded [ReferrerKind]. Empty/blank values yield `None`;
+    /// unrecognized values fall back to [ReferrerKind::Other] so raw URLs never persist or fail.
+    pub fn normalize(raw: &str) -> Option<Self> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        match trimmed.to_ascii_lowercase().as_str() {
+            "search" => Some(Self::Search),
+            "bilibili" => Some(Self::Bilibili),
+            "social" => Some(Self::Social),
+            "direct" => Some(Self::Direct),
+            "other" => Some(Self::Other),
+            _ => Some(Self::Other),
+        }
+    }
+}
+
+fn deserialize_optional_referrer_kind<'de, D>(
+    deserializer: D,
+) -> Result<Option<ReferrerKind>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = Option::<String>::deserialize(deserializer)?;
+    Ok(raw.as_deref().and_then(ReferrerKind::normalize))
+}
+
+/// Anti-corruption layer adapter turning `/song/preview_play` payloads into a
+/// validated [PlaySourceSpec] locked to [PlayChannel::WebPreview] and scene `"song_page"`.
+/// @since 261216
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WebPreviewPlaySource {
+    pub referrer_kind: Option<ReferrerKind>,
+}
+
+impl WebPreviewPlaySource {
+    pub fn from_request(referrer_kind: Option<ReferrerKind>) -> Self {
+        Self { referrer_kind }
+    }
+}
+
+impl PlaySourceSpec for WebPreviewPlaySource {
+    fn channel(&self) -> PlayChannel {
+        PlayChannel::WebPreview
+    }
+
+    fn scene(&self) -> &'static str {
+        "song_page"
+    }
+
+    fn extra(&self) -> Option<serde_json::Value> {
+        self.referrer_kind
+            .map(|kind| serde_json::json!({ "referrer_kind": kind }))
+    }
+}
+
+/// @since 261216
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct PreviewPlayReq {
+    pub song_id: SongId,
+    /// Optional low-cardinality referrer classification (`search`, `bilibili`, `social`, `direct`, `other`).
+    /// @since 261216
+    #[serde(default, deserialize_with = "deserialize_optional_referrer_kind")]
+    pub referrer_kind: Option<ReferrerKind>,
+}
+
+/// @since 261216
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct PreviewPlayResp {
+    /// `true` when recorded into `song_plays`; `false` when deduplicated within the 5-minute cooldown.
+    pub recorded: bool,
+}
+
+fn record_web_preview_metric(outcome: RecordPlayOutcome, referrer_kind: Option<ReferrerKind>) {
+    let outcome_label = match outcome {
+        RecordPlayOutcome::Recorded => "recorded",
+        RecordPlayOutcome::CooldownSkipped => "cooldown_skipped",
+    };
+    let referrer_label = referrer_kind.map(ReferrerKind::as_str).unwrap_or("none");
+    metrics::counter!(
+        METRIC_WEB_PREVIEW_PLAYS_TOTAL,
+        "outcome" => outcome_label,
+        "referrer_kind" => referrer_label,
+    )
+    .increment(1);
+}
+
+/// Records an effective website preview play for a public, visible song.
+/// Uses an isolated 5-minute IP+song cooldown and does not contribute to App `dau_anonymous`.
+/// @since 261216
+#[framed]
+async fn preview_play(
+    ip: XRealIP,
+    State(mut state): State<AppState>,
+    Json(req): Json<PreviewPlayReq>,
+) -> WebResult<PreviewPlayResp> {
+    if req.song_id.0 <= 0 {
+        err!("not_found", "Song not found");
+    }
+
+    let Some(song) = SongDao::get_by_id(&state.sql_pool, req.song_id).await? else {
+        err!("not_found", "Song not found");
+    };
+    if song.is_private || song.is_hidden {
+        err!("not_found", "Song not found");
+    }
+
+    let anonymous_uid = util::convert_ip_to_anonymous_uid(&ip.0)?;
+    let source = WebPreviewPlaySource::from_request(req.referrer_kind);
+    let cooldown = PlayCooldown::scoped(
+        "web_preview",
+        &anonymous_uid.to_string(),
+        req.song_id,
+        WEB_PREVIEW_COOLDOWN_SECS,
+    );
+
+    let outcome = song_play::record_play(
+        &mut state.redis_conn,
+        &state.sql_pool,
+        RecordPlayParams {
+            song_id: req.song_id,
+            actor: PlayActor::Anonymous(anonymous_uid),
+            source,
+            cooldown: Some(cooldown),
+            update_user_history: false,
+        },
+    )
+    .await?;
+
+    record_web_preview_metric(outcome, req.referrer_kind);
+
+    ok!(PreviewPlayResp {
+        recorded: outcome == RecordPlayOutcome::Recorded,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use metrics_exporter_prometheus::PrometheusBuilder;
+    use serde_json::json;
+
+    #[test]
+    fn web_preview_source_locks_channel_and_scene() {
+        let with_ref = WebPreviewPlaySource::from_request(Some(ReferrerKind::Bilibili));
+        assert_eq!(with_ref.channel(), PlayChannel::WebPreview);
+        assert_eq!(with_ref.scene(), "song_page");
+        assert_eq!(with_ref.source_type(), "web_preview.song_page");
+        assert_eq!(with_ref.extra(), Some(json!({ "referrer_kind": "bilibili" })));
+
+        let without_ref = WebPreviewPlaySource::from_request(None);
+        assert_eq!(without_ref.channel(), PlayChannel::WebPreview);
+        assert_eq!(without_ref.source_type(), "web_preview.song_page");
+        assert_eq!(without_ref.extra(), None);
+    }
+
+    #[test]
+    fn preview_play_req_normalizes_referrer_kind_and_drops_raw_urls() {
+        let omitted: PreviewPlayReq = serde_json::from_value(json!({ "song_id": 10 })).unwrap();
+        assert_eq!(omitted.song_id, SongId(10));
+        assert_eq!(omitted.referrer_kind, None);
+
+        let null_val: PreviewPlayReq =
+            serde_json::from_value(json!({ "song_id": 10, "referrer_kind": null })).unwrap();
+        assert_eq!(null_val.referrer_kind, None);
+
+        let blank_val: PreviewPlayReq =
+            serde_json::from_value(json!({ "song_id": 10, "referrer_kind": "   " })).unwrap();
+        assert_eq!(blank_val.referrer_kind, None);
+
+        for (raw, expected) in [
+            ("search", ReferrerKind::Search),
+            ("  SEARCH ", ReferrerKind::Search),
+            ("bilibili", ReferrerKind::Bilibili),
+            ("social", ReferrerKind::Social),
+            ("direct", ReferrerKind::Direct),
+            ("other", ReferrerKind::Other),
+            ("https://google.com/search?q=secret", ReferrerKind::Other),
+            ("unrecognized_future_source", ReferrerKind::Other),
+        ] {
+            let parsed: PreviewPlayReq =
+                serde_json::from_value(json!({ "song_id": 10, "referrer_kind": raw })).unwrap();
+            assert_eq!(parsed.referrer_kind, Some(expected), "raw={raw}");
+        }
+    }
+
+    #[test]
+    fn web_preview_metric_exports_closed_labels() {
+        let recorder = PrometheusBuilder::new().build_recorder();
+        metrics::with_local_recorder(&recorder, || {
+            record_web_preview_metric(RecordPlayOutcome::Recorded, Some(ReferrerKind::Search));
+            record_web_preview_metric(RecordPlayOutcome::CooldownSkipped, None);
+        });
+        let out = recorder.handle().render();
+        assert!(
+            out.contains(r#"web_preview_plays_total{outcome="recorded",referrer_kind="search"} 1"#),
+            "{out}"
+        );
+        assert!(
+            out.contains(r#"web_preview_plays_total{outcome="cooldown_skipped",referrer_kind="none"} 1"#),
+            "{out}"
+        );
+    }
 }

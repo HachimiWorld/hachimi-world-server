@@ -100,3 +100,13 @@ auto-approved when checks fail or time out.
 
 The two gauges are read from the database by every replica (at most once per poll interval), so
 they report the same global value everywhere: aggregate them with `max`, not `sum`.
+
+## Web preview play metrics
+
+| Metric | Type | Labels |
+|---|---|---|
+| `web_preview_plays_total` | counter | `outcome` (`recorded`, `cooldown_skipped`), `referrer_kind` (`search`, `bilibili`, `social`, `direct`, `other`, `none`) |
+
+Recorded by `POST /api/song/preview_play` (website `/song/*` 60-second preview player). Valid plays
+are written to `song_plays` as `web_preview.song_page` with an isolated 5-minute IP+song cooldown,
+and intentionally do not update App's `daily_active_anonymous_user` (`dau_anonymous:hll`) gauge.
