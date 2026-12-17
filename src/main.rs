@@ -199,6 +199,8 @@ struct S3Config {
     pub public_domain: String,
     pub access_key_id: String,
     pub access_key_secret: String,
+    #[serde(default)]
+    pub force_path_style: bool,
 }
 
 async fn get_file_host(config: Config) -> anyhow::Result<impl FileHost> {
@@ -207,6 +209,7 @@ async fn get_file_host(config: Config) -> anyhow::Result<impl FileHost> {
     // Configure the client
     let config = s3::Config::builder()
         .endpoint_url(cfg.endpoint_url)
+        .force_path_style(cfg.force_path_style)
         .credentials_provider(aws_sdk_s3::config::Credentials::new(
             cfg.access_key_id,
             cfg.access_key_secret,
