@@ -1,0 +1,824 @@
+{
+  "uid": "hachimi-world-growth",
+  "title": "Hachimi World · Growth",
+  "description": "Long-term DAU/WAU/MAU, retention, stickiness, content growth, and client platform/version distribution (PostgreSQL). Source: monitoring/dashboards/hachimi-world-growth.json.",
+  "tags": [
+    "hachimi-world",
+    "growth"
+  ],
+  "timezone": "browser",
+  "editable": true,
+  "graphTooltip": 1,
+  "refresh": "5m",
+  "time": {
+    "from": "now-90d",
+    "to": "now"
+  },
+  "schemaVersion": 39,
+  "version": 1,
+  "templating": {
+    "list": [
+      {
+        "name": "pg_datasource",
+        "label": "PostgreSQL",
+        "type": "datasource",
+        "query": "grafana-postgresql-datasource",
+        "current": {},
+        "hide": 0,
+        "refresh": 1,
+        "regex": "",
+        "options": []
+      }
+    ]
+  },
+  "annotations": {
+    "list": []
+  },
+  "links": [
+    {
+      "title": "Service (Prometheus)",
+      "type": "link",
+      "url": "/d/hachimi-world-service",
+      "icon": "dashboard",
+      "keepTime": false,
+      "includeVars": false,
+      "targetBlank": false
+    },
+    {
+      "title": "Content check",
+      "type": "link",
+      "url": "/d/hachimi-content-check",
+      "icon": "dashboard",
+      "keepTime": false,
+      "includeVars": false,
+      "targetBlank": false
+    }
+  ],
+  "panels": [
+    {
+      "id": 1,
+      "type": "row",
+      "title": "Totals",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Users",
+      "description": "Total registered users",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "${pg_datasource}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 1,
+        "w": 4,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "${pg_datasource}"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT COUNT(*) AS users FROM users"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        },
+        "orientation": "auto",
+        "textMode": "auto",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto"
+      }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Songs",
+      "description": "Total songs",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "${pg_datasource}"
+      },
+      "gridPos": {
+        "x": 4,
+        "y": 1,
+        "w": 5,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "${pg_datasource}"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT COUNT(*) AS songs FROM songs"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        },
+        "orientation": "auto",
+        "textMode": "auto",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto"
+      }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Comments",
+      "description": "Total comments",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "${pg_datasource}"
+      },
+      "gridPos": {
+        "x": 9,
+        "y": 1,
+        "w": 5,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "${pg_datasource}"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT COUNT(*) AS comments FROM comments"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        },
+        "orientation": "auto",
+        "textMode": "auto",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto"
+      }
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "Moments",
+      "description": "Total moments",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "${pg_datasource}"
+      },
+      "gridPos": {
+        "x": 14,
+        "y": 1,
+        "w": 5,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "${pg_datasource}"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT COUNT(*) AS moments FROM moments"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        },
+        "orientation": "auto",
+        "textMode": "auto",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto"
+      }
+    },
+    {
+      "id": 6,
+      "type": "stat",
+      "title": "Plays",
+      "description": "Total song plays",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "${pg_datasource}"
+      },
+      "gridPos": {
+        "x": 19,
+        "y": 1,
+        "w": 5,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "${pg_datasource}"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT COUNT(*) AS plays FROM song_plays"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        },
+        "orientation": "auto",
+        "textMode": "auto",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto"
+      }
+    },
+    {
+      "id": 7,
+      "type": "row",
+      "title": "Active Users & Retention (Asia/Shanghai)",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 5,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Daily Active Users (Persisted)",
+      "description": "Daily signed-in Active DAU, signed-in Play DAU, and Guest Play DAU from daily_metrics.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "${pg_datasource}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 6,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "${pg_datasource}"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT\n  metric_date::timestamp AS time,\n  dau AS \"Active DAU\",\n  play_dau AS \"Play DAU\",\n  anonymous_play_dau AS \"Guest Play DAU\"\nFROM daily_metrics\nWHERE metric_date BETWEEN $__timeFrom()::date AND $__timeTo()::date\nORDER BY metric_date"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "spanNulls": false,
+            "showPoints": "auto"
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        }
+      }
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Rolling DAU / WAU / MAU",
+      "description": "Exact signed-in DAU, 7-day rolling WAU, and 30-day rolling MAU computed from user_daily_activity.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "${pg_datasource}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 6,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "${pg_datasource}"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT\n  d.metric_date::timestamp AS time,\n  d.dau AS \"DAU\",\n  (SELECT COUNT(DISTINCT user_id) FROM user_daily_activity\n   WHERE activity_date BETWEEN d.metric_date - 6 AND d.metric_date) AS \"WAU\",\n  (SELECT COUNT(DISTINCT user_id) FROM user_daily_activity\n   WHERE activity_date BETWEEN d.metric_date - 29 AND d.metric_date) AS \"MAU\"\nFROM daily_metrics d\nWHERE d.metric_date BETWEEN $__timeFrom()::date AND $__timeTo()::date\nORDER BY d.metric_date"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "spanNulls": false,
+            "showPoints": "auto"
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        }
+      }
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "D1 & D7 Active User Retention",
+      "description": "Fraction of signed-in users active on day D who returned on day D+1 (D1) or day D+7 (D7).",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "${pg_datasource}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 14,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "${pg_datasource}"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "WITH cohorts AS (\n  SELECT activity_date, user_id\n  FROM user_daily_activity\n  WHERE activity_date BETWEEN $__timeFrom()::date AND ($__timeTo()::date + 7)\n),\ndaily AS (\n  SELECT\n    c.activity_date,\n    COUNT(DISTINCT c.user_id) AS base_users,\n    COUNT(DISTINCT d1.user_id) AS retained_d1,\n    COUNT(DISTINCT d7.user_id) AS retained_d7\n  FROM cohorts c\n  LEFT JOIN cohorts d1 ON d1.user_id = c.user_id AND d1.activity_date = c.activity_date + 1\n  LEFT JOIN cohorts d7 ON d7.user_id = c.user_id AND d7.activity_date = c.activity_date + 7\n  WHERE c.activity_date BETWEEN $__timeFrom()::date AND $__timeTo()::date\n  GROUP BY c.activity_date\n)\nSELECT\n  activity_date::timestamp AS time,\n  CASE WHEN base_users > 0 AND activity_date <= CURRENT_DATE - 1\n       THEN retained_d1::float / base_users ELSE NULL END AS \"D1 Retention\",\n  CASE WHEN base_users > 0 AND activity_date <= CURRENT_DATE - 7\n       THEN retained_d7::float / base_users ELSE NULL END AS \"D7 Retention\"\nFROM daily\nORDER BY activity_date"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "spanNulls": false,
+            "showPoints": "auto"
+          },
+          "min": 0,
+          "max": 1
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        }
+      }
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "DAU / MAU Stickiness",
+      "description": "Daily stickiness ratio (DAU / 30-day rolling MAU).",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "${pg_datasource}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 14,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "${pg_datasource}"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT\n  d.metric_date::timestamp AS time,\n  CASE WHEN m.mau > 0 THEN d.dau::float / m.mau ELSE NULL END AS \"DAU / MAU\"\nFROM daily_metrics d\nCROSS JOIN LATERAL (\n  SELECT COUNT(DISTINCT user_id) AS mau\n  FROM user_daily_activity\n  WHERE activity_date BETWEEN d.metric_date - 29 AND d.metric_date\n) m\nWHERE d.metric_date BETWEEN $__timeFrom()::date AND $__timeTo()::date\nORDER BY d.metric_date"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "spanNulls": false,
+            "showPoints": "auto"
+          },
+          "min": 0,
+          "max": 1
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        }
+      }
+    },
+    {
+      "id": 12,
+      "type": "row",
+      "title": "Content Growth & Client Distribution",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 22,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "Daily New Users & Content",
+      "description": "Daily registrations, uploaded songs, comments, and moments from daily_metrics.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "${pg_datasource}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 23,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "${pg_datasource}"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT\n  metric_date::timestamp AS time,\n  new_users AS \"New Users\",\n  new_songs AS \"New Songs\",\n  new_comments AS \"New Comments\",\n  new_moments AS \"New Moments\"\nFROM daily_metrics\nWHERE metric_date BETWEEN $__timeFrom()::date AND $__timeTo()::date\nORDER BY metric_date"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "spanNulls": false,
+            "showPoints": "auto"
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        }
+      }
+    },
+    {
+      "id": 14,
+      "type": "timeseries",
+      "title": "Daily Total Plays",
+      "description": "Total song_plays rows per Asia/Shanghai natural date from daily_metrics.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "${pg_datasource}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 23,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "${pg_datasource}"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT\n  metric_date::timestamp AS time,\n  total_plays AS \"Total Plays\"\nFROM daily_metrics\nWHERE metric_date BETWEEN $__timeFrom()::date AND $__timeTo()::date\nORDER BY metric_date"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "spanNulls": false,
+            "showPoints": "auto"
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        }
+      }
+    },
+    {
+      "id": 15,
+      "type": "table",
+      "title": "Platform Breakdown (Latest Day)",
+      "description": "Mutually-exclusive first-seen platform breakdown from the latest rolled-up daily_metrics row.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "${pg_datasource}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 31,
+        "w": 12,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "${pg_datasource}"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT kv.key AS platform, kv.value::bigint AS users\nFROM daily_metrics, jsonb_each_text(platform_breakdown) AS kv\nWHERE metric_date = (SELECT MAX(metric_date) FROM daily_metrics)\nORDER BY users DESC"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        }
+      }
+    },
+    {
+      "id": 16,
+      "type": "table",
+      "title": "Client Version Breakdown (Latest Day)",
+      "description": "Normalized <platform>/<major.minor> client version distribution from the latest rolled-up daily_metrics row.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "${pg_datasource}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 31,
+        "w": 12,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "${pg_datasource}"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT kv.key AS client_version, kv.value::bigint AS users\nFROM daily_metrics, jsonb_each_text(version_breakdown) AS kv\nWHERE metric_date = (SELECT MAX(metric_date) FROM daily_metrics)\nORDER BY users DESC"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        }
+      }
+    }
+  ]
+}

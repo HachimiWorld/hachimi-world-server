@@ -27,6 +27,7 @@ pub mod comment;
 pub mod moment;
 pub mod feed;
 pub mod origin;
+pub mod recommend;
 
 use crate::web::state::AppState;
 use aide::axum::ApiRouter;
@@ -105,6 +106,7 @@ fn api_router() -> ApiRouter<AppState> {
         .nest("/moment", module("moment", moment::router()))
         .nest("/feed", module("feed", feed::router()))
         .nest("/origin", module("origin", origin::router()))
+        .nest("/recommend", module("recommend", recommend::router()))
 }
 #[cfg(test)]
 mod tests {

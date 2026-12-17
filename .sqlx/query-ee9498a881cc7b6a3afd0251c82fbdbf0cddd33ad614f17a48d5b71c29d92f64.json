@@ -1,0 +1,76 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT\n                s.id AS \"song_id: SongId\",\n                s.uploader_uid AS \"uploader_uid: UserId\",\n                s.release_time,\n                s.create_time,\n                COALESCE(u.follower_count, 0) AS \"follower_count!\",\n                (u.avatar_url IS NOT NULL AND btrim(u.avatar_url) <> '') AS \"has_avatar!\"\n            FROM songs s\n            JOIN users u ON u.id = s.uploader_uid\n            WHERE NOT s.is_private\n              AND NOT s.is_hidden\n              AND NOT u.is_banned\n            ORDER BY s.uploader_uid ASC, s.release_time DESC, s.id DESC\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "song_id: SongId",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "songs",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "uploader_uid: UserId",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "songs",
+            "name": "uploader_uid"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "release_time",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "songs",
+            "name": "release_time"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "create_time",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "songs",
+            "name": "create_time"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "follower_count!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "has_avatar!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "ee9498a881cc7b6a3afd0251c82fbdbf0cddd33ad614f17a48d5b71c29d92f64"
+}

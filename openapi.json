@@ -11974,6 +11974,92 @@
           }
         }
       }
+    },
+    "/recommend/creators": {
+      "get": {
+        "tags": [
+          "recommend"
+        ],
+        "description": "@since 261216",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "description": "Number of creators to return (1..=30, default 8).",
+            "schema": {
+              "description": "Number of creators to return (1..=30, default 8).",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            },
+            "style": "form"
+          },
+          {
+            "in": "query",
+            "name": "seed",
+            "description": "Optional client-chosen refresh seed (e.g. in-place \"换一批\" rotation), at most 64 bytes.",
+            "schema": {
+              "description": "Optional client-chosen refresh seed (e.g. in-place \"换一批\" rotation), at most 64 bytes.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "style": "form"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/RecommendCreatorsResp"
+                        },
+                        "ok": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "ok",
+                        "data"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/CommonError"
+                        },
+                        "ok": {
+                          "const": false
+                        }
+                      },
+                      "required": [
+                        "ok",
+                        "data"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "text/plain; charset=utf-8": {}
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -17558,6 +17644,49 @@
           "songs"
         ]
       },
+      "RecommendCreatorsReq": {
+        "description": "@since 261216",
+        "type": "object",
+        "properties": {
+          "limit": {
+            "description": "Number of creators to return (1..=30, default 8).",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "seed": {
+            "description": "Optional client-chosen refresh seed (e.g. in-place \"换一批\" rotation), at most 64 bytes.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "RecommendCreatorsResp": {
+        "description": "@since 261216",
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RecommendedCreatorItem"
+            }
+          }
+        },
+        "required": [
+          "items"
+        ]
+      },
+      "RecommendReason": {
+        "description": "Optional low-cardinality display badge emitted by a strategy.\n\n Only emitted when meaningful to the UI (e.g. `newcomer` for first upload within 30 days);\n clients must treat unknown future values gracefully.\n\n @since 261216",
+        "type": "string",
+        "enum": [
+          "newcomer"
+        ]
+      },
       "RecommendResp": {
         "type": "object",
         "properties": {
@@ -17569,6 +17698,48 @@
           }
         },
         "required": [
+          "songs"
+        ]
+      },
+      "RecommendedCreatorItem": {
+        "description": "One recommended creator with their profile, total public song count, and 1–3 representative songs.\n\n @since 261216",
+        "type": "object",
+        "properties": {
+          "public_song_count": {
+            "description": "Total number of public, non-hidden songs uploaded by this creator.",
+            "type": "integer",
+            "format": "int64"
+          },
+          "reason": {
+            "description": "Optional low-cardinality badge (currently `newcomer` for first upload within 30 days).",
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RecommendReason"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "songs": {
+            "description": "Up to 3 representative songs, with `lyrics` and `audio_url` cleared for compact payloads.",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PublicSongDetail"
+            }
+          },
+          "user": {
+            "description": "Public creator profile. `is_following` is `Some(bool)` when authenticated, `None` for guests.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/PublicUserProfile"
+              }
+            ]
+          }
+        },
+        "required": [
+          "user",
+          "public_song_count",
           "songs"
         ]
       },

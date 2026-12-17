@@ -5,7 +5,8 @@ exports them: a change to a metric should change its dashboard and alerts in the
 
 | File | What |
 |---|---|
-| `dashboards/hachimi-world.json` | Server overview: PostgreSQL totals & persisted DAU/WAU/MAU/platform/version trends, live DAU & platform gauges, HTTP QPS/latency/5xx/4xx/business errors, processing & DB histograms, web preview plays, and container CPU/RSS |
+| `dashboards/hachimi-world-growth.json` | Growth & retention (PostgreSQL, default 90d): totals, persisted DAU/WAU/MAU, D1/D7 retention, DAU/MAU stickiness, daily new users/content/plays, and platform/version breakdowns |
+| `dashboards/hachimi-world-service.json` | Real-time service health (Prometheus, default 24h): live DAU & platform gauges, HTTP QPS/latency/5xx/4xx/business errors, processing & DB histograms, web preview plays, and container CPU/RSS |
 | `dashboards/content-check.json` | Content check: policy in use, outcomes, block and error rates, TypeSafe response time, blocks by question, tokens and cost; content held back for a recheck |
 | `alerts/content-check.yaml` | Content check alerts: checks failing, blocking a lot, slow; content waiting long for its recheck, or published unchecked |
 

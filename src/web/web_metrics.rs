@@ -110,6 +110,11 @@ fn prometheus_builder() -> PrometheusBuilder {
             DB_QUERY_SECONDS,
         )
         .unwrap()
+        .set_buckets_for_metric(
+            Matcher::Full("creator_recommend_pool_build_duration_seconds".to_string()),
+            DB_QUERY_SECONDS,
+        )
+        .unwrap()
 }
 
 /// Ensures business error codes used as Prometheus labels are strictly bounded snake_case tokens.
@@ -227,6 +232,7 @@ mod tests {
             "song_cover_prepare_duration_secs",
             "recommend_get_from_db_duration_seconds",
             "recommend_random_get_from_db_duration_seconds",
+            "creator_recommend_pool_build_duration_seconds",
         ];
         let recorder = prometheus_builder().build_recorder();
         metrics::with_local_recorder(&recorder, || {
