@@ -22,6 +22,16 @@ pub trait FileHost: Send + Sync {
     /// Returns whether an object exists at `key`.
     /// @since 261216
     async fn exists(&self, key: &str) -> anyhow::Result<bool>;
+    /// Copies an object within the same bucket while replacing its metadata
+    /// (`MetadataDirective::Replace`), e.g. to publish VRChat fixed-slot R2 covers.
+    /// @since 261217
+    async fn copy_with_metadata(
+        &self,
+        source_key: &str,
+        dest_key: &str,
+        content_type: &str,
+        cache_control: &str,
+    ) -> anyhow::Result<()>;
 }
 
 pub struct S3FileHost {
@@ -134,6 +144,27 @@ impl FileHost for S3FileHost {
             }
             Err(e) => Err(e).with_context(|| format!("Failed to head {}", key)),
         }
+    }
+
+    async fn copy_with_metadata(
+        &self,
+        source_key: &str,
+        dest_key: &str,
+        content_type: &str,
+        cache_control: &str,
+    ) -> anyhow::Result<()> {
+        self.client
+            .copy_object()
+            .bucket(self.bucket_name.clone())
+            .copy_source(format!("/{}/{}", self.bucket_name, source_key))
+            .key(dest_key)
+            .metadata_directive(aws_sdk_s3::types::MetadataDirective::Replace)
+            .content_type(content_type)
+            .cache_control(cache_control)
+            .send()
+            .await
+            .with_context(|| format!("Failed to copy {} to {}", source_key, dest_key))?;
+        Ok(())
     }
 }
 

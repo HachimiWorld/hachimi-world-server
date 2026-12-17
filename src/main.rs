@@ -5,6 +5,7 @@ use app::service::{analytics, content_review, creator, email_change, email_outbo
 use app::service::analytics::DailySeenCache;
 use app::service::origin::config::OriginCfg;
 use app::service::origin::external::OriginExternalRuntime;
+use app::service::vrc::{VrcCfg, VrcRuntime};
 use app::service::sitemap::{self, SitemapCfg};
 use app::service::content_check::{self, ContentCheckCfg, ContentChecker};
 use app::file_hosting::{FileHost, S3FileHost};
@@ -61,6 +62,8 @@ async fn main() -> anyhow::Result<()> {
             let redis_conn = redis_conn?;
             let origin_cfg = OriginCfg::from_config(&config)?;
             let origin_external = Arc::new(OriginExternalRuntime::from_cfg(origin_cfg, redis_conn.clone())?);
+            let vrc_cfg = VrcCfg::from_config(&config)?;
+            let vrc = Arc::new(VrcRuntime::new(vrc_cfg));
             AppState {
                 redis_conn: redis_conn.clone(),
                 config: Arc::new(config),
@@ -72,6 +75,7 @@ async fn main() -> anyhow::Result<()> {
                 content_checker,
                 origin_external,
                 daily_seen_cache: Arc::new(DailySeenCache::new()),
+                vrc,
             }
         }
         _ = cancel_token.cancelled() => {

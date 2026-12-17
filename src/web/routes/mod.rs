@@ -28,6 +28,7 @@ pub mod moment;
 pub mod feed;
 pub mod origin;
 pub mod recommend;
+pub mod vrc;
 
 use crate::web::state::AppState;
 use aide::axum::ApiRouter;
