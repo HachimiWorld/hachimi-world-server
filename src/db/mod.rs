@@ -41,6 +41,7 @@ pub mod song_publishing_review_comment;
 pub mod song_publishing_review_history;
 pub mod version;
 pub mod creator;
+pub mod creator_recommend;
 pub mod post;
 pub mod user_play_history;
 pub mod user_connection_accounts;
