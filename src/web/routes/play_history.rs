@@ -132,6 +132,7 @@ enum AppPlayScene {
     HomeRecommend,
     HomeHotWeekly,
     HomeRecent,
+    HomeCreators,
     Category,
     Search,
     Playlist,
@@ -157,6 +158,7 @@ impl AppPlayScene {
             "home.recommend" => Self::HomeRecommend,
             "home.hot_weekly" => Self::HomeHotWeekly,
             "home.recent" => Self::HomeRecent,
+            "home.creators" => Self::HomeCreators,
             "category" => Self::Category,
             "search" => Self::Search,
             "playlist" => Self::Playlist,
@@ -184,6 +186,7 @@ impl AppPlayScene {
             Self::HomeRecommend => "home.recommend",
             Self::HomeHotWeekly => "home.hot_weekly",
             Self::HomeRecent => "home.recent",
+            Self::HomeCreators => "home.creators",
             Self::Category => "category",
             Self::Search => "search",
             Self::Playlist => "playlist",
@@ -247,7 +250,7 @@ fn sanitize_extra_for_scene(
         AppPlayScene::Category => {
             sanitized.tag_id = raw.tag_id.filter(|&id| id > 0);
         }
-        AppPlayScene::UserSpace => {
+        AppPlayScene::UserSpace | AppPlayScene::HomeCreators => {
             sanitized.profile_uid = raw.profile_uid.filter(|id| id.0 > 0);
         }
         AppPlayScene::Moment => {
@@ -380,6 +383,7 @@ mod tests {
             ("home.recommend", "app.home.recommend"),
             ("home.hot_weekly", "app.home.hot_weekly"),
             ("home.recent", "app.home.recent"),
+            ("home.creators", "app.home.creators"),
             ("category", "app.category"),
             ("search", "app.search"),
             ("playlist", "app.playlist"),

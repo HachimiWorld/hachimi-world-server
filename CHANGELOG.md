@@ -4,6 +4,9 @@
 
 ### New
 
+- Recommended creators discovery endpoint backed by an explicit-column read-only DAO, a strategy-agnostic hourly Redis derived snapshot (`CreatorCatalogSnapshot`), pluggable `CreatorRecommendStrategy`, and real-time ban/hidden filtering
+  - `/recommend/creators` (GET, optional login): `limit` (1..=30, default 8), `seed` (optional client refresh seed, up to 64 bytes). Admits every non-banned user with at least 1 public non-hidden song (`songs.uploader_uid`), excludes the signed-in viewer, gently downweights already-followed creators (0.65×), guarantees a first-screen slot for newcomers (first upload within 30 days, tagged `reason: "newcomer"`), and returns up to 3 representative songs per creator (`items`: `user`, `public_song_count`, `songs`, optional `reason`). Errors: `invalid_limit`, `invalid_seed`
+  - `/play_history/touch` and `/play_history/touch_anonymous` now also accept `source: "home.creators"` (with optional `source_extra.profile_uid`) to attribute plays originating from the Home creator strip
 - Daily active user (DAU) persistence and daily metrics rollup, aligned to `Asia/Shanghai` natural days
   - New tables `user_daily_activity` (per-user daily presence with `did_play`, closed `platform` set, and normalized `major.minor` `client_version` for `HachimiWorld-*` UAs) and `daily_metrics` (derived daily rollup of `dau`, `play_dau`, `anonymous_play_dau`, `new_users`, `total_plays`, `new_songs`, `new_comments`, `new_moments`, `platform_breakdown`, `version_breakdown`)
   - Signed-in activity is now tracked across all authenticated `/api/*` requests with L1 in-memory + L2 Redis deduplication (writing PostgreSQL before setting the Redis dedup marker) so each user writes to PostgreSQL at most once per day (plus one `did_play` upgrade on first play)

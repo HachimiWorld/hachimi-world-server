@@ -1,0 +1,33 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT\n                sl.song_id AS \"song_id: SongId\",\n                COUNT(*) AS \"count!\"\n            FROM song_likes sl\n            JOIN songs s ON s.id = sl.song_id\n            WHERE NOT s.is_private\n              AND NOT s.is_hidden\n            GROUP BY sl.song_id\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "song_id: SongId",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "song_likes",
+            "name": "song_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "count!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      null
+    ]
+  },
+  "hash": "37eec4ff1733dd8cf9706907efa6d0bfdb238698b27f2d75858d19b94383d409"
+}
