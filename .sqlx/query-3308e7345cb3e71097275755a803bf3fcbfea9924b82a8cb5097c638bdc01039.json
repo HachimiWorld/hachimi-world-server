@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT\n                LEAST(\n                    (SELECT MIN(create_time) FROM song_plays),\n                    (SELECT MIN(create_time) FROM users),\n                    (SELECT MIN(create_time) FROM songs),\n                    (SELECT MIN(create_time) FROM comments),\n                    (SELECT MIN(create_time) FROM moments)\n                ) AS min_time,\n                GREATEST(\n                    (SELECT MAX(create_time) FROM song_plays),\n                    (SELECT MAX(create_time) FROM users),\n                    (SELECT MAX(create_time) FROM songs),\n                    (SELECT MAX(create_time) FROM comments),\n                    (SELECT MAX(create_time) FROM moments)\n                ) AS max_time\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "min_time",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "max_time",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "3308e7345cb3e71097275755a803bf3fcbfea9924b82a8cb5097c638bdc01039"
+}

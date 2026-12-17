@@ -1,7 +1,8 @@
 extern crate hachimi_world_server as app;
 
 use app::config::Config;
-use app::service::{content_review, email_change, email_outbox, notification, song_publish_check};
+use app::service::{analytics, content_review, email_change, email_outbox, notification, song_publish_check};
+use app::service::analytics::DailySeenCache;
 use app::service::origin::config::OriginCfg;
 use app::service::origin::external::OriginExternalRuntime;
 use app::service::sitemap::{self, SitemapCfg};
@@ -32,10 +33,12 @@ static GLOBAL: Jemalloc = Jemalloc;
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     dotenv::dotenv().ok();
+    let env_filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
     let log_format = std::env::var("LOG_FORMAT").unwrap_or_else(|_| "json".to_string());
     match log_format.as_str() {
-        "json" => tracing_subscriber::fmt::fmt().json().init(),
-        _ => tracing_subscriber::fmt::init()
+        "json" => tracing_subscriber::fmt().with_env_filter(env_filter).json().init(),
+        _ => tracing_subscriber::fmt().with_env_filter(env_filter).init(),
     }
 
     let (cancel_token, cancel_handle) = gracefully_shutdown::gen_cancel_token();
@@ -68,6 +71,7 @@ async fn main() -> anyhow::Result<()> {
                 bili_client: Arc::new(BilibiliClientImpl::new()),
                 content_checker,
                 origin_external,
+                daily_seen_cache: Arc::new(DailySeenCache::new()),
             }
         }
         _ = cancel_token.cancelled() => {
@@ -90,6 +94,8 @@ async fn main() -> anyhow::Result<()> {
     email_change::start_apply_job(state.clone(), cancel_token.clone()).await?;
     content_review::start_worker(state.clone(), cancel_token.clone());
     song_publish_check::start_worker(state.clone(), cancel_token.clone());
+    analytics::start_metrics_reporter(state.clone(), cancel_token.clone());
+    analytics::start_daily_rollup_job(state.clone(), cancel_token.clone()).await?;
 
     info!("Starting web server at {}", server_cfg.listen);
     web::run_web_app(server_cfg, state, cancel_token).await?;

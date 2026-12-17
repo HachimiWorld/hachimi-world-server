@@ -55,6 +55,32 @@ where
 /// Every client sends one, so it isn't listed as a parameter.
 impl aide::OperationInput for ClientUserAgent {}
 
+/// Reuses the `ClientInfo` parsed once in `web_metrics::track_metrics` (falling back to parsing
+/// `User-Agent` directly when invoked outside the middleware stack, such as unit tests).
+/// @since 261216
+#[derive(Debug, Clone)]
+pub struct RequestClientInfo(pub crate::util::client_ua::ClientInfo);
+
+impl<S> FromRequestParts<S> for RequestClientInfo
+where
+    S: Send + Sync,
+{
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Self::Rejection> {
+        if let Some(ctx) = parts.extensions.get::<crate::web::activity::RequestClientContext>() {
+            return Ok(RequestClientInfo(ctx.client.clone()));
+        }
+        let ua = parts
+            .headers
+            .get(axum::http::header::USER_AGENT)
+            .and_then(|v| v.to_str().ok());
+        Ok(RequestClientInfo(crate::util::client_ua::parse_user_agent(ua)))
+    }
+}
+
+impl aide::OperationInput for RequestClientInfo {}
+
 #[cfg(test)]
 mod tests {
     use super::*;

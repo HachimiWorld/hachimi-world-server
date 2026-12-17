@@ -1,5 +1,6 @@
 use crate::config::Config;
 use crate::file_hosting::FileHost;
+use crate::service::analytics::DailySeenCache;
 use crate::service::content_check::ContentChecker;
 use crate::service::origin::external::OriginExternalRuntime;
 use crate::util::bilibili::BilibiliClient;
@@ -23,4 +24,7 @@ pub struct AppState {
     /// External origin database clients and providers (MusicBrainz, VocaDB, Wikidata/Commons).
     /// @since 261128
     pub origin_external: Arc<OriginExternalRuntime>,
+    /// Bounded in-process L1 deduplication cache for daily active user tracking.
+    /// @since 261216
+    pub daily_seen_cache: Arc<DailySeenCache>,
 }

@@ -1,0 +1,47 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT platform, client_version AS \"client_version!\", COUNT(*) AS \"count!\"\n            FROM user_daily_activity\n            WHERE activity_date = $1 AND client_version IS NOT NULL\n            GROUP BY platform, client_version\n            ORDER BY platform, client_version\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "platform",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "user_daily_activity",
+            "name": "platform"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "client_version!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "user_daily_activity",
+            "name": "client_version"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "count!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Date"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      null
+    ]
+  },
+  "hash": "b74fe06f4575ad00471e053b6b870a278460d8949cb0e3637ba6f46a31d1e5e5"
+}

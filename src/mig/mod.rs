@@ -3,3 +3,4 @@
 
 pub mod origin_backfill;
 pub mod song_cover_jpeg_backfill;
+pub mod daily_activity_backfill;

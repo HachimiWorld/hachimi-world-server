@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            INSERT INTO user_daily_activity (\n                activity_date,\n                user_id,\n                did_play,\n                platform,\n                client_version,\n                first_seen_at,\n                last_seen_at\n            )\n            SELECT\n                (create_time AT TIME ZONE $3)::date AS activity_date,\n                user_id,\n                TRUE AS did_play,\n                'other' AS platform,\n                NULL::text AS client_version,\n                MIN(create_time) AS first_seen_at,\n                MAX(create_time) AS last_seen_at\n            FROM song_plays\n            WHERE user_id IS NOT NULL\n              AND create_time >= $1\n              AND create_time < $2\n            GROUP BY (create_time AT TIME ZONE $3)::date, user_id\n            ON CONFLICT (activity_date, user_id) DO UPDATE SET\n                did_play = TRUE,\n                first_seen_at = LEAST(user_daily_activity.first_seen_at, EXCLUDED.first_seen_at),\n                last_seen_at = GREATEST(user_daily_activity.last_seen_at, EXCLUDED.last_seen_at)\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Timestamptz",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "fd0cffc9a663579158a8718c1f9de68fefa6661b5206d693b326178fc0b55cfe"
+}
