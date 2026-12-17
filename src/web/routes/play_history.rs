@@ -4,13 +4,13 @@ use crate::db::playlist::PlaylistId;
 use crate::db::song::SongId;
 use crate::db::user::UserId;
 use crate::db::user_play_history::{IUserPlayHistory, UserPlayHistoryDao};
-use crate::service::song;
+use crate::service::{analytics, song};
 use crate::service::song::PublicSongDetail;
 use crate::service::song_play::{
     self, PlayActor, PlayChannel, PlayCooldown, PlaySourceSpec, RecordPlayOutcome,
     RecordPlayParams,
 };
-use crate::web::extractors::XRealIP;
+use crate::web::extractors::{RequestClientInfo, XRealIP};
 use crate::web::jwt::Claims;
 use crate::web::result::WebResult;
 use crate::web::state::AppState;
@@ -21,8 +21,6 @@ use axum::extract::{Query, State};
 use axum::Json;
 use chrono::{DateTime, Utc};
 use itertools::Itertools;
-use metrics::gauge;
-use redis::AsyncCommands;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use tracing::debug;
@@ -292,6 +290,7 @@ pub struct TouchReq {
 
 async fn touch(
     claims: Claims,
+    RequestClientInfo(client): RequestClientInfo,
     State(mut state): State<AppState>,
     Json(req): Json<TouchReq>,
 ) -> WebResult<()> {
@@ -312,12 +311,16 @@ async fn touch(
         err!("cooldown", "Please wait 60 seconds before touching again");
     }
 
-    let dau_key = format!("dau:hll:{}", Utc::now().date_naive().to_string());
-    let r: bool = state.redis_conn.pfadd(&dau_key, claims.uid()).await?;
-    if r {
-        let dau: i64 = state.redis_conn.pfcount(dau_key).await?;
-        gauge!("daily_active_user").set(dau as f64);
-    }
+    analytics::record_signed_in_activity(
+        &state.sql_pool,
+        &state.redis_conn,
+        &state.daily_seen_cache,
+        claims.uid(),
+        &client,
+        true,
+        Utc::now(),
+    )
+    .await;
 
     ok!(())
 }
@@ -347,13 +350,7 @@ async fn touch_anonymous(
         err!("cooldown", "Please wait 60 seconds before touching again");
     }
 
-    let daau = format!("dau_anonymous:hll:{}", Utc::now().date_naive().to_string());
-
-    let r: bool = state.redis_conn.pfadd(&daau, &ip.0).await?;
-    if r {
-        let dau: i64 = state.redis_conn.pfcount(daau).await?;
-        gauge!("daily_active_anonymous_user").set(dau as f64);
-    }
+    analytics::record_anonymous_play(&state.redis_conn, anonymous_uid, Utc::now()).await;
     ok!(())
 }
 

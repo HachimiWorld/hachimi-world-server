@@ -18,6 +18,7 @@ use axum::http::HeaderMap;
 use hachimi_world_server::config::Config;
 use hachimi_world_server::file_hosting::{FileHost, MockFileHost, UploadResult};
 use hachimi_world_server::search::setup_meilisearch_indexes;
+use hachimi_world_server::service::analytics::DailySeenCache;
 use hachimi_world_server::service::origin::config::OriginCfg;
 use hachimi_world_server::service::origin::external::{OriginExternalEndpoints, OriginExternalRuntime};
 use hachimi_world_server::util::redlock::RedLock;
@@ -120,6 +121,7 @@ where
         bili_client: Arc::new(bilibili::get_mock_bili_client()),
         content_checker,
         origin_external,
+        daily_seen_cache: Arc::new(DailySeenCache::new()),
     };
 
     let random_listener = TcpListener::bind("localhost:0").await.unwrap(); // Use OS assigned port to avoid conflicts
@@ -225,6 +227,7 @@ fn get_test_config() -> Config {
 pub struct ApiClient {
     base_url: String,
     token: Option<String>,
+    user_agent: String,
 }
 
 impl ApiClient {
@@ -232,7 +235,12 @@ impl ApiClient {
         ApiClient {
             base_url: url,
             token: None,
+            user_agent: "test".to_string(),
         }
+    }
+
+    pub fn set_user_agent(&mut self, ua: impl Into<String>) {
+        self.user_agent = ua.into();
     }
 
     pub fn set_token(&mut self, token: String) {
@@ -301,7 +309,7 @@ impl ApiClient {
 
     fn default_headers(&self) -> HeaderMap {
         let mut headers = HeaderMap::new();
-        headers.insert("User-Agent", "test".parse().unwrap());
+        headers.insert("User-Agent", self.user_agent.parse().unwrap());
         if let Some(token) = &self.token {
             headers.insert(
                 "Authorization",

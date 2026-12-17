@@ -5,6 +5,7 @@ exports them: a change to a metric should change its dashboard and alerts in the
 
 | File | What |
 |---|---|
+| `dashboards/hachimi-world.json` | Server overview: PostgreSQL totals & persisted DAU/WAU/MAU/platform/version trends, live DAU & platform gauges, HTTP QPS/latency/5xx/4xx/business errors, processing & DB histograms, web preview plays, and container CPU/RSS |
 | `dashboards/content-check.json` | Content check: policy in use, outcomes, block and error rates, TypeSafe response time, blocks by question, tokens and cost; content held back for a recheck |
 | `alerts/content-check.yaml` | Content check alerts: checks failing, blocking a lot, slow; content waiting long for its recheck, or published unchecked |
 
@@ -39,9 +40,9 @@ alert rules from the queries in the YAML.
 
 ## What the files assume
 
-- **Dashboards** pick the Prometheus data source through the `datasource` variable, so they work with
-  any data source UID. When exporting from the UI, keep panels on `${datasource}` rather than a fixed
-  UID.
+- **Dashboards** pick data sources through template variables (`datasource` for Prometheus, and
+  `pg_datasource` for PostgreSQL where used), so they work with any data source UID. When exporting
+  from the UI, keep panels on `${datasource}` / `${pg_datasource}` rather than fixed UIDs.
 - **Alert rules** can't use variables: they query the data source with UID `prometheus`. Give the
   Prometheus data source that UID, or change `datasourceUid` in the YAML.
 - Alert rules carry `service: hachimi-world-server` and `severity`. Route them to a contact point with
@@ -52,6 +53,29 @@ alert rules from the queries in the YAML.
 The exporter renders a histogram without configured buckets as a summary, which can't be combined
 across the instances that run side by side during a rollout. Give every new histogram its buckets in
 `src/web/web_metrics.rs` (`prometheus_builder`).
+
+## HTTP, client & DAU metrics
+
+| Metric | Type | Labels | Notes |
+|---|---|---|---|
+| `http_requests_total` | counter | `method`, `path`, `status` | `path` is the matched route template (`<unmatched>` fallback) |
+| `http_requests_duration_seconds` | histogram, 0.005–10 s | `method`, `path`, `status` | |
+| `http_business_errors_total` | counter | `path`, `code` | Business errors that return HTTP 200 (`WebError::Business`); `code` is sanitized snake_case (`other` fallback) |
+| `client_requests_total` | counter | `platform` | Closed platform set (`android`, `ios`, `jvm`, `wasm`, `js`, `browser`, `other`); versions are never put in Prometheus labels |
+| `daily_active_users` | gauge | — | Signed-in active users on the current `Asia/Shanghai` date (all authenticated `/api/*` traffic). Polled from Redis HLL every 60 s by every replica; read with `max` |
+| `daily_active_user` | gauge | — | Signed-in users who played a song on the current `Asia/Shanghai` date (`/play_history/touch`). Polled every 60 s; read with `max` |
+| `daily_active_anonymous_user` | gauge | — | Distinct anonymous play IDs on the current `Asia/Shanghai` date (`/play_history/touch_anonymous`). Polled every 60 s; read with `max` |
+| `daily_active_users_by_platform` | gauge | `platform` | Signed-in active users by closed platform on the current `Asia/Shanghai` date. Polled every 60 s; read with `max` |
+
+All application histograms (`http_requests_duration_seconds`, `content_check_duration_seconds`,
+`upload_image_duration_secs`, `avatar_processing_duration_secs`, `image_validation_duration_secs`,
+`image_scale_down_to_webp_duration_secs`, `song_cover_prepare_duration_secs`,
+`recommend_get_from_db_duration_seconds`, and `recommend_random_get_from_db_duration_seconds`) have
+explicit buckets configured in `src/web/web_metrics.rs`.
+
+Daily snapshots are persisted in PostgreSQL (`user_daily_activity` and the derived `daily_metrics`
+table, rolled up daily at `00:05 Asia/Shanghai`). Client version breakdowns live in PostgreSQL
+(`daily_metrics.version_breakdown`) rather than Prometheus labels to keep metric cardinality bounded.
 
 ## Content check metrics
 

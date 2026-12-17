@@ -4,6 +4,12 @@
 
 ### New
 
+- Daily active user (DAU) persistence and daily metrics rollup, aligned to `Asia/Shanghai` natural days
+  - New tables `user_daily_activity` (per-user daily presence with `did_play`, closed `platform` set, and normalized `major.minor` `client_version` for `HachimiWorld-*` UAs) and `daily_metrics` (derived daily rollup of `dau`, `play_dau`, `anonymous_play_dau`, `new_users`, `total_plays`, `new_songs`, `new_comments`, `new_moments`, `platform_breakdown`, `version_breakdown`)
+  - Signed-in activity is now tracked across all authenticated `/api/*` requests with L1 in-memory + L2 Redis deduplication (writing PostgreSQL before setting the Redis dedup marker) so each user writes to PostgreSQL at most once per day (plus one `did_play` upgrade on first play)
+  - Background jobs: 60-second Redis HLL gauge poller (`daily_active_users`, `daily_active_user`, `daily_active_anonymous_user`, `daily_active_users_by_platform`) and daily `00:05 Asia/Shanghai` rollup job (plus startup catch-up for yesterday)
+  - New Prometheus counters `http_business_errors_total{path,code}` (tracks HTTP 200 `WebError::Business` responses) and `client_requests_total{platform}` (strictly closed 7-value platform label)
+  - `src/bin/mig_261217_backfill_daily_activity`: idempotently backfills historical `user_daily_activity` (from `song_plays`) and `daily_metrics`. Dry run by default; pass `--apply` to persist (optional `--from` / `--to` `YYYY-MM-DD`)
 - Website 60-second preview playback tracking (`PlayChannel::WebPreview`)
   - `/song/preview_play` (POST, public): records an effective 60-second website preview play for a visible public song (`song_id`, optional closed `referrer_kind`: `search` | `bilibili` | `social` | `direct` | `other`; unknown/unrecognized values normalize to `other`, omitted leaves `source_extra` null, raw URLs are never stored). Writes `song_plays` as `web_preview.song_page`, deduplicates per IP + song for 5 minutes in an isolated `web_preview` cooldown scope without touching App's `dau_anonymous` HLL, returns `{ recorded }`, and exports `web_preview_plays_total` (`outcome`, `referrer_kind`)
 - Async machine content checks for song publishing (`/publish/publish`), song edits (`/publish/modify`), and pending review edits (`/publish/review/modify`):
@@ -18,6 +24,12 @@
 
 - Submitting `POST /publish/modify` on a song that already has a pending `TYPE_MODIFY` review now merges into that pending review in place (`revision += 1`, appends an `ACTION_MODIFY` history entry, resets `check_status = 'pending'`, and returns the reused `review_id`) instead of creating duplicate pending modify reviews.
 - `POST /publish/review/modify` no longer sends immediate contributor reminder emails for potentially auto-approvable `TYPE_MODIFY` edits (non-audio, unhidden, content checks enabled), reducing email noise before auto-approval.
+
+### Fixed
+
+- DAU Prometheus gauges and Redis HLL keys: switched natural-day cutover from UTC to `Asia/Shanghai`, added 35-day TTLs to all `dau*` HLL keys, and replaced write-only gauge updates with a 60-second poller so gauges reset at `00:00 Asia/Shanghai` and stay consistent across restarts and replicas
+- Configured explicit Prometheus histogram buckets for all remaining histograms (`upload_image_duration_secs`, `avatar_processing_duration_secs`, `image_validation_duration_secs`, `image_scale_down_to_webp_duration_secs`, `song_cover_prepare_duration_secs`, `recommend_get_from_db_duration_seconds`, `recommend_random_get_from_db_duration_seconds`) so they export as combinable histograms instead of summaries, and replaced the raw URI fallback in `track_metrics` with `<unmatched>`
+- Enabled `tracing-subscriber`'s `env-filter` (`RUST_LOG` now works, defaulting to `info`), added `method`, `client_platform`, and `uid` fields to `http_request` spans with `INFO`-level completion logs (excluding `/health`), and structured `WebError::Internal` error log fields
 
 ## 261216
 

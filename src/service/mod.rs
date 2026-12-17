@@ -31,3 +31,4 @@ pub mod feed;
 pub mod origin;
 pub mod publish;
 pub mod song_publish_check;
+pub mod analytics;
