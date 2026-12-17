@@ -89,10 +89,15 @@ pub async fn jmid_get_next(
     let published_songs = SongDao::count_by_user(&state.sql_pool, claims.uid(), true).await?;
     let pending_prs = SongPublishingReviewDao::count_by_user_and_status(&state.sql_pool, claims.uid(), song_publishing_review::STATUS_PENDING).await?;
 
-    let next_no = published_songs + pending_prs + 1;
-    let jmid = format!("{}-{:03}", creator.jmid_prefix, next_no);
+    let start = (published_songs + pending_prs + 1).clamp(1, 999);
+    for no in (start..=999).chain(1..start) {
+        let jmid = format!("{}-{:03}", creator.jmid_prefix, no);
+        if check_jmid_available(&state.sql_pool, &format!("JM-{jmid}")).await? {
+            ok!(JmidGetNextResp { jmid })
+        }
+    }
 
-    ok!(JmidGetNextResp {jmid})
+    err!("no_available_jmid", "No available jmid under this prefix")
 }
 
 /// Check whether the `jmid` is available (not used nor locked by other pending SRs).

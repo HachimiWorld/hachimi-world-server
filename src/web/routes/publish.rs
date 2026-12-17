@@ -19,7 +19,7 @@ use crate::service::mailer::NotificationEmail;
 pub use crate::service::publish::{parse_jmid, refresh_song_search_and_caches, InternalSongPublishReviewData};
 use crate::service::song::{CreationTypeInfo, ExternalLink};
 use crate::service::song_publish_check::{self, PublishReviewContentCheckSummary};
-use crate::service::upload::{scale_down_to_webp, ResizeType};
+use crate::service::upload::prepare_song_cover;
 use crate::util::validate_platforms;
 use crate::web::jwt::Claims;
 use crate::web::result::{CommonError, WebError, WebResult};
@@ -824,13 +824,17 @@ pub async fn upload_cover_image(
         err!("image_too_large", "Image size must be less than 8MB");
     }
 
-    let webp = scale_down_to_webp(1024, 1024, bytes.clone(), ResizeType::Fit, 90f32)
+    let prepared = tokio::task::spawn_blocking(move || prepare_song_cover(bytes))
+        .await
+        .context("Failed to process cover image")?
         .map_err(|_| common!("invalid_image", "The image is not supported"))?;
 
-    // Upload image
-    let sha1 = openssl::sha::sha1(&webp);
-    let filename = format!("images/cover/{}.webp", hex::encode(sha1));
-    let result = state.file_host.upload(webp.into(), &filename).await?;
+    // Upload both the primary WebP and its derived JPEG before writing the Redis temp reference,
+    // so a partial failure never leaves a usable cover URL without its companion JPEG.
+    let (result, _) = tokio::try_join!(
+        state.file_host.upload(prepared.webp.into(), &prepared.key),
+        state.file_host.upload(prepared.jpeg.into(), &prepared.jpeg_key),
+    )?;
     let temp_id = uuid::Uuid::new_v4().to_string();
     let _: () = state.redis_conn
         .set_ex(build_image_temp_key(&temp_id), result.public_url, 3600)

@@ -114,6 +114,44 @@ async fn test_upload_cover_image() {
 }
 
 #[tokio::test]
+async fn test_upload_cover_image_stores_derived_jpeg() {
+    with_test_environment(|mut env| async move {
+        let _user = with_new_random_test_user(&mut env).await;
+
+        let img_bytes = generate_test_image(1200, 600, ImageFormat::Png);
+        let resp: UploadImageResp = env.api
+            .post_raw("/publish/upload_cover_image")
+            .multipart(Form::new().part("file", Part::bytes(img_bytes)))
+            .send().await.unwrap()
+            .parse_resp().await.unwrap();
+
+        let cover_url: String = redis::AsyncCommands::get(
+            &mut env.redis,
+            format!("songs_upload:cover_temp:{}", resp.temp_id),
+        )
+        .await
+        .unwrap();
+        let primary_key = env.file_host.key_from_public_url(&cover_url).unwrap();
+        assert!(primary_key.starts_with("images/cover/"));
+        assert!(primary_key.ends_with(".webp"));
+
+        let derived_key = hachimi_world_server::service::upload::derived_jpeg_key(&primary_key);
+        assert!(env.file_host.exists(&primary_key).await.unwrap());
+        assert!(env.file_host.exists(&derived_key).await.unwrap());
+
+        let webp_bytes = env.file_host.download(&primary_key).await.unwrap();
+        assert_eq!(image::guess_format(&webp_bytes).unwrap(), ImageFormat::WebP);
+        let webp_img = image::load_from_memory_with_format(&webp_bytes, ImageFormat::WebP).unwrap();
+        assert_eq!((webp_img.width(), webp_img.height()), (1024, 512));
+
+        let jpeg_bytes = env.file_host.download(&derived_key).await.unwrap();
+        assert_eq!(image::guess_format(&jpeg_bytes).unwrap(), ImageFormat::Jpeg);
+        let jpeg_img = image::load_from_memory_with_format(&jpeg_bytes, ImageFormat::Jpeg).unwrap();
+        assert_eq!((jpeg_img.width(), jpeg_img.height()), (1024, 512));
+    }).await
+}
+
+#[tokio::test]
 async fn test_publish_song_with_minium_data() {
     with_test_environment(|mut env| async move {
         let _user = with_new_random_test_user(&mut env).await;
@@ -820,4 +858,78 @@ fn modify_request(song_id: SongId, req: &PublishReq) -> ModifyReq {
 fn next_jmid(jmid: &str) -> String {
     let (prefix, number) = jmid.rsplit_once('-').unwrap();
     format!("{prefix}-{:03}", number.parse::<u32>().unwrap() + 1)
+}
+
+#[tokio::test]
+async fn test_collect_song_cover_urls_includes_songs_and_pending_reviews() {
+    with_test_environment(|mut env| async move {
+        let uploader = with_new_random_test_user(&mut env).await;
+        let contributor = with_test_contributor_user(&mut env).await;
+        let uploader_token = uploader.token.access_token.clone();
+        let contributor_token = contributor.token.access_token.clone();
+
+        let approved = create_approved_song(&mut env, &uploader_token, &contributor_token, "Approved").await;
+        let approved_song = SongDao::get_by_display_id(&env.pool, &approved.jmid).await.unwrap().unwrap();
+
+        // Submit a second song (left pending) with a different cover dimensions/hash
+        env.api.set_token(uploader_token);
+        let mut pending_req = publish_template(&env).await;
+        let pending_img: UploadImageResp = env.api
+            .post_raw("/publish/upload_cover_image")
+            .multipart(Form::new().part("file", Part::bytes(generate_test_image(200, 160, ImageFormat::Png))))
+            .send().await.unwrap().parse_resp().await.unwrap();
+        let pending_cover_url: String = redis::AsyncCommands::get(
+            &mut env.redis,
+            format!("songs_upload:cover_temp:{}", pending_img.temp_id),
+        )
+        .await
+        .unwrap();
+        pending_req.cover_temp_id = pending_img.temp_id;
+        pending_req.jmid = None;
+        pending_req.title = "Pending".to_string();
+        let _pending_resp: PublishResp = env.api.post("/publish/publish", &pending_req).await.parse_resp().await.unwrap();
+
+        let urls = hachimi_world_server::mig::song_cover_jpeg_backfill::collect_song_cover_urls(&env.pool)
+            .await
+            .unwrap();
+        let unique: std::collections::HashSet<&str> = urls.iter().map(String::as_str).collect();
+        assert_eq!(unique.len(), urls.len(), "collect_song_cover_urls must deduplicate");
+        assert!(unique.contains(approved_song.cover_art_url.as_str()));
+        assert!(unique.contains(pending_cover_url.as_str()));
+    }).await
+}
+
+#[tokio::test]
+async fn test_jmid_get_next_skips_used_numbers() {
+    with_test_environment(|mut env| async move {
+        let uploader = with_new_random_test_user(&mut env).await;
+        let contributor = with_test_contributor_user(&mut env).await;
+        let uploader_token = uploader.token.access_token.clone();
+        let contributor_token = contributor.token.access_token.clone();
+
+        env.api.set_token(uploader_token.clone());
+        let mut first_req = publish_template(&env).await;
+        first_req.jmid = Some("JM-SKIP-002".into());
+        let first_resp: PublishResp = env.api.post("/publish/publish", &first_req).await.parse_resp().await.unwrap();
+
+        env.api.set_token(contributor_token);
+        env.api.post(
+            "/publish/review/approve",
+            &ApproveReviewReq { review_id: first_resp.review_id, comment: None },
+        ).await.parse_resp::<()>().await.unwrap();
+
+        // Published song is JM-SKIP-002; count(1) + 1 = 2 collides with 002, so get_next must skip to SKIP-003.
+        env.api.set_token(uploader_token);
+        let next: JmidGetNextResp = env.api.get("/publish/jmid/get_next").await.parse_resp().await.unwrap();
+        assert_eq!(next.jmid, "SKIP-003");
+
+        time::sleep(Duration::from_millis(100)).await;
+        let mut pending_req = publish_template(&env).await;
+        pending_req.jmid = Some(format!("JM-{}", next.jmid));
+        let _pending_resp: PublishResp = env.api.post("/publish/publish", &pending_req).await.parse_resp().await.unwrap();
+
+        // Pending review holds JM-SKIP-003; count(1) + pending(1) + 1 = 3 collides with 003, so get_next must skip to SKIP-004.
+        let next_after_pending: JmidGetNextResp = env.api.get("/publish/jmid/get_next").await.parse_resp().await.unwrap();
+        assert_eq!(next_after_pending.jmid, "SKIP-004");
+    }).await
 }

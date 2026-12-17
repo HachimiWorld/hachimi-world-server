@@ -2,3 +2,4 @@
 //! tests can drive it; it is not part of the routes → service → db layering and may query tables directly.
 
 pub mod origin_backfill;
+pub mod song_cover_jpeg_backfill;

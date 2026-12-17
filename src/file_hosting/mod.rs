@@ -19,6 +19,9 @@ pub trait FileHost: Send + Sync {
     /// Returns `None` if the URL does not match this file host's domain/scheme.
     /// @since 261215
     fn key_from_public_url(&self, url: &str) -> Option<String>;
+    /// Returns whether an object exists at `key`.
+    /// @since 261216
+    async fn exists(&self, key: &str) -> anyhow::Result<bool>;
 }
 
 pub struct S3FileHost {
@@ -113,6 +116,25 @@ impl FileHost for S3FileHost {
         }
         Some(key.to_string())
     }
+
+    async fn exists(&self, key: &str) -> anyhow::Result<bool> {
+        match self
+            .client
+            .head_object()
+            .bucket(self.bucket_name.clone())
+            .key(key)
+            .send()
+            .await
+        {
+            Ok(_) => Ok(true),
+            Err(aws_sdk_s3::error::SdkError::ServiceError(ref err))
+                if err.err().is_not_found() || err.raw().status().as_u16() == 404 =>
+            {
+                Ok(false)
+            }
+            Err(e) => Err(e).with_context(|| format!("Failed to head {}", key)),
+        }
+    }
 }
 
 /// Content-Type to store with an object, guessed from its key's extension. Without one, R2 serves
@@ -146,6 +168,7 @@ mod tests {
     #[test]
     fn content_type_from_extension() {
         assert_eq!(content_type_for_key("images/cover/abc.webp"), Some("image/webp"));
+        assert_eq!(content_type_for_key("images/cover/abc.webp.jpg"), Some("image/jpeg"));
         assert_eq!(content_type_for_key("images/cover/abc.JPG"), Some("image/jpeg"));
         assert_eq!(content_type_for_key("songs/abc.flac"), Some("audio/flac"));
         assert_eq!(content_type_for_key("sitemap/secret/index.xml"), Some("application/xml"));
