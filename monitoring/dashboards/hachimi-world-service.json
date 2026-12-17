@@ -1,17 +1,17 @@
 {
-  "uid": "hachimi-world-overview",
-  "title": "Hachimi World Overview",
-  "description": "Server overview, DAU/WAU/MAU growth, HTTP & business errors, processing latency, and container resources. Source: monitoring/dashboards/hachimi-world.json in hachimi-world-server.",
+  "uid": "hachimi-world-service",
+  "title": "Hachimi World · Service",
+  "description": "Real-time DAU, HTTP QPS/latency/5xx/4xx/business errors, processing & DB histograms, web preview plays, and container resources (Prometheus). Source: monitoring/dashboards/hachimi-world-service.json.",
   "tags": [
     "hachimi-world",
-    "overview"
+    "service"
   ],
   "timezone": "browser",
   "editable": true,
   "graphTooltip": 1,
   "refresh": "1m",
   "time": {
-    "from": "now-7d",
+    "from": "now-24h",
     "to": "now"
   },
   "schemaVersion": 39,
@@ -28,29 +28,37 @@
         "refresh": 1,
         "regex": "",
         "options": []
-      },
-      {
-        "name": "pg_datasource",
-        "label": "PostgreSQL",
-        "type": "datasource",
-        "query": "grafana-postgresql-datasource",
-        "current": {},
-        "hide": 0,
-        "refresh": 1,
-        "regex": "",
-        "options": []
       }
     ]
   },
   "annotations": {
     "list": []
   },
-  "links": [],
+  "links": [
+    {
+      "title": "Growth (PostgreSQL)",
+      "type": "link",
+      "url": "/d/hachimi-world-growth",
+      "icon": "dashboard",
+      "keepTime": false,
+      "includeVars": false,
+      "targetBlank": false
+    },
+    {
+      "title": "Content check",
+      "type": "link",
+      "url": "/d/hachimi-content-check",
+      "icon": "dashboard",
+      "keepTime": false,
+      "includeVars": false,
+      "targetBlank": false
+    }
+  ],
   "panels": [
     {
       "id": 1,
       "type": "row",
-      "title": "Statistics & Growth",
+      "title": "Live DAU (Today, Asia/Shanghai)",
       "collapsed": false,
       "gridPos": {
         "x": 0,
@@ -63,305 +71,15 @@
     {
       "id": 2,
       "type": "stat",
-      "title": "Users",
-      "description": "Total registered users (PostgreSQL)",
-      "datasource": {
-        "type": "grafana-postgresql-datasource",
-        "uid": "${pg_datasource}"
-      },
-      "gridPos": {
-        "x": 0,
-        "y": 1,
-        "w": 4,
-        "h": 4
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "datasource": {
-            "type": "grafana-postgresql-datasource",
-            "uid": "${pg_datasource}"
-          },
-          "editorMode": "code",
-          "format": "table",
-          "rawQuery": true,
-          "rawSql": "SELECT COUNT(*) AS users FROM users"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              }
-            ]
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "reduceOptions": {
-          "values": false,
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": ""
-        },
-        "orientation": "auto",
-        "textMode": "auto",
-        "colorMode": "value",
-        "graphMode": "none",
-        "justifyMode": "auto"
-      }
-    },
-    {
-      "id": 3,
-      "type": "stat",
-      "title": "Songs",
-      "description": "Total songs (PostgreSQL)",
-      "datasource": {
-        "type": "grafana-postgresql-datasource",
-        "uid": "${pg_datasource}"
-      },
-      "gridPos": {
-        "x": 4,
-        "y": 1,
-        "w": 5,
-        "h": 4
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "datasource": {
-            "type": "grafana-postgresql-datasource",
-            "uid": "${pg_datasource}"
-          },
-          "editorMode": "code",
-          "format": "table",
-          "rawQuery": true,
-          "rawSql": "SELECT COUNT(*) AS songs FROM songs"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              }
-            ]
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "reduceOptions": {
-          "values": false,
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": ""
-        },
-        "orientation": "auto",
-        "textMode": "auto",
-        "colorMode": "value",
-        "graphMode": "none",
-        "justifyMode": "auto"
-      }
-    },
-    {
-      "id": 4,
-      "type": "stat",
-      "title": "Comments",
-      "description": "Total comments (PostgreSQL)",
-      "datasource": {
-        "type": "grafana-postgresql-datasource",
-        "uid": "${pg_datasource}"
-      },
-      "gridPos": {
-        "x": 9,
-        "y": 1,
-        "w": 5,
-        "h": 4
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "datasource": {
-            "type": "grafana-postgresql-datasource",
-            "uid": "${pg_datasource}"
-          },
-          "editorMode": "code",
-          "format": "table",
-          "rawQuery": true,
-          "rawSql": "SELECT COUNT(*) AS comments FROM comments"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              }
-            ]
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "reduceOptions": {
-          "values": false,
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": ""
-        },
-        "orientation": "auto",
-        "textMode": "auto",
-        "colorMode": "value",
-        "graphMode": "none",
-        "justifyMode": "auto"
-      }
-    },
-    {
-      "id": 5,
-      "type": "stat",
-      "title": "Moments",
-      "description": "Total moments (PostgreSQL)",
-      "datasource": {
-        "type": "grafana-postgresql-datasource",
-        "uid": "${pg_datasource}"
-      },
-      "gridPos": {
-        "x": 14,
-        "y": 1,
-        "w": 5,
-        "h": 4
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "datasource": {
-            "type": "grafana-postgresql-datasource",
-            "uid": "${pg_datasource}"
-          },
-          "editorMode": "code",
-          "format": "table",
-          "rawQuery": true,
-          "rawSql": "SELECT COUNT(*) AS moments FROM moments"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              }
-            ]
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "reduceOptions": {
-          "values": false,
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": ""
-        },
-        "orientation": "auto",
-        "textMode": "auto",
-        "colorMode": "value",
-        "graphMode": "none",
-        "justifyMode": "auto"
-      }
-    },
-    {
-      "id": 6,
-      "type": "stat",
-      "title": "Plays",
-      "description": "Total song plays (PostgreSQL)",
-      "datasource": {
-        "type": "grafana-postgresql-datasource",
-        "uid": "${pg_datasource}"
-      },
-      "gridPos": {
-        "x": 19,
-        "y": 1,
-        "w": 5,
-        "h": 4
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "datasource": {
-            "type": "grafana-postgresql-datasource",
-            "uid": "${pg_datasource}"
-          },
-          "editorMode": "code",
-          "format": "table",
-          "rawQuery": true,
-          "rawSql": "SELECT COUNT(*) AS plays FROM song_plays"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              }
-            ]
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "reduceOptions": {
-          "values": false,
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": ""
-        },
-        "orientation": "auto",
-        "textMode": "auto",
-        "colorMode": "value",
-        "graphMode": "none",
-        "justifyMode": "auto"
-      }
-    },
-    {
-      "id": 7,
-      "type": "stat",
       "title": "Today Active DAU",
-      "description": "Live signed-in active users today (Asia/Shanghai, all authenticated /api/* traffic). Uses max across replicas.",
+      "description": "Live signed-in active users today (all authenticated /api/* traffic). Uses max across replicas.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
       },
       "gridPos": {
         "x": 0,
-        "y": 5,
+        "y": 1,
         "w": 8,
         "h": 4
       },
@@ -409,17 +127,17 @@
       }
     },
     {
-      "id": 8,
+      "id": 3,
       "type": "stat",
       "title": "Today Play DAU",
-      "description": "Live signed-in users who played a song today (Asia/Shanghai). Uses max across replicas.",
+      "description": "Live signed-in users who played a song today. Uses max across replicas.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
       },
       "gridPos": {
         "x": 8,
-        "y": 5,
+        "y": 1,
         "w": 8,
         "h": 4
       },
@@ -467,17 +185,17 @@
       }
     },
     {
-      "id": 9,
+      "id": 4,
       "type": "stat",
       "title": "Today Guest Play DAU",
-      "description": "Live anonymous play users today (Asia/Shanghai). Uses max across replicas.",
+      "description": "Live anonymous play users today. Uses max across replicas.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
       },
       "gridPos": {
         "x": 16,
-        "y": 5,
+        "y": 1,
         "w": 8,
         "h": 4
       },
@@ -525,127 +243,9 @@
       }
     },
     {
-      "id": 10,
+      "id": 5,
       "type": "timeseries",
-      "title": "Daily Active Users (Persisted, Asia/Shanghai)",
-      "description": "Persisted daily_metrics table in PostgreSQL (rolled up daily at 00:05 Asia/Shanghai and backfilled via mig_261217_backfill_daily_activity).",
-      "datasource": {
-        "type": "grafana-postgresql-datasource",
-        "uid": "${pg_datasource}"
-      },
-      "gridPos": {
-        "x": 0,
-        "y": 9,
-        "w": 12,
-        "h": 8
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "datasource": {
-            "type": "grafana-postgresql-datasource",
-            "uid": "${pg_datasource}"
-          },
-          "editorMode": "code",
-          "format": "time_series",
-          "rawQuery": true,
-          "rawSql": "SELECT\n  metric_date::timestamp AS time,\n  dau AS \"Active DAU\",\n  play_dau AS \"Play DAU\",\n  anonymous_play_dau AS \"Guest Play DAU\"\nFROM daily_metrics\nWHERE metric_date BETWEEN $__timeFrom()::date AND $__timeTo()::date\nORDER BY metric_date"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "custom": {
-            "drawStyle": "line",
-            "lineInterpolation": "smooth",
-            "lineWidth": 2,
-            "fillOpacity": 10,
-            "spanNulls": false,
-            "showPoints": "auto"
-          },
-          "min": 0
-        },
-        "overrides": []
-      },
-      "options": {
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        },
-        "legend": {
-          "displayMode": "table",
-          "placement": "bottom",
-          "showLegend": true,
-          "calcs": [
-            "lastNotNull",
-            "max"
-          ]
-        }
-      }
-    },
-    {
-      "id": 11,
-      "type": "timeseries",
-      "title": "Rolling DAU / WAU / MAU (PostgreSQL)",
-      "description": "Exact signed-in DAU, 7-day rolling WAU, and 30-day rolling MAU computed from user_daily_activity.",
-      "datasource": {
-        "type": "grafana-postgresql-datasource",
-        "uid": "${pg_datasource}"
-      },
-      "gridPos": {
-        "x": 12,
-        "y": 9,
-        "w": 12,
-        "h": 8
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "datasource": {
-            "type": "grafana-postgresql-datasource",
-            "uid": "${pg_datasource}"
-          },
-          "editorMode": "code",
-          "format": "time_series",
-          "rawQuery": true,
-          "rawSql": "SELECT\n  d.metric_date::timestamp AS time,\n  d.dau AS \"DAU\",\n  (SELECT COUNT(DISTINCT user_id) FROM user_daily_activity\n   WHERE activity_date BETWEEN d.metric_date - 6 AND d.metric_date) AS \"WAU\",\n  (SELECT COUNT(DISTINCT user_id) FROM user_daily_activity\n   WHERE activity_date BETWEEN d.metric_date - 29 AND d.metric_date) AS \"MAU\"\nFROM daily_metrics d\nWHERE d.metric_date BETWEEN $__timeFrom()::date AND $__timeTo()::date\nORDER BY d.metric_date"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "custom": {
-            "drawStyle": "line",
-            "lineInterpolation": "smooth",
-            "lineWidth": 2,
-            "fillOpacity": 10,
-            "spanNulls": false,
-            "showPoints": "auto"
-          },
-          "min": 0
-        },
-        "overrides": []
-      },
-      "options": {
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        },
-        "legend": {
-          "displayMode": "table",
-          "placement": "bottom",
-          "showLegend": true,
-          "calcs": [
-            "lastNotNull",
-            "max"
-          ]
-        }
-      }
-    },
-    {
-      "id": 12,
-      "type": "timeseries",
-      "title": "Live DAU (Today, Prometheus)",
+      "title": "Live DAU (Today)",
       "description": "Real-time Redis HLL counts polled every 60s on every replica (aggregated with max). Resets cleanly at 00:00 Asia/Shanghai.",
       "datasource": {
         "type": "prometheus",
@@ -653,9 +253,9 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 17,
+        "y": 5,
         "w": 12,
-        "h": 8
+        "h": 7
       },
       "targets": [
         {
@@ -721,9 +321,9 @@
       }
     },
     {
-      "id": 13,
+      "id": 6,
       "type": "timeseries",
-      "title": "Live DAU by Platform (Prometheus)",
+      "title": "Live DAU by Platform",
       "description": "Signed-in active users today broken down by closed platform label (android, ios, jvm, wasm, js, browser, other).",
       "datasource": {
         "type": "prometheus",
@@ -731,9 +331,9 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 17,
+        "y": 5,
         "w": 12,
-        "h": 8
+        "h": 7
       },
       "targets": [
         {
@@ -779,218 +379,20 @@
       }
     },
     {
-      "id": 14,
-      "type": "timeseries",
-      "title": "Daily New Users & Content (PostgreSQL)",
-      "description": "Daily registrations, uploaded songs, comments, and moments from daily_metrics.",
-      "datasource": {
-        "type": "grafana-postgresql-datasource",
-        "uid": "${pg_datasource}"
-      },
-      "gridPos": {
-        "x": 0,
-        "y": 25,
-        "w": 12,
-        "h": 8
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "datasource": {
-            "type": "grafana-postgresql-datasource",
-            "uid": "${pg_datasource}"
-          },
-          "editorMode": "code",
-          "format": "time_series",
-          "rawQuery": true,
-          "rawSql": "SELECT\n  metric_date::timestamp AS time,\n  new_users AS \"New Users\",\n  new_songs AS \"New Songs\",\n  new_comments AS \"New Comments\",\n  new_moments AS \"New Moments\"\nFROM daily_metrics\nWHERE metric_date BETWEEN $__timeFrom()::date AND $__timeTo()::date\nORDER BY metric_date"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "custom": {
-            "drawStyle": "line",
-            "lineInterpolation": "smooth",
-            "lineWidth": 2,
-            "fillOpacity": 10,
-            "spanNulls": false,
-            "showPoints": "auto"
-          },
-          "min": 0
-        },
-        "overrides": []
-      },
-      "options": {
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        },
-        "legend": {
-          "displayMode": "table",
-          "placement": "bottom",
-          "showLegend": true,
-          "calcs": [
-            "lastNotNull",
-            "max"
-          ]
-        }
-      }
-    },
-    {
-      "id": 15,
-      "type": "timeseries",
-      "title": "Daily Total Plays (PostgreSQL)",
-      "description": "Total song_plays rows per Asia/Shanghai natural date from daily_metrics.",
-      "datasource": {
-        "type": "grafana-postgresql-datasource",
-        "uid": "${pg_datasource}"
-      },
-      "gridPos": {
-        "x": 12,
-        "y": 25,
-        "w": 12,
-        "h": 8
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "datasource": {
-            "type": "grafana-postgresql-datasource",
-            "uid": "${pg_datasource}"
-          },
-          "editorMode": "code",
-          "format": "time_series",
-          "rawQuery": true,
-          "rawSql": "SELECT\n  metric_date::timestamp AS time,\n  total_plays AS \"Total Plays\"\nFROM daily_metrics\nWHERE metric_date BETWEEN $__timeFrom()::date AND $__timeTo()::date\nORDER BY metric_date"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "custom": {
-            "drawStyle": "line",
-            "lineInterpolation": "smooth",
-            "lineWidth": 2,
-            "fillOpacity": 10,
-            "spanNulls": false,
-            "showPoints": "auto"
-          },
-          "min": 0
-        },
-        "overrides": []
-      },
-      "options": {
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        },
-        "legend": {
-          "displayMode": "table",
-          "placement": "bottom",
-          "showLegend": true,
-          "calcs": [
-            "lastNotNull",
-            "max"
-          ]
-        }
-      }
-    },
-    {
-      "id": 16,
-      "type": "table",
-      "title": "Platform Breakdown (Latest Day, PostgreSQL)",
-      "description": "Mutually-exclusive first-seen platform breakdown from the latest rolled-up daily_metrics row.",
-      "datasource": {
-        "type": "grafana-postgresql-datasource",
-        "uid": "${pg_datasource}"
-      },
-      "gridPos": {
-        "x": 0,
-        "y": 33,
-        "w": 12,
-        "h": 7
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "datasource": {
-            "type": "grafana-postgresql-datasource",
-            "uid": "${pg_datasource}"
-          },
-          "editorMode": "code",
-          "format": "table",
-          "rawQuery": true,
-          "rawSql": "SELECT kv.key AS platform, kv.value::bigint AS users\nFROM daily_metrics, jsonb_each_text(platform_breakdown) AS kv\nWHERE metric_date = (SELECT MAX(metric_date) FROM daily_metrics)\nORDER BY users DESC"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {},
-        "overrides": []
-      },
-      "options": {
-        "showHeader": true,
-        "cellHeight": "sm",
-        "footer": {
-          "show": false
-        }
-      }
-    },
-    {
-      "id": 17,
-      "type": "table",
-      "title": "Client Version Breakdown (Latest Day, PostgreSQL)",
-      "description": "Normalized <platform>/<major.minor> client version distribution from the latest rolled-up daily_metrics row.",
-      "datasource": {
-        "type": "grafana-postgresql-datasource",
-        "uid": "${pg_datasource}"
-      },
-      "gridPos": {
-        "x": 12,
-        "y": 33,
-        "w": 12,
-        "h": 7
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "datasource": {
-            "type": "grafana-postgresql-datasource",
-            "uid": "${pg_datasource}"
-          },
-          "editorMode": "code",
-          "format": "table",
-          "rawQuery": true,
-          "rawSql": "SELECT kv.key AS client_version, kv.value::bigint AS users\nFROM daily_metrics, jsonb_each_text(version_breakdown) AS kv\nWHERE metric_date = (SELECT MAX(metric_date) FROM daily_metrics)\nORDER BY users DESC"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {},
-        "overrides": []
-      },
-      "options": {
-        "showHeader": true,
-        "cellHeight": "sm",
-        "footer": {
-          "show": false
-        }
-      }
-    },
-    {
-      "id": 18,
+      "id": 7,
       "type": "row",
-      "title": "Service Metrics",
+      "title": "HTTP & Business Metrics",
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 40,
+        "y": 12,
         "w": 24,
         "h": 1
       },
       "panels": []
     },
     {
-      "id": 19,
+      "id": 8,
       "type": "timeseries",
       "title": "HTTP Request Rate (QPS)",
       "description": "Total QPS and top 15 route/status combinations, aggregated across replicas.",
@@ -1000,7 +402,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 41,
+        "y": 13,
         "w": 12,
         "h": 8
       },
@@ -1055,7 +457,7 @@
       }
     },
     {
-      "id": 20,
+      "id": 9,
       "type": "timeseries",
       "title": "HTTP Request Duration (P95 by Route)",
       "description": "95th percentile HTTP latency across replicas for the top 15 slowest routes.",
@@ -1065,7 +467,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 41,
+        "y": 13,
         "w": 12,
         "h": 8
       },
@@ -1110,7 +512,7 @@
       }
     },
     {
-      "id": 21,
+      "id": 10,
       "type": "timeseries",
       "title": "5xx Error Rate",
       "description": "Windowed 5xx error ratio using rate() instead of cumulative counters.",
@@ -1120,7 +522,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 49,
+        "y": 21,
         "w": 8,
         "h": 7
       },
@@ -1165,7 +567,7 @@
       }
     },
     {
-      "id": 22,
+      "id": 11,
       "type": "timeseries",
       "title": "5xx Errors by Route",
       "description": "Count of 5xx responses per rate interval by route.",
@@ -1175,7 +577,7 @@
       },
       "gridPos": {
         "x": 8,
-        "y": 49,
+        "y": 21,
         "w": 8,
         "h": 7
       },
@@ -1220,7 +622,7 @@
       }
     },
     {
-      "id": 23,
+      "id": 12,
       "type": "timeseries",
       "title": "4xx & Rate Limit (429) Rate",
       "description": "4xx response rate (including 429 rate-limited requests) by route.",
@@ -1230,7 +632,7 @@
       },
       "gridPos": {
         "x": 16,
-        "y": 49,
+        "y": 21,
         "w": 8,
         "h": 7
       },
@@ -1275,7 +677,7 @@
       }
     },
     {
-      "id": 24,
+      "id": 13,
       "type": "timeseries",
       "title": "Business Errors (HTTP 200 ok=false)",
       "description": "Top business errors returned inside HTTP 200 WebError::Business responses.",
@@ -1285,7 +687,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 56,
+        "y": 28,
         "w": 12,
         "h": 8
       },
@@ -1330,7 +732,7 @@
       }
     },
     {
-      "id": 25,
+      "id": 14,
       "type": "timeseries",
       "title": "Client Request Rate by Platform",
       "description": "API request rate broken down by closed platform label parsed from User-Agent.",
@@ -1340,7 +742,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 56,
+        "y": 28,
         "w": 12,
         "h": 8
       },
@@ -1388,7 +790,7 @@
       }
     },
     {
-      "id": 26,
+      "id": 15,
       "type": "timeseries",
       "title": "Image & Cover Processing Duration (P95)",
       "description": "Combinable histogram_quantile P95 across replicas for image upload, validation, WebP scaling, avatar, and cover prep.",
@@ -1398,7 +800,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 64,
+        "y": 36,
         "w": 12,
         "h": 8
       },
@@ -1483,7 +885,7 @@
       }
     },
     {
-      "id": 27,
+      "id": 16,
       "type": "timeseries",
       "title": "Recommend DB Query Duration (P50 / P95)",
       "description": "Combinable histogram_quantile latency for recommendation DB queries.",
@@ -1493,7 +895,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 64,
+        "y": 36,
         "w": 12,
         "h": 8
       },
@@ -1558,7 +960,7 @@
       }
     },
     {
-      "id": 28,
+      "id": 17,
       "type": "timeseries",
       "title": "Web Preview Plays (Website /song/*)",
       "description": "Effective 60-second website preview plays by outcome and referrer_kind.",
@@ -1568,7 +970,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 72,
+        "y": 44,
         "w": 24,
         "h": 7
       },
@@ -1613,30 +1015,30 @@
       }
     },
     {
-      "id": 29,
+      "id": 18,
       "type": "row",
       "title": "Hardware Metrics",
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 79,
+        "y": 51,
         "w": 24,
         "h": 1
       },
       "panels": []
     },
     {
-      "id": 30,
+      "id": 19,
       "type": "timeseries",
       "title": "Container CPU Usage",
-      "description": "CPU cores used by hachimi-world containers (uses $__rate_interval to avoid gaps when zoomed in).",
+      "description": "CPU cores used by hachimi-world containers.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
       },
       "gridPos": {
         "x": 0,
-        "y": 80,
+        "y": 52,
         "w": 12,
         "h": 7
       },
@@ -1681,7 +1083,7 @@
       }
     },
     {
-      "id": 31,
+      "id": 20,
       "type": "timeseries",
       "title": "Container Memory RSS",
       "description": "Resident set size (RSS) memory usage of hachimi-world containers.",
@@ -1691,7 +1093,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 80,
+        "y": 52,
         "w": 12,
         "h": 7
       },
