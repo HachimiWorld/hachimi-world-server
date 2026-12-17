@@ -898,3 +898,38 @@ async fn test_collect_song_cover_urls_includes_songs_and_pending_reviews() {
         assert!(unique.contains(pending_cover_url.as_str()));
     }).await
 }
+
+#[tokio::test]
+async fn test_jmid_get_next_skips_used_numbers() {
+    with_test_environment(|mut env| async move {
+        let uploader = with_new_random_test_user(&mut env).await;
+        let contributor = with_test_contributor_user(&mut env).await;
+        let uploader_token = uploader.token.access_token.clone();
+        let contributor_token = contributor.token.access_token.clone();
+
+        env.api.set_token(uploader_token.clone());
+        let mut first_req = publish_template(&env).await;
+        first_req.jmid = Some("JM-SKIP-002".into());
+        let first_resp: PublishResp = env.api.post("/publish/publish", &first_req).await.parse_resp().await.unwrap();
+
+        env.api.set_token(contributor_token);
+        env.api.post(
+            "/publish/review/approve",
+            &ApproveReviewReq { review_id: first_resp.review_id, comment: None },
+        ).await.parse_resp::<()>().await.unwrap();
+
+        // Published song is JM-SKIP-002; count(1) + 1 = 2 collides with 002, so get_next must skip to SKIP-003.
+        env.api.set_token(uploader_token);
+        let next: JmidGetNextResp = env.api.get("/publish/jmid/get_next").await.parse_resp().await.unwrap();
+        assert_eq!(next.jmid, "SKIP-003");
+
+        time::sleep(Duration::from_millis(100)).await;
+        let mut pending_req = publish_template(&env).await;
+        pending_req.jmid = Some(format!("JM-{}", next.jmid));
+        let _pending_resp: PublishResp = env.api.post("/publish/publish", &pending_req).await.parse_resp().await.unwrap();
+
+        // Pending review holds JM-SKIP-003; count(1) + pending(1) + 1 = 3 collides with 003, so get_next must skip to SKIP-004.
+        let next_after_pending: JmidGetNextResp = env.api.get("/publish/jmid/get_next").await.parse_resp().await.unwrap();
+        assert_eq!(next_after_pending.jmid, "SKIP-004");
+    }).await
+}
