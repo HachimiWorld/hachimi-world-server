@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            INSERT INTO daily_metrics (\n                metric_date,\n                dau,\n                play_dau,\n                anonymous_play_dau,\n                new_users,\n                total_plays,\n                new_songs,\n                new_comments,\n                new_moments,\n                platform_breakdown,\n                version_breakdown,\n                computed_at\n            )\n            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)\n            ON CONFLICT (metric_date) DO UPDATE SET\n                dau = EXCLUDED.dau,\n                play_dau = EXCLUDED.play_dau,\n                anonymous_play_dau = EXCLUDED.anonymous_play_dau,\n                new_users = EXCLUDED.new_users,\n                total_plays = EXCLUDED.total_plays,\n                new_songs = EXCLUDED.new_songs,\n                new_comments = EXCLUDED.new_comments,\n                new_moments = EXCLUDED.new_moments,\n                platform_breakdown = EXCLUDED.platform_breakdown,\n                version_breakdown = EXCLUDED.version_breakdown,\n                computed_at = EXCLUDED.computed_at\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Date",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Jsonb",
+        "Jsonb",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a2066443b075841b049767d99181926fd168999c78173b8b9e02348242112ea0"
+}

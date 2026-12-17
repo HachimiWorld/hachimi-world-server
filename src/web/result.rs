@@ -331,6 +331,12 @@ impl WebError<CommonError> {
     }
 }
 
+/// Response extension attached by `WebError::Business` so `web_metrics::track_metrics` can count
+/// business errors (which return HTTP 200) per route and error code.
+/// @since 261216
+#[derive(Debug, Clone)]
+pub struct BusinessErrorCode(pub String);
+
 /// This is used for handling the `WebError` return type in axum handlers, and convert it to a proper HTTP response.
 /// Then we can use `Result<T, WebError<E>>` as the return type for axum handlers.
 ///
@@ -342,21 +348,30 @@ impl<E: Serialize + 'static> IntoResponse for WebError<E> {
         match self {
             WebError::Business(ref resp) => {
                 let value_any = resp as &dyn Any;
-                if let Some(as_common_err) = value_any.downcast_ref::<CommonError>() {
+                let code = if let Some(as_common_err) = value_any.downcast_ref::<CommonError>() {
                     tracing::info!(
                         error_type = "common_error",
                         error_code = as_common_err.code,
                         error_msg = as_common_err.msg,
                         "Common error"
-                    )
+                    );
+                    as_common_err.code.clone()
                 } else {
-                    tracing::info!("Business error")
-                }
+                    tracing::info!(error_type = "business_error", "Business error");
+                    "other".to_string()
+                };
 
-                Json(WebResponse::err(resp)).into_response()
+                let mut response = Json(WebResponse::err(resp)).into_response();
+                response.extensions_mut().insert(BusinessErrorCode(code));
+                response
             }
             WebError::Internal(err) => {
-                tracing::error!("Internal error occurs in handlers. \n{:?}", err);
+                tracing::error!(
+                    error_type = "internal_error",
+                    error = %err,
+                    error_debug = ?err,
+                    "Internal error in handler"
+                );
                 // let error_message = format!("Something went wrong: {}", err.to_string());
                 // We choose not to expose the internal error message to the client, for security reasons.
                 let error_message = "Something went wrong";

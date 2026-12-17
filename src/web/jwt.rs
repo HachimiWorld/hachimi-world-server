@@ -72,6 +72,16 @@ pub fn decode_and_validate_access_token(token: &str) -> anyhow::Result<Claims> {
     Ok(r.claims)
 }
 
+/// Extracts and validates the signed-in [UserId] from an `Authorization: Bearer ...` header value.
+/// Returns `None` if keys are not initialized, the header is missing/malformed, or the token is invalid.
+/// @since 261216
+pub fn try_extract_bearer_uid(auth_header: Option<&str>) -> Option<UserId> {
+    let keys = JWT_KEYS.get()?;
+    let token = auth_header?.strip_prefix("Bearer ")?;
+    let data = jsonwebtoken::decode::<Claims>(token, &keys.decoding, &Validation::default()).ok()?;
+    data.claims.sub.parse::<i64>().ok().map(UserId)
+}
+
 pub fn decode_and_validate_refresh_token(token: &str) -> jsonwebtoken::errors::Result<RefreshTokenClaims> {
     let r = jsonwebtoken::decode::<RefreshTokenClaims>(
         token,

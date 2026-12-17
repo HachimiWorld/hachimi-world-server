@@ -1,5 +1,6 @@
 use crate::web::state::AppState;
 use axum::http::StatusCode;
+use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::Router;
 use serde::Deserialize;
@@ -14,6 +15,7 @@ pub mod state;
 pub mod jwt;
 pub mod result;
 mod web_metrics;
+mod activity;
 mod extractors;
 pub mod governor;
 mod request_id;
@@ -66,6 +68,10 @@ pub async fn start_main_server(
     // rejected requests are still counted.
     let api = Router::new()
         .nest("/api", routes::router())
+        .route_layer(axum::middleware::from_fn_with_state(
+            app_state.clone(),
+            activity::track_user_activity,
+        ))
         .layer(governor::governor_layer(rate_limit))
         .route_layer(axum::middleware::from_fn(web_metrics::track_metrics));
     let app = Router::new()
@@ -84,7 +90,9 @@ pub async fn start_main_server(
     Ok(())
 }
 
-async fn health() -> StatusCode {
+async fn health() -> impl axum::response::IntoResponse {
     // TODO[refactor]: Check more services
-    StatusCode::OK
+    let mut resp = StatusCode::OK.into_response();
+    resp.extensions_mut().insert(request_id::HealthCheckMarker);
+    resp
 }

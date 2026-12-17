@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            INSERT INTO user_daily_activity (\n                activity_date,\n                user_id,\n                did_play,\n                platform,\n                client_version,\n                first_seen_at,\n                last_seen_at\n            )\n            VALUES ($1, $2, $3, $4, $5, $6, $6)\n            ON CONFLICT (activity_date, user_id) DO UPDATE SET\n                did_play = user_daily_activity.did_play OR EXCLUDED.did_play,\n                platform = CASE\n                    WHEN user_daily_activity.platform = 'other' AND EXCLUDED.platform <> 'other'\n                        THEN EXCLUDED.platform\n                    ELSE user_daily_activity.platform\n                END,\n                client_version = COALESCE(user_daily_activity.client_version, EXCLUDED.client_version),\n                first_seen_at = LEAST(user_daily_activity.first_seen_at, EXCLUDED.first_seen_at),\n                last_seen_at = GREATEST(user_daily_activity.last_seen_at, EXCLUDED.last_seen_at)\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Date",
+        "Int8",
+        "Bool",
+        "Text",
+        "Text",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "53727305062750af4b870bbb92f4a9e033a55845019c59972779b22ef32fa18e"
+}

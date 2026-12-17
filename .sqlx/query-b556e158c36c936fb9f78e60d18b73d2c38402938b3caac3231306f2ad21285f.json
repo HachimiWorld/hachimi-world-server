@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            INSERT INTO song_plays (song_id, user_id, anonymous_uid, create_time)\n            VALUES\n                (1, 100001, NULL, $1),\n                (2, 100001, NULL, $1),\n                (1, 100002, NULL, $1),\n                (1, NULL, 777001, $1),\n                (1, 100001, NULL, $2),\n                (2, NULL, 777002, $2)\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b556e158c36c936fb9f78e60d18b73d2c38402938b3caac3231306f2ad21285f"
+}

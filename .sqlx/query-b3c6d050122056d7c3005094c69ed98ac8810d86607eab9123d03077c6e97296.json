@@ -1,0 +1,161 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT\n                metric_date,\n                dau,\n                play_dau,\n                anonymous_play_dau,\n                new_users,\n                total_plays,\n                new_songs,\n                new_comments,\n                new_moments,\n                platform_breakdown,\n                version_breakdown,\n                computed_at\n            FROM daily_metrics\n            WHERE metric_date >= $1 AND metric_date <= $2 ORDER BY metric_date",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "metric_date",
+        "type_info": "Date",
+        "origin": {
+          "Table": {
+            "table": "daily_metrics",
+            "name": "metric_date"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "dau",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "daily_metrics",
+            "name": "dau"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "play_dau",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "daily_metrics",
+            "name": "play_dau"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "anonymous_play_dau",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "daily_metrics",
+            "name": "anonymous_play_dau"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "new_users",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "daily_metrics",
+            "name": "new_users"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "total_plays",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "daily_metrics",
+            "name": "total_plays"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "new_songs",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "daily_metrics",
+            "name": "new_songs"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "new_comments",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "daily_metrics",
+            "name": "new_comments"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "new_moments",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "daily_metrics",
+            "name": "new_moments"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "platform_breakdown",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "daily_metrics",
+            "name": "platform_breakdown"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "version_breakdown",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "daily_metrics",
+            "name": "version_breakdown"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "computed_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "daily_metrics",
+            "name": "computed_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Date",
+        "Date"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "b3c6d050122056d7c3005094c69ed98ac8810d86607eab9123d03077c6e97296"
+}

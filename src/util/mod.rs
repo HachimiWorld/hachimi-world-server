@@ -11,6 +11,7 @@ pub mod gracefully_shutdown;
 pub mod redlock;
 pub mod bilibili;
 pub mod typesafe;
+pub mod client_ua;
 
 pub trait IsBlank {
     fn is_blank(&self) -> bool; 
