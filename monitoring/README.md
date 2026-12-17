@@ -5,6 +5,7 @@ exports them: a change to a metric should change its dashboard and alerts in the
 
 | File | What |
 |---|---|
+| `dashboards/hachimi-world.json` | Server overview: PostgreSQL totals & persisted DAU/WAU/MAU/platform/version trends, live DAU & platform gauges, HTTP QPS/latency/5xx/4xx/business errors, processing & DB histograms, web preview plays, and container CPU/RSS |
 | `dashboards/content-check.json` | Content check: policy in use, outcomes, block and error rates, TypeSafe response time, blocks by question, tokens and cost; content held back for a recheck |
 | `alerts/content-check.yaml` | Content check alerts: checks failing, blocking a lot, slow; content waiting long for its recheck, or published unchecked |
 
@@ -39,9 +40,9 @@ alert rules from the queries in the YAML.
 
 ## What the files assume
 
-- **Dashboards** pick the Prometheus data source through the `datasource` variable, so they work with
-  any data source UID. When exporting from the UI, keep panels on `${datasource}` rather than a fixed
-  UID.
+- **Dashboards** pick data sources through template variables (`datasource` for Prometheus, and
+  `pg_datasource` for PostgreSQL where used), so they work with any data source UID. When exporting
+  from the UI, keep panels on `${datasource}` / `${pg_datasource}` rather than fixed UIDs.
 - **Alert rules** can't use variables: they query the data source with UID `prometheus`. Give the
   Prometheus data source that UID, or change `datasourceUid` in the YAML.
 - Alert rules carry `service: hachimi-world-server` and `severity`. Route them to a contact point with
