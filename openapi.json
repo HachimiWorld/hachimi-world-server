@@ -12128,6 +12128,162 @@
           }
         }
       }
+    },
+    "/creator/analytics/overview": {
+      "get": {
+        "tags": [
+          "creator"
+        ],
+        "description": "@since 261218",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "range",
+            "description": "Time window: `\"7d\"`, `\"30d\"` (default), or `\"all\"`. Unknown values default to `\"30d\"`.",
+            "schema": {
+              "description": "Time window: `\"7d\"`, `\"30d\"` (default), or `\"all\"`. Unknown values default to `\"30d\"`.",
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "style": "form"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/CreatorAnalyticsOverviewResp"
+                        },
+                        "ok": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "ok",
+                        "data"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/CommonError"
+                        },
+                        "ok": {
+                          "const": false
+                        }
+                      },
+                      "required": [
+                        "ok",
+                        "data"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "text/plain; charset=utf-8": {}
+            }
+          }
+        }
+      }
+    },
+    "/creator/analytics/song": {
+      "get": {
+        "tags": [
+          "creator"
+        ],
+        "description": "@since 261218",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "range",
+            "description": "Time window: `\"7d\"`, `\"30d\"` (default), or `\"all\"`. Unknown values default to `\"30d\"`.",
+            "schema": {
+              "description": "Time window: `\"7d\"`, `\"30d\"` (default), or `\"all\"`. Unknown values default to `\"30d\"`.",
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "style": "form"
+          },
+          {
+            "in": "query",
+            "name": "song_id",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "style": "form"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/CreatorSongAnalyticsResp"
+                        },
+                        "ok": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "ok",
+                        "data"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/CommonError"
+                        },
+                        "ok": {
+                          "const": false
+                        }
+                      },
+                      "required": [
+                        "ok",
+                        "data"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "text/plain; charset=utf-8": {}
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -12218,6 +12374,76 @@
         "required": [
           "playlist_id",
           "song_id"
+        ]
+      },
+      "AnalyticsSummary": {
+        "description": "@since 261218",
+        "type": "object",
+        "properties": {
+          "anonymous_plays": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "comments": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "lifetime_comments": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "lifetime_likes": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "lifetime_plays": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "likes": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "plays": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "signed_plays": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "unique_anonymous_listeners": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "unique_listeners": {
+            "description": "Exact combined distinct listeners (`signed + anonymous`) for bounded windows (`7d` / `30d`).\n `None` for `\"all\"` to protect database memory/CPU on unbounded ranges.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "unique_signed_listeners": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        },
+        "required": [
+          "plays",
+          "lifetime_plays",
+          "signed_plays",
+          "anonymous_plays",
+          "likes",
+          "lifetime_likes",
+          "comments",
+          "lifetime_comments"
         ]
       },
       "AppPlaySourceExtra": {
@@ -12746,6 +12972,31 @@
           "playlist_id",
           "song_id",
           "target_order"
+        ]
+      },
+      "ChannelStatItem": {
+        "description": "@since 261218",
+        "type": "object",
+        "properties": {
+          "channel": {
+            "description": "Open channel identifier: `\"app\"`, `\"web_preview\"`, `\"vrchat\"`, `\"radio\"`, or future values.",
+            "type": "string"
+          },
+          "label": {
+            "description": "Optional server fallback label; clients prefer local i18n for known channels.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "plays": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "required": [
+          "channel",
+          "plays"
         ]
       },
       "CheckContributorResp": {
@@ -13448,6 +13699,314 @@
         },
         "required": [
           "origin_type"
+        ]
+      },
+      "CreatorAnalyticsOverviewResp": {
+        "description": "@since 261218",
+        "type": "object",
+        "properties": {
+          "channels": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChannelStatItem"
+            }
+          },
+          "generated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "granularity": {
+            "description": "`\"day\"` | `\"week\"` | `\"month\"`",
+            "type": "string"
+          },
+          "has_songs": {
+            "type": "boolean"
+          },
+          "legacy_plays": {
+            "description": "Number of plays in this window whose raw `song_plays.source_type` was `NULL`\n (pre-`#1466` history). Included under `app` in `channels` and merged into `app.unknown` in `scenes`.",
+            "type": "integer",
+            "format": "int64"
+          },
+          "private_playlist_plays": {
+            "description": "Aggregated plays from private, hidden, or deleted playlists (never exposes names/IDs).",
+            "type": "integer",
+            "format": "int64"
+          },
+          "public_songs": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "range": {
+            "description": "`\"7d\"` | `\"30d\"` | `\"all\"`",
+            "type": "string"
+          },
+          "scenes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SceneStatItem"
+            }
+          },
+          "songs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CreatorSongStatRow"
+            }
+          },
+          "summary": {
+            "$ref": "#/components/schemas/AnalyticsSummary"
+          },
+          "timezone": {
+            "description": "Canonical natural-day timezone (`\"Asia/Shanghai\"`).",
+            "type": "string"
+          },
+          "top_playlists": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SourcePlaylistItem"
+            }
+          },
+          "total_songs": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "trend": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TrendPoint"
+            }
+          },
+          "triggers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TriggerStatItem"
+            }
+          },
+          "web_referrers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReferrerStatItem"
+            }
+          }
+        },
+        "required": [
+          "range",
+          "granularity",
+          "timezone",
+          "generated_at",
+          "has_songs",
+          "total_songs",
+          "public_songs",
+          "summary",
+          "trend",
+          "channels",
+          "legacy_plays",
+          "triggers",
+          "scenes",
+          "web_referrers",
+          "top_playlists",
+          "private_playlist_plays",
+          "songs"
+        ]
+      },
+      "CreatorSongAnalyticsResp": {
+        "description": "@since 261218",
+        "type": "object",
+        "properties": {
+          "channels": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChannelStatItem"
+            }
+          },
+          "generated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "granularity": {
+            "description": "`\"day\"` | `\"week\"` | `\"month\"`",
+            "type": "string"
+          },
+          "legacy_plays": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "private_playlist_plays": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "range": {
+            "description": "`\"7d\"` | `\"30d\"` | `\"all\"`",
+            "type": "string"
+          },
+          "scenes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SceneStatItem"
+            }
+          },
+          "song": {
+            "$ref": "#/components/schemas/CreatorSongBrief"
+          },
+          "summary": {
+            "$ref": "#/components/schemas/AnalyticsSummary"
+          },
+          "timezone": {
+            "description": "Canonical natural-day timezone (`\"Asia/Shanghai\"`).",
+            "type": "string"
+          },
+          "top_playlists": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SourcePlaylistItem"
+            }
+          },
+          "trend": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TrendPoint"
+            }
+          },
+          "triggers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TriggerStatItem"
+            }
+          },
+          "web_referrers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReferrerStatItem"
+            }
+          }
+        },
+        "required": [
+          "range",
+          "granularity",
+          "timezone",
+          "generated_at",
+          "song",
+          "summary",
+          "trend",
+          "channels",
+          "legacy_plays",
+          "triggers",
+          "scenes",
+          "web_referrers",
+          "top_playlists",
+          "private_playlist_plays"
+        ]
+      },
+      "CreatorSongBrief": {
+        "description": "@since 261218",
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "cover_url": {
+            "type": "string"
+          },
+          "display_id": {
+            "type": "string"
+          },
+          "is_hidden": {
+            "type": "boolean"
+          },
+          "is_private": {
+            "type": "boolean"
+          },
+          "release_time": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "song_id": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "required": [
+          "song_id",
+          "display_id",
+          "title",
+          "cover_url",
+          "is_private",
+          "is_hidden",
+          "release_time"
+        ]
+      },
+      "CreatorSongStatRow": {
+        "description": "@since 261218",
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "cover_url": {
+            "type": "string"
+          },
+          "display_id": {
+            "type": "string"
+          },
+          "is_hidden": {
+            "type": "boolean"
+          },
+          "is_private": {
+            "type": "boolean"
+          },
+          "lifetime_likes": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "lifetime_plays": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "likes": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "plays": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "release_time": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "song_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "top_source_label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "top_source_plays": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "top_source_type": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "song_id",
+          "display_id",
+          "title",
+          "cover_url",
+          "is_private",
+          "is_hidden",
+          "release_time",
+          "plays",
+          "lifetime_plays",
+          "likes",
+          "lifetime_likes",
+          "top_source_plays"
         ]
       },
       "CursorReq": {
@@ -16235,6 +16794,20 @@
           "data"
         ]
       },
+      "OverviewReq": {
+        "description": "@since 261218",
+        "type": "object",
+        "properties": {
+          "range": {
+            "description": "Time window: `\"7d\"`, `\"30d\"` (default), or `\"all\"`. Unknown values default to `\"30d\"`.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        }
+      },
       "PageByUserReq": {
         "type": "object",
         "properties": {
@@ -17879,6 +18452,30 @@
           "other"
         ]
       },
+      "ReferrerStatItem": {
+        "description": "@since 261218",
+        "type": "object",
+        "properties": {
+          "kind": {
+            "description": "Open referrer identifier: `\"bilibili\"`, `\"search\"`, `\"social\"`, `\"direct\"`, `\"other\"`.",
+            "type": "string"
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "plays": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "required": [
+          "kind",
+          "plays"
+        ]
+      },
       "RefreshTokenReq": {
         "type": "object",
         "properties": {
@@ -18492,6 +19089,35 @@
           "explicit"
         ]
       },
+      "SceneStatItem": {
+        "description": "@since 261218",
+        "type": "object",
+        "properties": {
+          "channel": {
+            "description": "Top-level channel prefix (e.g. `\"app\"`, `\"web_preview\"`, `\"vrchat\"`).",
+            "type": "string"
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "plays": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "source_type": {
+            "description": "Open scene identifier (e.g. `\"app.home.recommend\"`, `\"app.playlist\"`, `\"app.unknown\"`,\n `\"web_preview.song_page\"`).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_type",
+          "channel",
+          "plays"
+        ]
+      },
       "SearchReq": {
         "type": "object",
         "properties": {
@@ -18938,6 +19564,27 @@
           "start_time"
         ]
       },
+      "SongAnalyticsReq": {
+        "description": "@since 261218",
+        "type": "object",
+        "properties": {
+          "range": {
+            "description": "Time window: `\"7d\"`, `\"30d\"` (default), or `\"all\"`. Unknown values default to `\"30d\"`.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "song_id": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "required": [
+          "song_id"
+        ]
+      },
       "SongCursorListResp": {
         "type": "object",
         "properties": {
@@ -19144,6 +19791,34 @@
           "metadata",
           "lyrics",
           "cover"
+        ]
+      },
+      "SourcePlaylistItem": {
+        "description": "@since 261218",
+        "type": "object",
+        "properties": {
+          "cover_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "playlist_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "plays": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "required": [
+          "playlist_id",
+          "name",
+          "plays"
         ]
       },
       "SubmitCaptchaReq": {
@@ -19468,6 +20143,53 @@
         },
         "required": [
           "song_id"
+        ]
+      },
+      "TrendPoint": {
+        "description": "@since 261218",
+        "type": "object",
+        "properties": {
+          "date": {
+            "description": "Bucket start date (`\"YYYY-MM-DD\"` in `Asia/Shanghai`).",
+            "type": "string"
+          },
+          "likes": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "plays": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "required": [
+          "date",
+          "plays",
+          "likes"
+        ]
+      },
+      "TriggerStatItem": {
+        "description": "@since 261218",
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "plays": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "trigger": {
+            "description": "Open trigger identifier: `\"manual\"`, `\"auto\"`, or future values.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "trigger",
+          "plays"
         ]
       },
       "UgcPreview": {

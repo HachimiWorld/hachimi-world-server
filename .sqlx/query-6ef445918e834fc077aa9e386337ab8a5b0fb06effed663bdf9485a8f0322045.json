@@ -1,0 +1,36 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT\n                song_id AS \"song_id: SongId\",\n                COUNT(*) AS \"likes!\"\n            FROM song_likes\n            WHERE song_id = ANY($1)\n              AND user_id <> $2\n            GROUP BY song_id\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "song_id: SongId",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "song_likes",
+            "name": "song_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "likes!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8Array",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      null
+    ]
+  },
+  "hash": "6ef445918e834fc077aa9e386337ab8a5b0fb06effed663bdf9485a8f0322045"
+}

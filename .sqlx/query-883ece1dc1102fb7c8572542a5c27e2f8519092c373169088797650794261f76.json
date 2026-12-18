@@ -1,0 +1,45 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT\n                (create_time AT TIME ZONE $4)::date AS \"stat_date!\",\n                song_id AS \"song_id: SongId\",\n                COUNT(*) AS \"likes!\"\n            FROM song_likes\n            WHERE song_id = ANY($1)\n              AND user_id <> $2\n              AND ($3::timestamptz IS NULL OR create_time >= $3)\n            GROUP BY (create_time AT TIME ZONE $4)::date, song_id\n            ORDER BY 1 ASC, 2 ASC\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "stat_date!",
+        "type_info": "Date",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "song_id: SongId",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "song_likes",
+            "name": "song_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "likes!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8Array",
+        "Int8",
+        "Timestamptz",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      false,
+      null
+    ]
+  },
+  "hash": "883ece1dc1102fb7c8572542a5c27e2f8519092c373169088797650794261f76"
+}

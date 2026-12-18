@@ -1,0 +1,73 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT\n                (create_time AT TIME ZONE $4)::date AS \"stat_date!\",\n                song_id AS \"song_id: SongId\",\n                COUNT(*) AS \"total_plays!\",\n                COUNT(*) FILTER (WHERE user_id IS NOT NULL) AS \"signed_plays!\",\n                COUNT(*) FILTER (WHERE user_id IS NULL AND anonymous_uid IS NOT NULL) AS \"anonymous_plays!\",\n                COUNT(*) FILTER (WHERE source_extra->>'trigger' = 'manual') AS \"manual_plays!\",\n                COUNT(*) FILTER (WHERE source_extra->>'trigger' = 'auto') AS \"auto_plays!\"\n            FROM song_plays\n            WHERE song_id = ANY($1)\n              AND ($2::timestamptz IS NULL OR create_time >= $2)\n              AND (cardinality($3::date[]) = 0 OR NOT ((create_time AT TIME ZONE $4)::date = ANY($3::date[])))\n            GROUP BY (create_time AT TIME ZONE $4)::date, song_id\n            ORDER BY 1 ASC, 2 ASC\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "stat_date!",
+        "type_info": "Date",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "song_id: SongId",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "song_plays",
+            "name": "song_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "total_plays!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "signed_plays!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "anonymous_plays!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "manual_plays!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "auto_plays!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8Array",
+        "Timestamptz",
+        "DateArray",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      false,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "539d7036df396f44a5f397644bc4a31cc9b1b041d9ef022ea3c226a6cb1d43bb"
+}

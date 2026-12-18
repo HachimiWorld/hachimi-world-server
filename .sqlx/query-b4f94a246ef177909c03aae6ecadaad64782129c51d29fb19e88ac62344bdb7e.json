@@ -1,0 +1,32 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT\n                COUNT(*) FILTER (WHERE $3::timestamptz IS NULL OR create_time >= $3) AS \"period_comments!\",\n                COUNT(*) AS \"lifetime_comments!\"\n            FROM comments\n            WHERE target_type = 'song'\n              AND target_id = ANY($1)\n              AND user_id <> $2\n              AND NOT is_hidden\n              AND delete_time IS NULL\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "period_comments!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "lifetime_comments!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8Array",
+        "Int8",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "b4f94a246ef177909c03aae6ecadaad64782129c51d29fb19e88ac62344bdb7e"
+}

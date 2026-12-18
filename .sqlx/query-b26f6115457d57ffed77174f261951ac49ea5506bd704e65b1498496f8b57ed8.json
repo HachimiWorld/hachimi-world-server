@@ -1,0 +1,31 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT\n                COUNT(DISTINCT user_id) FILTER (WHERE user_id IS NOT NULL) AS \"signed_listeners!\",\n                COUNT(DISTINCT anonymous_uid) FILTER (WHERE user_id IS NULL AND anonymous_uid IS NOT NULL) AS \"anonymous_listeners!\"\n            FROM song_plays\n            WHERE song_id = ANY($1)\n              AND create_time >= $2\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "signed_listeners!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "anonymous_listeners!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8Array",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "b26f6115457d57ffed77174f261951ac49ea5506bd704e65b1498496f8b57ed8"
+}

@@ -1,0 +1,78 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT\n                stat_date,\n                song_id as \"song_id: _\",\n                source_type,\n                play_count,\n                computed_at\n            FROM song_play_daily_source_stats\n            WHERE song_id = ANY($1) AND ($2::date IS NULL OR stat_date >= $2) AND stat_date <= $3 ORDER BY stat_date ASC, song_id ASC, source_type ASC",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "stat_date",
+        "type_info": "Date",
+        "origin": {
+          "Table": {
+            "table": "song_play_daily_source_stats",
+            "name": "stat_date"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "song_id: _",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "song_play_daily_source_stats",
+            "name": "song_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "source_type",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "song_play_daily_source_stats",
+            "name": "source_type"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "play_count",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "song_play_daily_source_stats",
+            "name": "play_count"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "computed_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "song_play_daily_source_stats",
+            "name": "computed_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8Array",
+        "Date",
+        "Date"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "4e9d09a2e3af2d5c826058d23f9f36d408ae6f006613dcbb3bf6ed6af9df03ce"
+}
