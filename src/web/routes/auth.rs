@@ -3,7 +3,7 @@ use crate::db::user::{IUserDao, User, UserDao, UserId};
 use crate::db::CrudDao;
 use crate::search::user::UserDocument;
 use crate::service::auth_source::{
-    normalize_auth_extra, AppAuthSourceExtra, AuthFlow, AuthSourceSpec, ClientAuthSource,
+    AppAuthSourceExtra, AuthFlow, AuthSourceSpec, ClientAuthSource, RegisterAttribution,
 };
 use crate::service::captcha::{
     consume_captcha, get_captcha_status, invalidate_captcha, verify_captcha, CaptchaStatus,
@@ -50,10 +50,10 @@ pub fn router() -> ApiRouter<AppState> {
         .nest("/email", super::email_change::router())
 }
 
-fn record_auth_event(
+fn record_auth_event<S: AuthSourceSpec>(
     stage: &'static str,
     flow: AuthFlow,
-    source: &'static str,
+    source: &S,
     platform: ClientPlatform,
     outcome: &'static str,
 ) {
@@ -61,7 +61,7 @@ fn record_auth_event(
         METRIC_AUTH_FUNNEL_EVENTS,
         "stage" => stage,
         "flow" => flow.as_str(),
-        "source" => source,
+        "source" => source.source_type(),
         "platform" => platform.as_str(),
         "outcome" => outcome,
     )
@@ -111,28 +111,27 @@ async fn email_register(
     let code = req.code.trim();
     let auth_source =
         ClientAuthSource::from_request(req.source.as_deref(), req.source_extra.clone());
-    let source_label = auth_source.source_label();
 
     // Validate cheap format checks before checking or consuming captcha / verification code
     if req.password.len() < 8 {
-        record_auth_event("register", AuthFlow::Register, source_label, client.platform, "fail");
+        record_auth_event("register", AuthFlow::Register, &auth_source, client.platform, "fail");
         err!("invalid_password", "Password must be at least 8 characters")
     }
 
     if !email_change::is_valid_email(email) {
-        record_auth_event("register", AuthFlow::Register, source_label, client.platform, "fail");
+        record_auth_event("register", AuthFlow::Register, &auth_source, client.platform, "fail");
         err!("invalid_email", "Invalid email pattern")
     }
 
     let captcha = service::captcha::verify_captcha(&mut state.redis_conn, &req.captcha_key).await?;
     if !captcha {
-        record_auth_event("register", AuthFlow::Register, source_label, client.platform, "fail");
+        record_auth_event("register", AuthFlow::Register, &auth_source, client.platform, "fail");
         err!("invalid_captcha", "Invalid captcha")
     }
 
     let pass = verification_code::verify_code(&mut state.redis_conn, email, code).await?;
     if !pass {
-        record_auth_event("register", AuthFlow::Register, source_label, client.platform, "fail");
+        record_auth_event("register", AuthFlow::Register, &auth_source, client.platform, "fail");
         err!("invalid_verify_code", "Invalid verify code!")
     }
 
@@ -141,7 +140,7 @@ async fn email_register(
 
     // 1. Check user existence
     if UserDao::get_by_email(&state.sql_pool, email).await?.is_some() {
-        record_auth_event("register", AuthFlow::Register, source_label, client.platform, "fail");
+        record_auth_event("register", AuthFlow::Register, &auth_source, client.platform, "fail");
         err!("email_existed", "Email already exists!")
     }
 
@@ -156,6 +155,7 @@ async fn email_register(
     let password_hash = bcrypt::hash(&req.password, bcrypt::DEFAULT_COST)?;
 
     // 3. Create user
+    let attribution = RegisterAttribution::from_spec(&auth_source);
     let mut entity = User {
         id: UserId(0),
         username: username.clone(),
@@ -170,8 +170,8 @@ async fn email_register(
         update_time: Utc::now(),
         follower_count: Some(0),
         following_count: Some(0),
-        register_source: Some(auth_source.source_type()),
-        register_source_extra: normalize_auth_extra(auth_source.extra()),
+        register_source: attribution.register_source,
+        register_source_extra: attribution.register_source_extra,
     };
     let uid = UserDao::insert(&state.sql_pool, &mut entity).await?;
 
@@ -196,7 +196,7 @@ async fn email_register(
     )
     .await?;
 
-    record_auth_event("register", AuthFlow::Register, source_label, client.platform, "ok");
+    record_auth_event("register", AuthFlow::Register, &auth_source, client.platform, "ok");
     ok!(EmailRegisterResp {
         uid,
         generated_username: username,
@@ -234,11 +234,11 @@ async fn email_login(
     req: Json<LoginReq>,
 ) -> WebResult<LoginResp> {
     let email = req.email.trim();
-    let source_label = ClientAuthSource::from_request(req.source.as_deref(), None).source_label();
+    let auth_source = ClientAuthSource::from_request(req.source.as_deref(), None);
 
     let captcha = consume_captcha(&mut state.redis_conn, &req.captcha_key).await?;
     if !captcha {
-        record_auth_event("login", AuthFlow::Login, source_label, client.platform, "fail");
+        record_auth_event("login", AuthFlow::Login, &auth_source, client.platform, "fail");
         err!("invalid_captcha", "Invalid captcha")
     }
 
@@ -247,12 +247,12 @@ async fn email_login(
             let user = if let Some(user) = UserDao::get_by_email(&state.sql_pool, email).await? {
                 user
             } else {
-                record_auth_event("login", AuthFlow::Login, source_label, client.platform, "fail");
+                record_auth_event("login", AuthFlow::Login, &auth_source, client.platform, "fail");
                 err!("password_not_match", "Password not match!")
             };
 
             if !bcrypt::verify(&req.password, &user.password_hash)? {
-                record_auth_event("login", AuthFlow::Login, source_label, client.platform, "fail");
+                record_auth_event("login", AuthFlow::Login, &auth_source, client.platform, "fail");
                 err!("password_not_match", "Password not match!")
             }
 
@@ -265,7 +265,7 @@ async fn email_login(
             )
             .await?;
 
-            record_auth_event("login", AuthFlow::Login, source_label, client.platform, "ok");
+            record_auth_event("login", AuthFlow::Login, &auth_source, client.platform, "ok");
             ok!(LoginResp {
                 uid: user.id,
                 username: user.username,
@@ -274,7 +274,7 @@ async fn email_login(
         }
         Some(_) => {
             // TODO[security](auth): check 2fa code
-            record_auth_event("login", AuthFlow::Login, source_label, client.platform, "fail");
+            record_auth_event("login", AuthFlow::Login, &auth_source, client.platform, "fail");
             err!("invalid_code", "Invalid code")
         }
     }
@@ -395,13 +395,13 @@ async fn send_email_code(
 ) -> WebResult<()> {
     let email = req.email.trim();
     let flow = AuthFlow::from_client(req.flow.as_deref());
-    let source_label = ClientAuthSource::from_request(req.source.as_deref(), None).source_label();
+    let auth_source = ClientAuthSource::from_request(req.source.as_deref(), None);
     if !email_change::is_valid_email(email) {
-        record_auth_event("otp_send", flow, source_label, client.platform, "fail");
+        record_auth_event("otp_send", flow, &auth_source, client.platform, "fail");
         err!("invalid_email", "Invalid email pattern");
     }
     if verification_code::is_disposable_email(email) {
-        record_auth_event("otp_send", flow, source_label, client.platform, "fail");
+        record_auth_event("otp_send", flow, &auth_source, client.platform, "fail");
         err!("disposable_email", "Disposable email addresses are not supported");
     }
 
@@ -409,12 +409,12 @@ async fn send_email_code(
 
     let limit_absent: bool = verification_code::set_limit_nx(&mut redis, email).await?;
     if !limit_absent {
-        record_auth_event("otp_send", flow, source_label, client.platform, "fail");
+        record_auth_event("otp_send", flow, &auth_source, client.platform, "fail");
         err!("too_many_requests", "Too many requests, please try again later!");
     }
 
     if !verification_code::check_and_incr_send_quota(&mut redis, email, &ip).await? {
-        record_auth_event("otp_send", flow, source_label, client.platform, "fail");
+        record_auth_event("otp_send", flow, &auth_source, client.platform, "fail");
         err!("too_many_requests", "Too many requests, please try again later!");
     }
 
@@ -424,11 +424,11 @@ async fn send_email_code(
     let email_cfg: EmailConfig = state.config.get_and_parse("email")?;
     if let Err(e) = mailer::send_verification_code(&email_cfg, email, &code).await {
         let _ = verification_code::clear_limit_and_code(&mut redis, email).await;
-        record_auth_event("otp_send", flow, source_label, client.platform, "fail");
+        record_auth_event("otp_send", flow, &auth_source, client.platform, "fail");
         return Err(e.into());
     }
 
-    record_auth_event("otp_send", flow, source_label, client.platform, "ok");
+    record_auth_event("otp_send", flow, &auth_source, client.platform, "ok");
     ok!(())
 }
 
@@ -521,25 +521,26 @@ async fn reset_password(
 ) -> WebResult<()> {
     let email = req.email.trim();
     let code = req.code.trim();
+    let auth_source = ClientAuthSource::unknown();
 
     if req.new_password.len() < 8 {
-        record_auth_event("reset_password", AuthFlow::ResetPassword, "app.unknown", client.platform, "fail");
+        record_auth_event("reset_password", AuthFlow::ResetPassword, &auth_source, client.platform, "fail");
         err!("invalid_password", "Password must be at least 8 characters")
     }
     if !email_change::is_valid_email(email) {
-        record_auth_event("reset_password", AuthFlow::ResetPassword, "app.unknown", client.platform, "fail");
+        record_auth_event("reset_password", AuthFlow::ResetPassword, &auth_source, client.platform, "fail");
         err!("invalid_email", "Invalid email pattern")
     }
 
     // Verify captcha BEFORE verification_code so a failed captcha never destroys the user's OTP
     let captcha_pass = verify_captcha(&mut state.redis_conn, req.captcha_key.as_str()).await?;
     if !captcha_pass {
-        record_auth_event("reset_password", AuthFlow::ResetPassword, "app.unknown", client.platform, "fail");
+        record_auth_event("reset_password", AuthFlow::ResetPassword, &auth_source, client.platform, "fail");
         err!("invalid_captcha", "Invalid captcha")
     }
 
     if !verification_code::verify_code(&mut state.redis_conn, email, code).await? {
-        record_auth_event("reset_password", AuthFlow::ResetPassword, "app.unknown", client.platform, "fail");
+        record_auth_event("reset_password", AuthFlow::ResetPassword, &auth_source, client.platform, "fail");
         err!("invalid_verify_code", "Invalid verify code!")
     }
 
@@ -549,7 +550,7 @@ async fn reset_password(
     let mut user = if let Some(user) = UserDao::get_by_email(&mut *tx, email).await? {
         user
     } else {
-        record_auth_event("reset_password", AuthFlow::ResetPassword, "app.unknown", client.platform, "fail");
+        record_auth_event("reset_password", AuthFlow::ResetPassword, &auth_source, client.platform, "fail");
         err!("invalid_user", "Invalid user")
     };
     user.password_hash = bcrypt::hash(req.new_password.as_str(), bcrypt::DEFAULT_COST)?;
@@ -562,7 +563,7 @@ async fn reset_password(
     }
     tx.commit().await?;
 
-    record_auth_event("reset_password", AuthFlow::ResetPassword, "app.unknown", client.platform, "ok");
+    record_auth_event("reset_password", AuthFlow::ResetPassword, &auth_source, client.platform, "ok");
     ok!(())
 }
 
@@ -671,9 +672,9 @@ async fn generate_captcha(
     let cfg = state.config.get_and_parse::<TurnstileCfg>("turnstile")?;
     let key = service::captcha::generate_new_captcha(&mut state.redis_conn, &cfg).await?;
     let flow = AuthFlow::from_client(req.flow.as_deref());
-    let source_label = ClientAuthSource::from_request(req.source.as_deref(), None).source_label();
+    let auth_source = ClientAuthSource::from_request(req.source.as_deref(), None);
 
-    record_auth_event("captcha_generate", flow, source_label, client.platform, "ok");
+    record_auth_event("captcha_generate", flow, &auth_source, client.platform, "ok");
     ok!(GenerateCaptchaResp {
         captcha_key: key.clone(),
         url: format!("{}?captcha_key={}", cfg.captcha_page_url, key),
@@ -719,11 +720,12 @@ async fn submit_captcha(
         &req.token,
     )
     .await?;
+    let auth_source = ClientAuthSource::unknown();
     if pass {
-        record_auth_event("captcha_submit", AuthFlow::Unknown, "app.unknown", client.platform, "ok");
+        record_auth_event("captcha_submit", AuthFlow::Unknown, &auth_source, client.platform, "ok");
         ok!(())
     } else {
-        record_auth_event("captcha_submit", AuthFlow::Unknown, "app.unknown", client.platform, "fail");
+        record_auth_event("captcha_submit", AuthFlow::Unknown, &auth_source, client.platform, "fail");
         err!("captcha_failed", "Captcha verification failed")
     }
 }

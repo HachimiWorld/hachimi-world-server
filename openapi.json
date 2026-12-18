@@ -12251,7 +12251,7 @@
         ]
       },
       "AppAuthSourceExtra": {
-        "description": "Bounded, low-cardinality context accepted on `/auth/register/email`.\n\n Only whitelisted positive entity IDs belonging to the resolved `source` scene (plus optional\n positive `inviter_uid` for share/referral attribution) are retained; empty payloads normalize to\n SQL `NULL`, and invalid IDs are silently dropped so referral metadata never blocks registration.\n @since 261217",
+        "description": "Bounded, low-cardinality context accepted on `/auth/register/email`.\n\n Only whitelisted positive entity IDs permitted by the resolved channel scene (plus optional\n positive `inviter_uid` for share/referral attribution) are retained; empty payloads normalize to\n SQL `NULL`, and invalid IDs are silently dropped so referral metadata never blocks registration.\n @since 261217",
         "type": "object",
         "properties": {
           "inviter_uid": {
