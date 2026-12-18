@@ -22,6 +22,12 @@
   - Lyrics preprocessing strips `[mm:ss(.fff)]` and `<mm:ss(.fff)>` time tags while keeping header tags (`[ti:]`, `[ar:]`, `[al:]`, `[by:]`, `[tool:]`), skips blank/placeholder-only lyrics, checks lyrics up to `3,500` characters, and routes lyrics over `3,500` characters directly to manual review.
   - `/publish/review/page_contributor` (`content_check: PublishReviewContentCheckSummary`) and `/publish/review/detail` for contributors (`content_check: PublishReviewContentCheckDetail`) expose check status and flagged fields/reasons; author responses keep `content_check` omitted.
   - Emits Prometheus metrics `song_publish_check_settled_total` (`type`, `outcome`), `song_publish_check_pending`, and `song_publish_check_oldest_pending_seconds`.
+- Registration & authentication Phase P0 endpoints, inline/loopback CAPTCHA bridge, and `AuthSource` attribution:
+  - `/auth/captcha/generate` accepts optional `flow` (`login` | `register` | `reset_password`) and `source` query parameters, and returns `site_key` and `already_passed` alongside `captcha_key` and `url`
+  - `/auth/captcha/status` (GET, public): polls Turnstile challenge state (`pending` | `passed` | `failed` | `expired`) for inline / loopback client auto-continuation
+  - Fine-grained registration & login entry attribution (`service::auth_source`, modeled after `PlaySourceSpec`): `/auth/register/email` accepts optional `source` (`app.*` / `website.*` scenes; omitted or unrecognized values fall back to `app.unknown`) and bounded `source_extra` (`song_id`, `playlist_id`, `moment_id`, `post_id`, `profile_uid`, `inviter_uid`, pruned per scene so malformed context never blocks signup) and persists immutable `register_source` + `register_source_extra` on `users`; `/auth/login/email` and `/auth/send_email_code` accept optional `source` (and `flow`) for pure server-side `auth_funnel_events_total{stage,flow,source,platform,outcome}` metrics
+  - `/auth/captcha` HTML page now supports `embed=1` compact light/dark inline layout, Android/iOS/Web JS bridge callbacks, and validated `http://127.0.0.1:<1024..65535>/captcha/callback` loopback redirects for Desktop clients
+  - Emits Prometheus histogram `auth_email_send_duration_seconds{provider_bucket,outcome}` (closed provider set: `qq` | `163` | `126` | `gmail` | `outlook` | `icloud` | `other`) and Grafana panels for funnel progression and SMTP delivery latency
 
 ### Changed
 
@@ -33,6 +39,10 @@
 - Prepared `creators.jmid_prefix` for rolling-deploy nullability (Step 1 of `creators` table materialization; no SQL schema migration yet): `Creator.jmid_prefix` is now decoded as `Option<String>` via `jmid_prefix as "jmid_prefix?"`, `/publish/jmid/{mine,get_next}` and `/publish/change_jmid` treat `NULL` prefixes as not yet specified, reserving a prefix updates an existing `NULL`-prefix row in place via `CreatorDao::reserve_jmid_prefix`, and approval activates via `CreatorDao::activate_jmid_prefix`. Deploy this binary to all instances before applying Step 2's `DROP NOT NULL` + backfill migration.
 - Submitting `POST /publish/modify` on a song that already has a pending `TYPE_MODIFY` review now merges into that pending review in place (`revision += 1`, appends an `ACTION_MODIFY` history entry, resets `check_status = 'pending'`, and returns the reused `review_id`) instead of creating duplicate pending modify reviews.
 - `POST /publish/review/modify` no longer sends immediate contributor reminder emails for potentially auto-approvable `TYPE_MODIFY` edits (non-audio, unhidden, content checks enabled), reducing email noise before auto-approval.
+- Verification code email subject now places the 6-digit code first (`"{code} 是你的基米天堂验证码"`) for lock-screen banner visibility, and SMTP transport runs inside `tokio::task::spawn_blocking` with a 10-second socket timeout.
+- `/auth/send_email_code` enforces per-IP (15 / 10 min) and per-email (15 / 24 h) send quotas, blocks disposable email domains, trims email whitespace across all `/auth/*` handlers, and automatically clears the 60-second resend lock if SMTP delivery fails.
+- `/auth/email_register` and `/auth/reset_password` validate email format and password minimum length (`>= 8` chars) before consuming one-time CAPTCHA or email OTP tokens, and retry default `神人xxxxxxxx` username collisions on registration; `/auth/refresh_token` updates `device_info` display labels in place across client upgrades without invalidating active sessions.
+- Refactored `service::captcha` challenge state tracking to support status polling, retryable challenge attempts, and atomic single-use consumption on login.
 
 ### Fixed
 

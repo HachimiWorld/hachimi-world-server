@@ -30,6 +30,7 @@ async fn login(env: &TestEnvironment, email: &str, password: &str) -> Result<Log
         device_info: "test".to_string(),
         code: None,
         captcha_key,
+        source: None,
     }).await.parse_resp::<LoginResp>().await.map_err(|e| e.code)
 }
 

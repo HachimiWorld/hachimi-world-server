@@ -6,7 +6,7 @@ exports them: a change to a metric should change its dashboard and alerts in the
 | File | What |
 |---|---|
 | `dashboards/hachimi-world-growth.json` | Growth & retention (PostgreSQL, default 90d): totals, persisted DAU/WAU/MAU, D1/D7 retention, DAU/MAU stickiness, daily new users/content/plays, and platform/version breakdowns |
-| `dashboards/hachimi-world-service.json` | Real-time service health (Prometheus, default 24h): live DAU & platform gauges, HTTP QPS/latency/5xx/4xx/business errors, processing & DB histograms, web preview plays, and container CPU/RSS |
+| `dashboards/hachimi-world-service.json` | Real-time service health (Prometheus, default 24h): live DAU & platform gauges, HTTP QPS/latency/5xx/4xx/business errors, auth funnel & OTP email latency, processing & DB histograms, web preview plays, and container CPU/RSS |
 | `dashboards/content-check.json` | Content check: policy in use, outcomes, block and error rates, TypeSafe response time, blocks by question, tokens and cost; content held back for a recheck |
 | `alerts/content-check.yaml` | Content check alerts: checks failing, blocking a lot, slow; content waiting long for its recheck, or published unchecked |
 
@@ -71,8 +71,8 @@ across the instances that run side by side during a rollout. Give every new hist
 All application histograms (`http_requests_duration_seconds`, `content_check_duration_seconds`,
 `upload_image_duration_secs`, `avatar_processing_duration_secs`, `image_validation_duration_secs`,
 `image_scale_down_to_webp_duration_secs`, `song_cover_prepare_duration_secs`,
-`recommend_get_from_db_duration_seconds`, and `recommend_random_get_from_db_duration_seconds`) have
-explicit buckets configured in `src/web/web_metrics.rs`.
+`recommend_get_from_db_duration_seconds`, `recommend_random_get_from_db_duration_seconds`, and
+`auth_email_send_duration_seconds`) have explicit buckets configured in `src/web/web_metrics.rs`.
 
 Daily snapshots are persisted in PostgreSQL (`user_daily_activity` and the derived `daily_metrics`
 table, rolled up daily at `00:05 Asia/Shanghai`). Client version breakdowns live in PostgreSQL
@@ -125,6 +125,13 @@ auto-approved when checks fail or time out.
 
 The two gauges are read from the database by every replica (at most once per poll interval), so
 they report the same global value everywhere: aggregate them with `max`, not `sum`.
+
+## Auth funnel & verification email metrics
+
+| Metric | Type | Labels | Notes |
+|---|---|---|---|
+| `auth_funnel_events_total` | counter | `stage` (`captcha_generate`, `captcha_submit`, `otp_send`, `register`, `login`, `reset_password`), `flow` (`login`, `register`, `reset_password`, `unknown`), `source` (closed `<channel>.<scene>`, e.g. `app.song_like`, `app.topbar`, `website.song_page`, `app.unknown`), `platform` (closed `ClientPlatform`), `outcome` (`ok`, `fail`) | Pure server-side registration/login funnel transitions across `/api/auth/*` |
+| `auth_email_send_duration_seconds` | histogram, 0.05–10 s | `provider_bucket` (`qq`, `163`, `126`, `gmail`, `outlook`, `icloud`, `other`), `outcome` (`ok`, `error`) | SMTP verification-code send latency bucketed by major mail domain without storing PII |
 
 ## Web preview play metrics
 

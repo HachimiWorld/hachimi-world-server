@@ -1015,13 +1015,123 @@
       }
     },
     {
+      "id": 21,
+      "type": "timeseries",
+      "title": "Auth Funnel Events by Stage & Outcome",
+      "description": "Pure server-side registration and login funnel transitions by stage, platform, and outcome.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 51,
+        "w": 12,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (stage, outcome) (increase(auth_funnel_events_total{job=\"hachimi-world\"}[$__rate_interval]))",
+          "legendFormat": "{{stage}} ({{outcome}})",
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "spanNulls": false,
+            "showPoints": "auto"
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        }
+      }
+    },
+    {
+      "id": 22,
+      "type": "timeseries",
+      "title": "OTP Email Send Duration (P95 by Mail Provider)",
+      "description": "Verification code SMTP latency P95 across QQ, 163, Gmail, and other mail domains.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 51,
+        "w": 12,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "histogram_quantile(0.95, sum by (le, provider_bucket) (rate(auth_email_send_duration_seconds_bucket{job=\"hachimi-world\"}[$__rate_interval])))",
+          "legendFormat": "{{provider_bucket}} P95",
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "spanNulls": false,
+            "showPoints": "auto"
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        }
+      }
+    },
+    {
       "id": 18,
       "type": "row",
       "title": "Hardware Metrics",
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 51,
+        "y": 58,
         "w": 24,
         "h": 1
       },
@@ -1038,7 +1148,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 52,
+        "y": 59,
         "w": 12,
         "h": 7
       },
@@ -1093,7 +1203,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 52,
+        "y": 59,
         "w": 12,
         "h": 7
       },
