@@ -5,7 +5,7 @@ use crate::db::song_publishing_review::{ISongPublishingReviewDao, SongPublishing
 use crate::web::jwt::Claims;
 use crate::web::result::WebResult;
 use crate::web::state::AppState;
-use crate::{common, err, ok};
+use crate::{err, ok};
 use axum::extract::{Query, State};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
@@ -60,7 +60,7 @@ pub async fn jmid_mine(
     state: State<AppState>,
 ) -> WebResult<JmidMineResp> {
     let creator = CreatorDao::get_by_user_id(&state.sql_pool, claims.uid()).await?;
-    let jmid_prefix = creator.map(|x| x.jmid_prefix);
+    let jmid_prefix = creator.and_then(|x| x.jmid_prefix);
     ok!(JmidMineResp {jmid_prefix})
 }
 
@@ -78,8 +78,13 @@ pub async fn jmid_get_next(
     claims: Claims,
     State(state): State<AppState>,
 ) -> WebResult<JmidGetNextResp> {
-    let creator = CreatorDao::get_by_user_id(&state.sql_pool, claims.uid()).await?
-        .ok_or_else(|| common!("jmid_prefix_not_specified", "You have not specified a jmid prefix yet"))?;
+    let creator = CreatorDao::get_by_user_id(&state.sql_pool, claims.uid()).await?;
+    let Some((creator, jmid_prefix)) = creator.and_then(|c| {
+        let prefix = c.jmid_prefix.clone()?;
+        Some((c, prefix))
+    }) else {
+        err!("jmid_prefix_not_specified", "You have not specified a jmid prefix yet")
+    };
 
     if !creator.active {
         err!("jmid_prefix_inactive", "Your jmid prefix is not active yet, please wait for processing")
@@ -91,7 +96,7 @@ pub async fn jmid_get_next(
 
     let start = (published_songs + pending_prs + 1).clamp(1, 999);
     for no in (start..=999).chain(1..start) {
-        let jmid = format!("{}-{:03}", creator.jmid_prefix, no);
+        let jmid = format!("{}-{:03}", jmid_prefix, no);
         if check_jmid_available(&state.sql_pool, &format!("JM-{jmid}")).await? {
             ok!(JmidGetNextResp { jmid })
         }

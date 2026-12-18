@@ -843,10 +843,11 @@ pub async fn review_reject(
 
         let creator = CreatorDao::get_by_user_id(&mut *tx, review.user_id).await?;
         if let Some(x) = creator
-            && x.jmid_prefix == prefix && x.active == false
+            && x.jmid_prefix.as_deref() == Some(prefix)
+            && !x.active
         {
-            // This is a first PR.
-            // Delete the creator record to release the prefix lock
+            // This is a first PR with a newly reserved prefix.
+            // Delete the creator record to release the prefix lock.
             CreatorDao::delete_by_id(&mut *tx, x.id).await?;
         } else {
             // This pr might be the old data, do not create creator, just ignore
