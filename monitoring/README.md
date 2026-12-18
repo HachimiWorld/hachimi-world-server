@@ -5,8 +5,8 @@ exports them: a change to a metric should change its dashboard and alerts in the
 
 | File | What |
 |---|---|
-| `dashboards/hachimi-world-growth.json` | Growth & retention (PostgreSQL, default 90d): totals, persisted DAU/WAU/MAU, D1/D7 retention, DAU/MAU stickiness, daily new users/content/plays, and platform/version breakdowns |
-| `dashboards/hachimi-world-service.json` | Real-time service health (Prometheus, default 24h): live DAU & platform gauges, HTTP QPS/latency/5xx/4xx/business errors, processing & DB histograms, web preview plays, and container CPU/RSS |
+| `dashboards/hachimi-world-growth.json` | Growth & retention (PostgreSQL, default 90d): totals, persisted DAU/WAU/MAU, D1/D7 retention, DAU/MAU stickiness, daily new users/content/plays, platform/version breakdowns, and VRChat daily plays by scene |
+| `dashboards/hachimi-world-service.json` | Real-time service health (Prometheus, default 24h): live DAU (including VRChat) & platform gauges, HTTP QPS/latency/5xx/4xx/business errors, processing & DB histograms, web preview plays, VRChat gateway metrics, and container CPU/RSS |
 | `dashboards/content-check.json` | Content check: policy in use, outcomes, block and error rates, TypeSafe response time, blocks by question, tokens and cost; content held back for a recheck |
 | `alerts/content-check.yaml` | Content check alerts: checks failing, blocking a lot, slow; content waiting long for its recheck, or published unchecked |
 
@@ -135,3 +135,16 @@ they report the same global value everywhere: aggregate them with `max`, not `su
 Recorded by `POST /api/song/preview_play` (website `/song/*` 60-second preview player). Valid plays
 are written to `song_plays` as `web_preview.song_page` with an isolated 5-minute IP+song cooldown,
 and intentionally do not update App's `daily_active_anonymous_user` (`dau_anonymous:hll`) gauge.
+
+## VRChat gateway metrics
+
+| Metric | Type | Labels | Notes |
+|---|---|---|---|
+| `vrc_http_requests_total` | counter | `world`, `endpoint`, `status` | Request count per `/vrc/*` endpoint (`channels`, `channel.list`, `channel.refresh`, `channel.audio`, `random.next`, `random.audio`, `queue.*`, `contributors`) |
+| `vrc_plays_total` | counter | `world`, `scene`, `outcome` | Async playback attribution: `scene` is `channel.hot` / `channel.recommend` / `channel.recent` / `random` / `queue`; `outcome` is `recorded` / `cooldown_skipped` / `dropped_backpressure` / `error` |
+| `vrc_cover_copy_total` | counter | `world`, `kind`, `outcome` | R2 `CopyObject` cover sync: `kind` is `channel` / `random` / `queue`; `outcome` is `ok` / `skipped_no_key` / `skipped_disallowed_prefix` / `error` |
+| `daily_active_vrchat_user` | gauge | `world` | Daily active VRChat listeners per world (`Asia/Shanghai`, isolated Redis HLL `dau_vrchat:hll:{world}:{YYYY-MM-DD}`). Read with `max by (world)` |
+| `vrc_queue_active_rooms` | gauge | `world` | Active QR-queue rooms per world (pool capacity: 128). Read with `max by (world)` |
+
+Internal `/api/vrc/*` latency is also captured by `http_requests_duration_seconds{path=~"/api/vrc/.*"}`,
+and attributed plays are persisted in `song_plays` with `source_type LIKE 'vrchat.%'`.
