@@ -128,6 +128,25 @@ pub async fn clear_limit_and_code_with(
     Ok(())
 }
 
+/// Atomically increments `key` and sets `ttl_secs` only if the key has no expiry yet (`EXPIRE ... NX`).
+async fn incr_with_ttl(
+    conn: &mut ConnectionManager,
+    key: &str,
+    ttl_secs: i64,
+) -> anyhow::Result<i64> {
+    let (count,): (i64,) = redis::pipe()
+        .atomic()
+        .incr(key, 1)
+        .cmd("EXPIRE")
+        .arg(key)
+        .arg(ttl_secs)
+        .arg("NX")
+        .ignore()
+        .query_async(conn)
+        .await?;
+    Ok(count)
+}
+
 /// Checks and increments per-IP (10-minute) and per-email (24-hour) verification-code send quotas.
 /// Returns `false` when either quota is exceeded.
 /// @since 261217
@@ -137,21 +156,12 @@ pub async fn check_and_incr_send_quota(
     ip: &str,
 ) -> anyhow::Result<bool> {
     let ip_key = format!("email_code:ip_10m:{ip}");
-    let email_daily_key = format!("email_code:daily:{}", email.to_ascii_lowercase());
-
-    let ip_count: i64 = conn.incr(&ip_key, 1).await?;
-    if ip_count == 1 {
-        let _: () = conn.expire(&ip_key, IP_WINDOW_SECS).await?;
-    }
-    if ip_count > MAX_IP_SENDS_PER_10_MIN {
+    if incr_with_ttl(conn, &ip_key, IP_WINDOW_SECS).await? > MAX_IP_SENDS_PER_10_MIN {
         return Ok(false);
     }
 
-    let email_count: i64 = conn.incr(&email_daily_key, 1).await?;
-    if email_count == 1 {
-        let _: () = conn.expire(&email_daily_key, EMAIL_DAILY_WINDOW_SECS).await?;
-    }
-    if email_count > MAX_EMAIL_SENDS_PER_DAY {
+    let email_daily_key = format!("email_code:daily:{}", email.to_ascii_lowercase());
+    if incr_with_ttl(conn, &email_daily_key, EMAIL_DAILY_WINDOW_SECS).await? > MAX_EMAIL_SENDS_PER_DAY {
         return Ok(false);
     }
 
