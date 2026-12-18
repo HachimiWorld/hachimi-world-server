@@ -592,6 +592,74 @@
         }
       }
     },
+    "/auth/captcha/status": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "description": "@since 261217",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "captcha_key",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "style": "form"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/CaptchaStatusResp"
+                        },
+                        "ok": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "ok",
+                        "data"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/CommonError"
+                        },
+                        "ok": {
+                          "const": false
+                        }
+                      },
+                      "required": [
+                        "ok",
+                        "data"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "text/plain; charset=utf-8": {}
+            }
+          }
+        }
+      }
+    },
     "/auth/captcha/submit": {
       "post": {
         "tags": [
@@ -12475,6 +12543,28 @@
           "captcha_key"
         ]
       },
+      "CaptchaStatus": {
+        "description": "State of a captcha challenge key, polled by desktop / external-browser fallback flows.\n @since 261217",
+        "type": "string",
+        "enum": [
+          "pending",
+          "passed",
+          "failed",
+          "expired"
+        ]
+      },
+      "CaptchaStatusResp": {
+        "description": "@since 261217",
+        "type": "object",
+        "properties": {
+          "status": {
+            "$ref": "#/components/schemas/CaptchaStatus"
+          }
+        },
+        "required": [
+          "status"
+        ]
+      },
       "CaseItem": {
         "description": "@since 261008",
         "type": "object",
@@ -14470,7 +14560,15 @@
       "GenerateCaptchaResp": {
         "type": "object",
         "properties": {
+          "already_passed": {
+            "description": "`true` when Turnstile is running in mock mode and the challenge is already satisfied.\n @since 261217",
+            "type": "boolean"
+          },
           "captcha_key": {
+            "type": "string"
+          },
+          "site_key": {
+            "description": "Cloudflare Turnstile public site key so Web clients can embed Turnstile inline without opening a popup.\n @since 261217",
             "type": "string"
           },
           "url": {
@@ -14479,7 +14577,9 @@
         },
         "required": [
           "captcha_key",
-          "url"
+          "url",
+          "site_key",
+          "already_passed"
         ]
       },
       "GenerateChallengeReq": {

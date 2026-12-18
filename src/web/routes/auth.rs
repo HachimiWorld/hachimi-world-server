@@ -2,16 +2,19 @@ use crate::db::refresh_token::{IRefreshTokenDao, RefreshToken, RefreshTokenDao};
 use crate::db::user::{IUserDao, User, UserDao, UserId};
 use crate::db::CrudDao;
 use crate::search::user::UserDocument;
-use crate::service::captcha::verify_captcha;
+use crate::service::captcha::{
+    consume_captcha, get_captcha_status, invalidate_captcha, verify_captcha, CaptchaStatus,
+};
 use crate::service::mailer::EmailConfig;
 use crate::service::{mailer, verification_code};
 use crate::web::extractors::XRealIP;
 use crate::web::jwt;
 use crate::web::jwt::Claims;
 use crate::web::result::WebResult;
+use crate::web::routes::since;
 use crate::web::state::AppState;
 use crate::{err, ok, search, service};
-use aide::axum::routing::{get, post};
+use aide::axum::routing::{get, get_with, post};
 use aide::axum::ApiRouter;
 use axum::extract::Query;
 use axum::http::StatusCode;
@@ -37,6 +40,7 @@ pub fn router() -> ApiRouter<AppState> {
         .api_route("/reset_password", post(reset_password))
         .api_route("/captcha", get(captcha))
         .api_route("/captcha/generate", get(generate_captcha))
+        .api_route("/captcha/status", get_with(captcha_status, since("261217")))
         .api_route("/captcha/submit", post(submit_captcha))
         .nest("/email", super::email_change::router())
 }
@@ -70,7 +74,7 @@ async fn email_register(
     ClientUserAgent(ua): ClientUserAgent,
     req: Json<EmailRegisterReq>,
 ) -> WebResult<EmailRegisterResp> {
-    let captcha = service::captcha::verify_captcha(&mut state.redis_conn, &req.captcha_key).await?;
+    let captcha = consume_captcha(&mut state.redis_conn, &req.captcha_key).await?;
     if !captcha {
         err!("invalid_captcha", "Invalid captcha")
     }
@@ -114,6 +118,7 @@ async fn email_register(
             following_count: Some(0),
         };
         let uid = UserDao::insert(&state.sql_pool, &mut entity).await?;
+        let _ = invalidate_captcha(&mut state.redis_conn, &req.captcha_key).await;
 
         search::user::update_user_document(&state.meilisearch, UserDocument {
             id: uid,
@@ -161,7 +166,7 @@ async fn email_login(
     mut state: State<AppState>,
     req: Json<LoginReq>,
 ) -> WebResult<LoginResp> {
-    let captcha = service::captcha::verify_captcha(&mut state.redis_conn, &req.captcha_key).await?;
+    let captcha = consume_captcha(&mut state.redis_conn, &req.captcha_key).await?;
     if !captcha {
         err!("invalid_captcha", "Invalid captcha")
     }
@@ -414,31 +419,33 @@ async fn reset_password(
     mut state: State<AppState>,
     req: Json<ResetPasswordReq>,
 ) -> WebResult<()> {
-    if verification_code::verify_code(&mut state.redis_conn, req.email.as_str(), req.code.as_str()).await? {
-        let captcha_pass = verify_captcha(&mut state.redis_conn, req.captcha_key.as_str()).await?;
-        if !captcha_pass {
-            err!("invalid_captcha", "Invalid captcha")
-        }
+    // Verify captcha BEFORE verification_code so a failed captcha never burns the user's OTP
+    let captcha_pass = verify_captcha(&mut state.redis_conn, req.captcha_key.as_str()).await?;
+    if !captcha_pass {
+        err!("invalid_captcha", "Invalid captcha")
+    }
 
-        let mut tx = state.sql_pool.begin().await?;
-        let mut user = if let Some(user) = UserDao::get_by_email(&mut *tx, req.email.as_str()).await? {
-            user
-        } else {
-            err!("invalid_user", "Invalid user")
-        };
-        user.password_hash = bcrypt::hash(req.new_password.as_str(), bcrypt::DEFAULT_COST)?;
-        user.update_time = Utc::now();
+    if !verification_code::verify_code(&mut state.redis_conn, req.email.as_str(), req.code.as_str()).await? {
+        err!("invalid_verify_code", "Invalid verify code!")
+    }
 
-        UserDao::update_by_id(&mut *tx, &user).await?;
-
-        if req.logout_all_devices {
-            RefreshTokenDao::delete_all_by_uid(&mut *tx, user.id).await?;
-        }
-        tx.commit().await?;
-        ok!(())
+    let mut tx = state.sql_pool.begin().await?;
+    let mut user = if let Some(user) = UserDao::get_by_email(&mut *tx, req.email.as_str()).await? {
+        user
     } else {
         err!("invalid_user", "Invalid user")
+    };
+    user.password_hash = bcrypt::hash(req.new_password.as_str(), bcrypt::DEFAULT_COST)?;
+    user.update_time = Utc::now();
+
+    UserDao::update_by_id(&mut *tx, &user).await?;
+
+    if req.logout_all_devices {
+        RefreshTokenDao::delete_all_by_uid(&mut *tx, user.id).await?;
     }
+    tx.commit().await?;
+    let _ = invalidate_captcha(&mut state.redis_conn, req.captcha_key.as_str()).await;
+    ok!(())
 }
 
 
@@ -503,6 +510,12 @@ async fn captcha(
 pub struct GenerateCaptchaResp {
     pub captcha_key: String,
     pub url: String,
+    /// Cloudflare Turnstile public site key so Web clients can embed Turnstile inline without opening a popup.
+    /// @since 261217
+    pub site_key: String,
+    /// `true` when Turnstile is running in mock mode and the challenge is already satisfied.
+    /// @since 261217
+    pub already_passed: bool,
 }
 
 const CAPTCHA_HTML: &str = include_str!("captcha.html");
@@ -526,8 +539,29 @@ async fn generate_captcha(
     let key = service::captcha::generate_new_captcha(&mut state.redis_conn, &cfg).await?;
 
     ok!(GenerateCaptchaResp {
-        captcha_key: key.clone(), url: format!("{}?captcha_key={}", cfg.captcha_page_url, key)
+        captcha_key: key.clone(),
+        url: format!("{}?captcha_key={}", cfg.captcha_page_url, key),
+        site_key: cfg.site_key,
+        already_passed: cfg.mock,
     })
+}
+
+/// @since 261217
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct CaptchaStatusResp {
+    pub status: CaptchaStatus,
+}
+
+/// Polls the status of a generated `captcha_key` so desktop / external-browser fallback flows can
+/// advance automatically once verification completes.
+/// @since 261217
+#[debug_handler]
+async fn captcha_status(
+    mut state: State<AppState>,
+    Query(req): Query<CaptchaReq>,
+) -> WebResult<CaptchaStatusResp> {
+    let status = get_captcha_status(&mut state.redis_conn, req.captcha_key.trim()).await?;
+    ok!(CaptchaStatusResp { status })
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
