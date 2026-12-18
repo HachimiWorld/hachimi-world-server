@@ -122,19 +122,16 @@ async fn test_null_jmid_prefix_creator_can_read_reserve_and_activate() {
             .unwrap()
             .expect("approved legacy song should exist");
 
-        // 2. Simulate Step 2 schema + backfilled legacy creator row (jmid_prefix = NULL, active = false).
-        sqlx::query("ALTER TABLE creators ALTER COLUMN jmid_prefix DROP NOT NULL")
-            .execute(&env.pool)
+        // 2. Approving the legacy random-JMID song automatically materialized a `creators` row
+        //    with `jmid_prefix = NULL`, `active = false`, and `public_song_count = 1`.
+        let materialized = CreatorDao::get_by_user_id(&env.pool, user.uid)
             .await
-            .unwrap();
-        sqlx::query(
-            "INSERT INTO creators (user_id, jmid_prefix, active, create_time, update_time)
-             VALUES ($1, NULL, false, NOW(), NOW())",
-        )
-        .bind(user.uid)
-        .execute(&env.pool)
-        .await
-        .unwrap();
+            .unwrap()
+            .expect("approving legacy random-JMID song should materialize creators row");
+        assert_eq!(materialized.jmid_prefix, None);
+        assert!(!materialized.jmid_prefix_active);
+        assert_eq!(materialized.public_song_count, 1);
+        assert!(materialized.is_public_creator());
 
         // 3. All read/change endpoints must treat jmid_prefix = NULL as "not specified yet".
         env.api.set_token(user.token.access_token.clone());
@@ -181,7 +178,8 @@ async fn test_null_jmid_prefix_creator_can_read_reserve_and_activate() {
             .unwrap()
             .expect("creator row should exist");
         assert_eq!(creator.jmid_prefix.as_deref(), Some("LGXY"));
-        assert!(!creator.active);
+        assert!(!creator.jmid_prefix_active);
+        assert_eq!(creator.public_song_count, 1);
 
         let mine_pending: JmidMineResp = env.api.get("/publish/jmid/mine")
             .await
@@ -220,7 +218,9 @@ async fn test_null_jmid_prefix_creator_can_read_reserve_and_activate() {
             .unwrap()
             .expect("creator row should exist");
         assert_eq!(activated.jmid_prefix.as_deref(), Some("LGXY"));
-        assert!(activated.active);
+        assert!(activated.jmid_prefix_active);
+        assert_eq!(activated.active_jmid_prefix(), Some("LGXY"));
+        assert_eq!(activated.public_song_count, 2);
 
         // 6. get_next (2 published songs => starts at 003) and change_jmid now work with the activated prefix.
         env.api.set_token(user.token.access_token.clone());
@@ -244,13 +244,9 @@ async fn test_null_jmid_prefix_row_untouched_when_random_jmid_submission_rejecte
     with_test_environment(|mut env| async move {
         let user = with_new_random_test_user(&mut env).await;
 
-        sqlx::query("ALTER TABLE creators ALTER COLUMN jmid_prefix DROP NOT NULL")
-            .execute(&env.pool)
-            .await
-            .unwrap();
         sqlx::query(
-            "INSERT INTO creators (user_id, jmid_prefix, active, create_time, update_time)
-             VALUES ($1, NULL, false, NOW(), NOW())",
+            "INSERT INTO creators (user_id, jmid_prefix, active, create_time, update_time, public_song_count)
+             VALUES ($1, NULL, false, NOW(), NOW(), 1)",
         )
         .bind(user.uid)
         .execute(&env.pool)
@@ -278,6 +274,7 @@ async fn test_null_jmid_prefix_row_untouched_when_random_jmid_submission_rejecte
             .unwrap()
             .expect("NULL-prefix creator row must not be deleted on random-JMID rejection");
         assert_eq!(creator.jmid_prefix, None);
-        assert!(!creator.active);
+        assert!(!creator.jmid_prefix_active);
+        assert_eq!(creator.public_song_count, 1);
     }).await
 }

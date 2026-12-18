@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE creators SET active = true, update_time = $1 WHERE id = $2 AND jmid_prefix IS NOT NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "20da0a148881de9ae40d7cc25d441526d524d53cdca96a9ed8aac5e9b2243b45"
+}

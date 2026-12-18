@@ -244,7 +244,7 @@ pub async fn publish(
 
     match jmid_prefix_action {
         JmidPrefixAction::UseExisting => {}
-        JmidPrefixAction::InsertNewCreator => {
+        JmidPrefixAction::ClaimPending => {
             let (jmid_prefix, _) = parse_jmid(&jmid).ok_or_else(|| common!("invalid_jmid", "Invalid jmid"))?;
             let _guard = state.red_lock.try_lock(&format!("lock:jmid_creation:{}", jmid_prefix)).await?
                 .ok_or_else(|| common!("operation_in_progress", "Operation in progress"))?;
@@ -258,32 +258,9 @@ pub async fn publish(
                 )
             }
 
-            // Lock the jmid by creating a creator record with `active=false`
-            CreatorDao::insert(&mut *tx, &Creator {
-                id: 0,
-                user_id: claims.uid(),
-                jmid_prefix: Some(jmid_prefix.into()),
-                active: false,
-                create_time: now,
-                update_time: now,
-            }).await?;
-        }
-        JmidPrefixAction::ReserveOnExistingCreator(creator_id) => {
-            let (jmid_prefix, _) = parse_jmid(&jmid).ok_or_else(|| common!("invalid_jmid", "Invalid jmid"))?;
-            let _guard = state.red_lock.try_lock(&format!("lock:jmid_creation:{}", jmid_prefix)).await?
-                .ok_or_else(|| common!("operation_in_progress", "Operation in progress"))?;
-
-            if let Some(other) = CreatorDao::get_by_jmid_prefix(&mut *tx, jmid_prefix).await? {
-                err!(
-                    "jmid_prefix_already_used",
-                    "The jmid prefix ({}) is already used by another user {}",
-                    jmid_prefix,
-                    other.user_id
-                )
-            }
-
-            let reserved = CreatorDao::reserve_jmid_prefix(&mut *tx, creator_id, jmid_prefix, now).await?;
-            if !reserved {
+            // Atomically insert or claim on an existing `jmid_prefix IS NULL` creator row.
+            let claimed = CreatorDao::claim_pending_jmid_prefix(&mut *tx, claims.uid(), jmid_prefix, now).await?;
+            if !claimed {
                 err!("pending", "Please wait for your first publishing to complete.")
             }
         }
@@ -509,10 +486,8 @@ async fn build_internal_review_data(
 enum JmidPrefixAction {
     /// Creator already owns this active prefix; nothing to write to `creators`.
     UseExisting,
-    /// User has no `creators` row yet; insert a new row with `active = false`.
-    InsertNewCreator,
-    /// User already has a `creators` row with `jmid_prefix = None`; reserve the prefix on it.
-    ReserveOnExistingCreator(i64),
+    /// User has no custom prefix yet (no row or `jmid_prefix = None`); claim it with `active = false`.
+    ClaimPending,
 }
 
 /// Check whether the `jmid_prefix` is available for publication, returning what `creators` write
@@ -533,9 +508,9 @@ async fn check_jmid_prefix_for_publication(
 ) -> Result<JmidPrefixAction, WebError<CommonError>> {
     let creator = CreatorDao::get_by_user_id(sql_pool, user_id).await?;
     match creator {
-        Some(Creator { jmid_prefix: Some(existing_prefix), active, .. }) => {
+        Some(Creator { jmid_prefix: Some(existing_prefix), jmid_prefix_active, .. }) => {
             // owned or locked_by_self
-            if active {
+            if jmid_prefix_active {
                 if existing_prefix == jmid_prefix {
                     Ok(JmidPrefixAction::UseExisting)
                 } else {
@@ -550,7 +525,7 @@ async fn check_jmid_prefix_for_publication(
                 err!("pending", "Please wait for your first publishing to complete.")
             }
         }
-        other_row => {
+        _ => {
             // Either no `creators` row yet, or an existing creator row without a custom prefix yet.
             let existing_holder = CreatorDao::get_by_jmid_prefix(sql_pool, jmid_prefix).await?;
             match existing_holder {
@@ -564,10 +539,7 @@ async fn check_jmid_prefix_for_publication(
                 }
                 None => {
                     info!("lock the new jmid {}", jmid_prefix);
-                    match other_row {
-                        Some(row) => Ok(JmidPrefixAction::ReserveOnExistingCreator(row.id)),
-                        None => Ok(JmidPrefixAction::InsertNewCreator),
-                    }
+                    Ok(JmidPrefixAction::ClaimPending)
                 }
             }
         }
@@ -1028,7 +1000,7 @@ async fn change_jmid(
     }) else {
         err!("jmid_prefix_not_specified", "You have not specified a jmid prefix yet")
     };
-    if !creator.active {
+    if !creator.jmid_prefix_active {
         err!("jmid_prefix_not_active", "Your jmid prefix is not active yet")
     }
     // 2. Validate the new_jmid format, JM-ABCD-123

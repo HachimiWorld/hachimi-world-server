@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            UPDATE creators c\n            SET public_song_count   = 0,\n                total_play_count    = 0,\n                first_release_time  = NULL,\n                latest_release_time = NULL,\n                stats_updated_at    = $1\n            WHERE (\n                    c.public_song_count > 0\n                 OR c.total_play_count > 0\n                 OR c.first_release_time IS NOT NULL\n                 OR c.latest_release_time IS NOT NULL\n                )\n              AND NOT EXISTS (\n                  SELECT 1\n                  FROM songs s\n                  WHERE s.uploader_uid = c.user_id\n                    AND NOT s.is_private\n                    AND NOT s.is_hidden\n              )\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a0cc62ad34525222d601b7bc6c1367d643a1ae8a54c309bcef40cbf94a02aee9"
+}

@@ -1,3 +1,4 @@
+use crate::db::creator::CreatorDao;
 use crate::db::origin::{OriginArtistId, OriginWorkDao, OriginWorkId};
 use crate::db::song::{ISongDao, Song, SongDao, SongId, SongOriginInfo, SongProductionCrew};
 use crate::db::song_tag::{ISongTagDao, SongTagDao};
@@ -590,7 +591,11 @@ pub async fn set_hidden(tx: &mut sqlx::PgTransaction<'_>, song_id: SongId, hidde
     if !work_ids.is_empty() {
         origin::recount_cited_works_tx(tx, &work_ids).await?;
     }
-    Ok(SongDao::get_by_id(&mut **tx, song_id).await?)
+    let song = SongDao::get_by_id(&mut **tx, song_id).await?;
+    if let Some(ref s) = song {
+        CreatorDao::recompute_song_stats_for_user(tx, s.uploader_uid, Utc::now()).await?;
+    }
+    Ok(song)
 }
 
 /// Updates the search index and clears cached details and lists after [set_hidden] commits.
