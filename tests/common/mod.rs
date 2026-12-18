@@ -21,6 +21,7 @@ use hachimi_world_server::search::setup_meilisearch_indexes;
 use hachimi_world_server::service::analytics::DailySeenCache;
 use hachimi_world_server::service::origin::config::OriginCfg;
 use hachimi_world_server::service::origin::external::{OriginExternalEndpoints, OriginExternalRuntime};
+use hachimi_world_server::service::vrc::{VrcCfg, VrcRuntime};
 use hachimi_world_server::util::redlock::RedLock;
 use hachimi_world_server::web::result::CommonError;
 use hachimi_world_server::web::state::AppState;
@@ -55,6 +56,8 @@ pub struct TestOptions {
     pub content_check: bool,
     /// Optional override for origin external providers & mock HTTP endpoints.
     pub origin_override: Option<(OriginCfg, OriginExternalEndpoints)>,
+    /// Optional override for VRChat gateway config (e.g. short refresh cooldowns in tests).
+    pub vrc_cfg: Option<VrcCfg>,
 }
 
 /// This is used to start a black-box test environment. It will launch the web server and provide an API client, SQL pool and Redis connection for testing.
@@ -111,6 +114,12 @@ where
         }
     };
 
+    let vrc = Arc::new(VrcRuntime::new(
+        options
+            .vrc_cfg
+            .unwrap_or_else(|| VrcCfg::from_config(&config).unwrap()),
+    ));
+
     let app_state = AppState {
         sql_pool: sql_pool,
         file_host: Arc::new(get_test_file_host().await),
@@ -122,6 +131,7 @@ where
         content_checker,
         origin_external,
         daily_seen_cache: Arc::new(DailySeenCache::new()),
+        vrc,
     };
 
     let random_listener = TcpListener::bind("localhost:0").await.unwrap(); // Use OS assigned port to avoid conflicts
@@ -197,9 +207,28 @@ async fn get_test_file_host() -> impl FileHost {
             Box::pin(async move { file.ok_or_else(|| anyhow::anyhow!("No file at {key}")) })
         }
     });
-    mock.expect_exists().returning(move |key| {
-        let exists = files.lock().unwrap().contains_key(key);
-        Box::pin(async move { Ok(exists) })
+    mock.expect_exists().returning({
+        let files = files.clone();
+        move |key| {
+            let exists = files.lock().unwrap().contains_key(key);
+            Box::pin(async move { Ok(exists) })
+        }
+    });
+    mock.expect_copy_with_metadata().returning({
+        let files = files.clone();
+        move |source_key, dest_key, _content_type, _cache_control| {
+            let copied = {
+                let mut guard = files.lock().unwrap();
+                match guard.get(source_key).cloned() {
+                    Some(bytes) => {
+                        guard.insert(dest_key.to_string(), bytes);
+                        Ok(())
+                    }
+                    None => Err(anyhow::anyhow!("No source file at {source_key}")),
+                }
+            };
+            Box::pin(async move { copied })
+        }
     });
     mock.expect_key_from_public_url().returning(|url| {
         let parsed = url::Url::parse(url).ok()?;
@@ -241,6 +270,10 @@ impl ApiClient {
 
     pub fn set_user_agent(&mut self, ua: impl Into<String>) {
         self.user_agent = ua.into();
+    }
+
+    pub fn base_url(&self) -> &str {
+        &self.base_url
     }
 
     pub fn set_token(&mut self, token: String) {

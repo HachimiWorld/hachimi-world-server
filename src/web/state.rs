@@ -3,6 +3,7 @@ use crate::file_hosting::FileHost;
 use crate::service::analytics::DailySeenCache;
 use crate::service::content_check::ContentChecker;
 use crate::service::origin::external::OriginExternalRuntime;
+use crate::service::vrc::VrcRuntime;
 use crate::util::bilibili::BilibiliClient;
 use crate::util::redlock::RedLock;
 use redis::aio::ConnectionManager;
@@ -27,4 +28,7 @@ pub struct AppState {
     /// Bounded in-process L1 deduplication cache for daily active user tracking.
     /// @since 261216
     pub daily_seen_cache: Arc<DailySeenCache>,
+    /// VRChat World gateway runtime configuration and bounded play-recording semaphore.
+    /// @since 261217
+    pub vrc: Arc<VrcRuntime>,
 }

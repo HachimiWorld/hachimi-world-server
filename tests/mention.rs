@@ -19,7 +19,7 @@ use hachimi_world_server::web::routes::moment::{CreateReq as MomentCreateReq, Cr
 use hachimi_world_server::web::routes::report::{ResolveReq, ResolveResp, SubmitReq, SubmitResp};
 use hachimi_world_server::web::routes::user::UpdateProfileReq;
 
-const CHECKS_ON: TestOptions = TestOptions { content_check: true, origin_override: None };
+const CHECKS_ON: TestOptions = TestOptions { content_check: true, origin_override: None, vrc_cfg: None };
 
 fn login(env: &mut TestEnvironment, user: &TestUser) {
     env.api.set_token(user.token.access_token.clone());
