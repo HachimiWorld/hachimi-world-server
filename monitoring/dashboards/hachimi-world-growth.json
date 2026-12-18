@@ -1,7 +1,7 @@
 {
   "uid": "hachimi-world-growth",
   "title": "Hachimi World · Growth",
-  "description": "Long-term DAU/WAU/MAU, retention, stickiness, content growth, and client platform/version distribution (PostgreSQL). Source: monitoring/dashboards/hachimi-world-growth.json.",
+  "description": "Long-term DAU/WAU/MAU, retention, stickiness, content growth, VRChat daily plays, and client platform/version distribution (PostgreSQL). Source: monitoring/dashboards/hachimi-world-growth.json.",
   "tags": [
     "hachimi-world",
     "growth"
@@ -817,6 +817,66 @@
         "cellHeight": "sm",
         "footer": {
           "show": false
+        }
+      }
+    },
+    {
+      "id": 17,
+      "type": "timeseries",
+      "title": "VRChat Daily Plays by Scene",
+      "description": "Daily VRChat plays attributed in song_plays (source_type LIKE 'vrchat.%'), grouped by Asia/Shanghai natural date and scene.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "${pg_datasource}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 38,
+        "w": 24,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "${pg_datasource}"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT\n  ((create_time AT TIME ZONE 'Asia/Shanghai')::date)::timestamp AS time,\n  source_type AS metric,\n  COUNT(*)::bigint AS plays\nFROM song_plays\nWHERE source_type LIKE 'vrchat.%'\n  AND create_time >= $__timeFrom()\n  AND create_time <= $__timeTo()\nGROUP BY 1, 2\nORDER BY 1, 2"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "spanNulls": false,
+            "showPoints": "auto"
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "lastNotNull",
+            "max",
+            "sum"
+          ]
         }
       }
     }
