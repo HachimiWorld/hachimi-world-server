@@ -25,6 +25,7 @@
 
 ### Changed
 
+- Prepared `creators.jmid_prefix` for rolling-deploy nullability (Step 1 of `creators` table materialization; no SQL schema migration yet): `Creator.jmid_prefix` is now decoded as `Option<String>` via `jmid_prefix as "jmid_prefix?"`, `/publish/jmid/{mine,get_next}` and `/publish/change_jmid` treat `NULL` prefixes as not yet specified, reserving a prefix updates an existing `NULL`-prefix row in place via `CreatorDao::reserve_jmid_prefix`, and approval activates via `CreatorDao::activate_jmid_prefix`. Deploy this binary to all instances before applying Step 2's `DROP NOT NULL` + backfill migration.
 - Submitting `POST /publish/modify` on a song that already has a pending `TYPE_MODIFY` review now merges into that pending review in place (`revision += 1`, appends an `ACTION_MODIFY` history entry, resets `check_status = 'pending'`, and returns the reused `review_id`) instead of creating duplicate pending modify reviews.
 - `POST /publish/review/modify` no longer sends immediate contributor reminder emails for potentially auto-approvable `TYPE_MODIFY` edits (non-audio, unhidden, content checks enabled), reducing email noise before auto-approval.
 

@@ -199,13 +199,11 @@ pub async fn approve_review(
 
             let (prefix, _) = parse_jmid(&review.song_display_id)
                 .ok_or_else(|| common!("invalid_song_display_id", "Invalid song display id"))?;
-            if let Some(mut creator) = CreatorDao::get_by_user_id(&mut *tx, review.user_id).await?
-                && creator.jmid_prefix == prefix
+            if let Some(creator) = CreatorDao::get_by_user_id(&mut *tx, review.user_id).await?
+                && creator.jmid_prefix.as_deref() == Some(prefix)
                 && !creator.active
             {
-                creator.active = true;
-                creator.update_time = now;
-                CreatorDao::update_by_id(&mut *tx, &creator).await?;
+                CreatorDao::activate_jmid_prefix(&mut *tx, creator.id, now).await?;
             }
 
             (song_id, data.song_info.display_id.clone(), data.song_info.title.clone(), affected_origins, None)
