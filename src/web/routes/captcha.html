@@ -17,10 +17,10 @@
             --dark-primary-color: #FF782F;
             --light-bg: #EBE9E7;
             --light-text: #333;
-            --light-card-bg: rgba(255, 255, 255, 0.6);
+            --light-card-bg: rgba(255, 255, 255, 0.72);
             --dark-bg: #2B2A25;
             --dark-text: #FFF;
-            --dark-card-bg: rgba(255, 255, 255, 0.07);
+            --dark-card-bg: rgba(255, 255, 255, 0.08);
         }
 
         html, body {
@@ -35,9 +35,31 @@
             overflow: hidden;
         }
 
+        body.embedded {
+            background-color: transparent !important;
+        }
+
+        body.embedded .song-card {
+            box-shadow: none;
+            background: transparent !important;
+            width: auto;
+            min-width: 280px;
+            padding: 0;
+        }
+
+        body.embedded #title {
+            display: none;
+        }
+
+        body.embedded #my-widget {
+            margin-top: 0 !important;
+        }
+
         .container {
             max-width: 400px;
-            width: 90%;
+            width: 92%;
+            display: flex;
+            justify-content: center;
         }
 
         @media (prefers-color-scheme: light) {
@@ -48,16 +70,6 @@
 
             .song-card {
                 background-color: var(--light-card-bg);
-            }
-
-            button {
-                background-color: #f0f0f0;
-                color: #333;
-            }
-
-            button.primary {
-                background-color: var(--light-primary-color);
-                color: white;
             }
         }
 
@@ -70,27 +82,12 @@
             .song-card {
                 background-color: var(--dark-card-bg);
             }
-
-            button {
-                background-color: #444;
-                color: white;
-            }
-
-            button.primary {
-                background-color: var(--dark-primary-color);
-                color: white;
-            }
-        }
-
-        .container {
-            max-width: 400px;
-            width: 90%;
         }
 
         .song-card {
-            width: 300px;
+            width: 316px;
             border-radius: 24px;
-            padding: 16px;
+            padding: 20px;
             transition: all 0.3s ease;
             text-align: start;
             box-shadow: 0 2px 16px rgba(0, 0, 0, 6%);
@@ -98,36 +95,32 @@
 
         .typo-title {
             font-size: 16px;
+            font-weight: 600;
         }
 
         .typo-caption {
             font-size: 14px;
+            opacity: 0.85;
         }
 
         .typo-caption-small {
             font-size: 12px;
+            opacity: 0.65;
         }
     </style>
 </head>
 <body>
 <script src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit" defer></script>
 
-<div style="text-align: center">
+<div style="text-align: center; width: 100%; display: flex; justify-content: center;">
     <div class="container">
-        <!--<a href="https://hachimi.world" target="_blank">
-            <picture>
-                <source srcset="/static/logo-light.svg" media="(prefers-color-scheme: light)">
-                <source srcset="/static/logo-dark.svg" media="(prefers-color-scheme: dark)">
-                <img src="/static/logo-dark.svg">
-            </picture>
-        </a>-->
         <div id="content">
             <div class="song-card">
-                <div class="typo-title">正在进行人机验证，请稍候</div>
-                <div id="my-widget" style="margin-top: 16px"></div>
-                <div class="typo-caption" id="status" style="margin-top: 16px"></div>
+                <div class="typo-title" id="title">正在进行人机验证，请稍候</div>
+                <div id="my-widget" style="margin-top: 16px; min-height: 65px;"></div>
+                <div class="typo-caption" id="status" style="margin-top: 12px"></div>
                 <div class="typo-caption-small" id="tip" style="margin-top: 8px; display: none">
-                    若多次失败请尝试更换网络或浏览器
+                    若多次失败请尝试更换网络或刷新重试
                 </div>
             </div>
         </div>
@@ -137,77 +130,163 @@
 <script>
     const API_BASE_URL = "{{API_BASE_URL}}";
     const SITE_KEY = "{{SITE_KEY}}";
+    const searchParams = new URLSearchParams(window.location.search);
+    if (searchParams.get("embed") === "1") {
+        document.body.classList.add("embedded");
+    }
 
     window.onload = function () {
+        const themeParam = searchParams.get("theme");
         const prefersDarkMQ = window.matchMedia('(prefers-color-scheme: dark)');
-        const turnstileTheme = prefersDarkMQ.matches ? 'dark' : 'light';
-        const status = document.querySelector("#status")
+        const turnstileTheme = (themeParam === 'dark' || themeParam === 'light')
+            ? themeParam
+            : (prefersDarkMQ.matches ? 'dark' : 'light');
+        const status = document.querySelector("#status");
+
+        if (typeof turnstile === "undefined") {
+            status.textContent = "验证组件加载失败，请检查网络连接";
+            showTip();
+            notifyNative("error", "turnstile_unavailable");
+            return;
+        }
+
+        let markedReady = false;
+        const markWidgetReady = function () {
+            if (markedReady) return;
+            markedReady = true;
+            notifyNative("ready", "");
+        };
 
         turnstile.render('#my-widget', {
             sitekey: SITE_KEY,
             theme: turnstileTheme,
-            callback: callback,
-            'error-callback': function(errorCode) {
-                status.textContent = 'Challenge Error: ' + errorCode
-                showTip()
+            'before-interactive-callback': function () {
+                markWidgetReady();
             },
-            'expired-callback': function() {
-                status.textContent = 'Token expired';
-                showTip()
+            callback: function (token) {
+                markWidgetReady();
+                callback(token);
             },
-            'timeout-callback': function() {
-                status.textContent = 'Challenge timed out';
-                showTip()
+            'error-callback': function (errorCode) {
+                markWidgetReady();
+                status.textContent = '验证组件异常 (' + errorCode + ')';
+                showTip();
+                notifyNative("error", String(errorCode));
+            },
+            'expired-callback': function () {
+                status.textContent = '验证已过期，请点击重试';
+                showTip();
+            },
+            'timeout-callback': function () {
+                markWidgetReady();
+                status.textContent = '验证超时，请重试';
+                showTip();
             }
         });
+    };
+
+    function notifyNative(state, detail) {
+        const captchaKey = searchParams.get("captcha_key") || "";
+        try {
+            if (window.HachimiCaptcha) {
+                if (state === "passed" && typeof window.HachimiCaptcha.onSolved === "function") {
+                    window.HachimiCaptcha.onSolved(captchaKey);
+                } else if (state === "ready" && typeof window.HachimiCaptcha.onReady === "function") {
+                    window.HachimiCaptcha.onReady();
+                } else if (state === "error" && typeof window.HachimiCaptcha.onError === "function") {
+                    window.HachimiCaptcha.onError(detail || "error");
+                }
+            }
+        } catch (_) {}
+
+        try {
+            if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.hachimiCaptcha) {
+                window.webkit.messageHandlers.hachimiCaptcha.postMessage({
+                    status: state,
+                    captchaKey: captchaKey,
+                    detail: detail || ""
+                });
+            }
+        } catch (_) {}
+
+        try {
+            if (window.parent && window.parent !== window) {
+                window.parent.postMessage({
+                    type: "hachimi-captcha",
+                    status: state,
+                    captchaKey: captchaKey,
+                    detail: detail || ""
+                }, "*");
+            }
+        } catch (_) {}
+    }
+
+    async function notifyLoopback(captchaKey) {
+        const rawPort = searchParams.get("callback_port");
+        const nonce = searchParams.get("callback_nonce");
+        if (!rawPort || !nonce) return false;
+
+        const port = Number(rawPort);
+        if (!Number.isInteger(port) || port < 1024 || port > 65535) return false;
+        if (!/^[a-zA-Z0-9_-]{8,64}$/.test(nonce)) return false;
+
+        const callbackUrl = "http://127.0.0.1:" + port + "/captcha/callback?nonce="
+            + encodeURIComponent(nonce) + "&captcha_key=" + encodeURIComponent(captchaKey);
+        try {
+            await fetch(callbackUrl, { method: "GET", mode: "no-cors", cache: "no-store" });
+            return true;
+        } catch (_) {
+            return false;
+        }
     }
 
     async function callback(token) {
-        // Get query from location
-        const searchParams = new URLSearchParams(window.location.search)
         const captchaKey = searchParams.get("captcha_key");
+        const status = document.querySelector("#status");
         if (!captchaKey) {
-            document.querySelector("#status").textContent = "验证失败：缺少 captcha_key 参数";
+            status.textContent = "验证失败：缺少 captcha_key 参数";
             return;
         }
 
-        const status = document.querySelector("#status")
-        status.textContent = "验证中，请稍候"
+        status.textContent = "正在确认验证结果…";
 
         try {
-            let resp = await submitCaptcha(captchaKey, token)
+            let resp = await submitCaptcha(captchaKey, token);
             if (resp.ok) {
-                status.textContent = "验证通过，请直接关闭本窗口"
-                window.close()
+                notifyNative("passed", "");
+                await notifyLoopback(captchaKey);
+                document.querySelector("#title").textContent = "验证已完成";
+                status.textContent = "可关闭此页面。";
+                try { window.close(); } catch (_) {}
             } else {
-                status.textContent = "验证失败: " + resp.data.msg
-                showTip()
+                const msg = (resp && resp.data && resp.data.msg) ? resp.data.msg : "验证未通过";
+                status.textContent = "验证失败: " + msg;
+                showTip();
             }
         } catch (error) {
-            status.textContent = "验证失败：" + error.msg
-            showTip()
+            const msg = (error && (error.message || error.msg)) ? (error.message || error.msg) : "网络请求失败";
+            status.textContent = "验证失败：" + msg;
+            showTip();
         }
     }
 
     async function submitCaptcha(captchaKey, token) {
-        const url = API_BASE_URL + "/auth/captcha/submit"
-        const data = {
-            captcha_key: captchaKey,
-            token: token
-        }
-        let resp = await fetch(url, {
+        const url = API_BASE_URL + "/auth/captcha/submit";
+        const resp = await fetch(url, {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json'
             },
-            body: JSON.stringify(data)
-        })
-        let json = await resp.json()
-        return json
+            body: JSON.stringify({
+                captcha_key: captchaKey,
+                token: token
+            })
+        });
+        return await resp.json();
     }
 
     function showTip() {
-        document.querySelector("#tip").style.display = "block"
+        document.querySelector("#tip").style.display = "block";
     }
 </script>
 </body>

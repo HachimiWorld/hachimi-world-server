@@ -541,6 +541,36 @@
         "tags": [
           "auth"
         ],
+        "parameters": [
+          {
+            "in": "query",
+            "name": "flow",
+            "description": "Auth flow (`login` | `register` | `reset_password`). Omitted or unrecognized values fall back to `unknown`.",
+            "schema": {
+              "description": "Auth flow (`login` | `register` | `reset_password`). Omitted or unrecognized values fall back to `unknown`.",
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "style": "form"
+          },
+          {
+            "in": "query",
+            "name": "source",
+            "description": "Namespaced or app entry scene (e.g. `topbar`, `song_like`, `website.song_page`).",
+            "schema": {
+              "description": "Namespaced or app entry scene (e.g. `topbar`, `song_like`, `website.song_page`).",
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "style": "form"
+          }
+        ],
         "responses": {
           "200": {
             "description": "",
@@ -553,6 +583,74 @@
                       "properties": {
                         "data": {
                           "$ref": "#/components/schemas/GenerateCaptchaResp"
+                        },
+                        "ok": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "ok",
+                        "data"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/CommonError"
+                        },
+                        "ok": {
+                          "const": false
+                        }
+                      },
+                      "required": [
+                        "ok",
+                        "data"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "text/plain; charset=utf-8": {}
+            }
+          }
+        }
+      }
+    },
+    "/auth/captcha/status": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "description": "@since 261217",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "captcha_key",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "style": "form"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/CaptchaStatusResp"
                         },
                         "ok": {
                           "const": true
@@ -12152,6 +12250,54 @@
           "song_id"
         ]
       },
+      "AppAuthSourceExtra": {
+        "description": "Bounded, low-cardinality context accepted on `/auth/register/email`.\n\n Only whitelisted positive entity IDs belonging to the resolved `source` scene (plus optional\n positive `inviter_uid` for share/referral attribution) are retained; empty payloads normalize to\n SQL `NULL`, and invalid IDs are silently dropped so referral metadata never blocks registration.\n @since 261217",
+        "type": "object",
+        "properties": {
+          "inviter_uid": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "moment_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "playlist_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "post_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "profile_uid": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "song_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        }
+      },
       "AppPlaySourceExtra": {
         "description": "Bounded, low-cardinality context accepted on `/play_history/touch` and `/play_history/touch_anonymous`.\n\n Only whitelisted typed fields belonging to the resolved `source` scene are kept; empty fields\n and unrelated entity IDs are stripped, and an all-empty payload maps to SQL `NULL`.\n @since 261216",
         "type": "object",
@@ -12473,6 +12619,28 @@
         },
         "required": [
           "captcha_key"
+        ]
+      },
+      "CaptchaStatus": {
+        "description": "State of a captcha challenge key, polled by desktop / external-browser fallback flows.\n @since 261217",
+        "type": "string",
+        "enum": [
+          "pending",
+          "passed",
+          "failed",
+          "expired"
+        ]
+      },
+      "CaptchaStatusResp": {
+        "description": "@since 261217",
+        "type": "object",
+        "properties": {
+          "status": {
+            "$ref": "#/components/schemas/CaptchaStatus"
+          }
+        },
+        "required": [
+          "status"
         ]
       },
       "CaseItem": {
@@ -13672,6 +13840,26 @@
           },
           "password": {
             "type": "string"
+          },
+          "source": {
+            "description": "Optional registration attribution scene (e.g. `song_like`, `topbar`, `website.song_page`).\n Omitted or unrecognized values fall back to `app.unknown`.\n @since 261217",
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "source_extra": {
+            "description": "Optional bounded attribution context (e.g. `song_id`, `moment_id`, `inviter_uid`).\n @since 261217",
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AppAuthSourceExtra"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [
@@ -14467,10 +14655,40 @@
           "items"
         ]
       },
+      "GenerateCaptchaReq": {
+        "description": "Optional attribution parameters piggybacked on `GET /api/auth/captcha/generate`.\n @since 261217",
+        "type": "object",
+        "properties": {
+          "flow": {
+            "description": "Auth flow (`login` | `register` | `reset_password`). Omitted or unrecognized values fall back to `unknown`.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "source": {
+            "description": "Namespaced or app entry scene (e.g. `topbar`, `song_like`, `website.song_page`).",
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        }
+      },
       "GenerateCaptchaResp": {
         "type": "object",
         "properties": {
+          "already_passed": {
+            "description": "True when the challenge is already satisfied (e.g. dev/test mock mode), allowing clients to\n skip opening any verification UI.\n @since 261217",
+            "type": "boolean"
+          },
           "captcha_key": {
+            "type": "string"
+          },
+          "site_key": {
+            "description": "Cloudflare Turnstile site key for inline widget rendering on Web.\n @since 261217",
             "type": "string"
           },
           "url": {
@@ -14479,7 +14697,9 @@
         },
         "required": [
           "captcha_key",
-          "url"
+          "url",
+          "site_key",
+          "already_passed"
         ]
       },
       "GenerateChallengeReq": {
@@ -15182,6 +15402,14 @@
           },
           "password": {
             "type": "string"
+          },
+          "source": {
+            "description": "Optional entry source scene (e.g. `topbar`, `song_like`, `website.song_page`).\n @since 261217",
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
           }
         },
         "required": [
@@ -18735,6 +18963,22 @@
         "properties": {
           "email": {
             "type": "string"
+          },
+          "flow": {
+            "description": "Optional auth flow (`register` | `reset_password`) for server funnel metrics.\n @since 261217",
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "source": {
+            "description": "Optional entry source scene (e.g. `topbar`, `song_like`, `website.song_page`).\n @since 261217",
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
           }
         },
         "required": [
