@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE creators SET stats_updated_at = $1 WHERE stats_updated_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "9e41c43bf47036c95880cc16be555f3b7a31c2120378ee98244150bc9370750d"
+}

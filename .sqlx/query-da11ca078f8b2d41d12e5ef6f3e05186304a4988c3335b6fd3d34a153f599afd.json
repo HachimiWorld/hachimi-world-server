@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                UPDATE creators\n                SET public_song_count   = 0,\n                    total_play_count    = 0,\n                    first_release_time  = NULL,\n                    latest_release_time = NULL,\n                    stats_updated_at    = $2\n                WHERE user_id = $1\n                ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "da11ca078f8b2d41d12e5ef6f3e05186304a4988c3335b6fd3d34a153f599afd"
+}

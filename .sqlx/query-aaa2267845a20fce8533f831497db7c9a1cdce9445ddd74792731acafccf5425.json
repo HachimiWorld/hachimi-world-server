@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM creators WHERE id = $1 AND jmid_prefix IS NULL AND public_song_count = 0",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "aaa2267845a20fce8533f831497db7c9a1cdce9445ddd74792731acafccf5425"
+}

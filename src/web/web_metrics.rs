@@ -1,4 +1,4 @@
-use crate::service::content_check;
+use crate::service::{content_check, creator};
 use crate::util::client_ua::parse_user_agent;
 use crate::web::activity::RequestClientContext;
 use crate::web::jwt::try_extract_bearer_uid;
@@ -112,6 +112,11 @@ fn prometheus_builder() -> PrometheusBuilder {
         .unwrap()
         .set_buckets_for_metric(
             Matcher::Full("creator_recommend_pool_build_duration_seconds".to_string()),
+            DB_QUERY_SECONDS,
+        )
+        .unwrap()
+        .set_buckets_for_metric(
+            Matcher::Full(creator::METRIC_RECONCILE_DURATION.to_string()),
             DB_QUERY_SECONDS,
         )
         .unwrap()

@@ -1,7 +1,7 @@
 extern crate hachimi_world_server as app;
 
 use app::config::Config;
-use app::service::{analytics, content_review, email_change, email_outbox, notification, song_publish_check};
+use app::service::{analytics, content_review, creator, email_change, email_outbox, notification, song_publish_check};
 use app::service::analytics::DailySeenCache;
 use app::service::origin::config::OriginCfg;
 use app::service::origin::external::OriginExternalRuntime;
@@ -96,6 +96,7 @@ async fn main() -> anyhow::Result<()> {
     song_publish_check::start_worker(state.clone(), cancel_token.clone());
     analytics::start_metrics_reporter(state.clone(), cancel_token.clone());
     analytics::start_daily_rollup_job(state.clone(), cancel_token.clone()).await?;
+    creator::start_stats_reconcile_job(state.clone(), cancel_token.clone());
 
     info!("Starting web server at {}", server_cfg.listen);
     web::run_web_app(server_cfg, state, cancel_token).await?;
