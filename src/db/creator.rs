@@ -11,7 +11,7 @@ macro_rules! query_creators {
             SELECT
                 id,
                 user_id as "user_id: _",
-                jmid_prefix,
+                jmid_prefix as "jmid_prefix?",
                 active,
                 create_time,
                 update_time
@@ -25,7 +25,7 @@ macro_rules! query_creators {
             SELECT
                 id,
                 user_id as "user_id: _",
-                jmid_prefix,
+                jmid_prefix as "jmid_prefix?",
                 active,
                 create_time,
                 update_time
@@ -40,7 +40,10 @@ macro_rules! query_creators {
 pub struct Creator {
     pub id: i64,
     pub user_id: UserId,
-    pub jmid_prefix: String,
+    /// Custom JMID prefix reserved or owned by this creator. `None` for creators who have not
+    /// claimed a custom prefix yet (e.g. legacy random-JMID uploaders once backfilled).
+    pub jmid_prefix: Option<String>,
+    /// Whether `jmid_prefix` is active (activated on first approved submission with that prefix).
     pub active: bool,
     pub create_time: DateTime<Utc>,
     pub update_time: DateTime<Utc>,
@@ -120,5 +123,42 @@ impl<'e> CreatorDao {
         query_creators!("WHERE jmid_prefix = $1", jmid_prefix)
             .fetch_optional(executor)
             .await
+    }
+
+    /// Reserves `jmid_prefix` (with `active = false`) on an existing creator row whose prefix is
+    /// currently `NULL`. Returns `true` if the row was updated, `false` if already claimed.
+    pub async fn reserve_jmid_prefix(
+        executor: impl PgExecutor<'e>,
+        id: i64,
+        jmid_prefix: &str,
+        now: DateTime<Utc>,
+    ) -> sqlx::Result<bool> {
+        sqlx::query!(
+            "UPDATE creators
+             SET jmid_prefix = $1, active = false, update_time = $2
+             WHERE id = $3 AND jmid_prefix IS NULL",
+            jmid_prefix,
+            now,
+            id,
+        )
+        .execute(executor)
+        .await
+        .map(|r| r.rows_affected() > 0)
+    }
+
+    /// Activates a creator's pending `jmid_prefix` without touching unrelated columns.
+    pub async fn activate_jmid_prefix(
+        executor: impl PgExecutor<'e>,
+        id: i64,
+        now: DateTime<Utc>,
+    ) -> sqlx::Result<()> {
+        sqlx::query!(
+            "UPDATE creators SET active = true, update_time = $1 WHERE id = $2",
+            now,
+            id,
+        )
+        .execute(executor)
+        .await?;
+        Ok(())
     }
 }
