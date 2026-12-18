@@ -1418,6 +1418,7 @@ fn mock_test_options(mock_base: &str) -> TestOptions {
                 commons_base_url: format!("{mock_base}/commons/w/api.php"),
             },
         )),
+        vrc_cfg: None,
     }
 }
 

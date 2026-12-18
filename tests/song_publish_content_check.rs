@@ -42,7 +42,7 @@ use reqwest::multipart::{Form, Part};
 use serde_json::Value;
 use std::sync::Arc;
 
-const CHECKS_ON: TestOptions = TestOptions { content_check: true, origin_override: None };
+const CHECKS_ON: TestOptions = TestOptions { content_check: true, origin_override: None, vrc_cfg: None };
 const GREY: [u8; 3] = [128, 128, 128];
 const RED: [u8; 3] = [230, 20, 20];
 const PAGE_20: PageReq = PageReq { page_index: 0, page_size: 20 };

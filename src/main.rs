@@ -5,6 +5,7 @@ use app::service::{analytics, content_review, creator, email_change, email_outbo
 use app::service::analytics::DailySeenCache;
 use app::service::origin::config::OriginCfg;
 use app::service::origin::external::OriginExternalRuntime;
+use app::service::vrc::{VrcCfg, VrcRuntime};
 use app::service::sitemap::{self, SitemapCfg};
 use app::service::content_check::{self, ContentCheckCfg, ContentChecker};
 use app::file_hosting::{FileHost, S3FileHost};
@@ -61,6 +62,8 @@ async fn main() -> anyhow::Result<()> {
             let redis_conn = redis_conn?;
             let origin_cfg = OriginCfg::from_config(&config)?;
             let origin_external = Arc::new(OriginExternalRuntime::from_cfg(origin_cfg, redis_conn.clone())?);
+            let vrc_cfg = VrcCfg::from_config(&config)?;
+            let vrc = Arc::new(VrcRuntime::new(vrc_cfg));
             AppState {
                 redis_conn: redis_conn.clone(),
                 config: Arc::new(config),
@@ -72,6 +75,7 @@ async fn main() -> anyhow::Result<()> {
                 content_checker,
                 origin_external,
                 daily_seen_cache: Arc::new(DailySeenCache::new()),
+                vrc,
             }
         }
         _ = cancel_token.cancelled() => {
@@ -195,6 +199,8 @@ struct S3Config {
     pub public_domain: String,
     pub access_key_id: String,
     pub access_key_secret: String,
+    #[serde(default)]
+    pub force_path_style: bool,
 }
 
 async fn get_file_host(config: Config) -> anyhow::Result<impl FileHost> {
@@ -203,6 +209,7 @@ async fn get_file_host(config: Config) -> anyhow::Result<impl FileHost> {
     // Configure the client
     let config = s3::Config::builder()
         .endpoint_url(cfg.endpoint_url)
+        .force_path_style(cfg.force_path_style)
         .credentials_provider(aws_sdk_s3::config::Credentials::new(
             cfg.access_key_id,
             cfg.access_key_secret,
