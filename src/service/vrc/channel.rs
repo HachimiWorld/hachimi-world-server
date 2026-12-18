@@ -403,6 +403,14 @@ async fn fetch_eligible_songs_for_channel(
             let mut hot = recommend_v2::get_hot_songs(&state.redis_conn, &state.sql_pool, 7, 50)
                 .await
                 .map_err(VrcError::Internal)?;
+            let hot_ids: Vec<SongId> = hot.iter().map(|s| s.id).collect();
+            let public_ids: HashSet<SongId> = SongDao::list_by_ids(&state.sql_pool, &hot_ids)
+                .await
+                .map_err(anyhow::Error::from)?
+                .into_iter()
+                .filter(|s| !s.is_private && !s.is_hidden)
+                .map(|s| s.id)
+                .collect();
             // `get_hot_songs` returns HashMap iteration order; sort deterministically by plays.
             hot.sort_by(|a, b| {
                 b.play_count
@@ -411,7 +419,10 @@ async fn fetch_eligible_songs_for_channel(
                     .then_with(|| b.id.0.cmp(&a.id.0))
             });
             for song in hot {
-                if is_eligible_song(&song, mp3_only) && seen.insert(song.id) {
+                if public_ids.contains(&song.id)
+                    && is_eligible_song(&song, mp3_only)
+                    && seen.insert(song.id)
+                {
                     picked.push(song);
                     if picked.len() >= limit {
                         return Ok(picked);
@@ -425,10 +436,20 @@ async fn fetch_eligible_songs_for_channel(
             let random_ids = SongDao::list_random(&state.sql_pool, 64)
                 .await
                 .map_err(anyhow::Error::from)?;
-            let details =
-                song::get_public_detail_with_cache(state.redis_conn.clone(), &state.sql_pool, &random_ids)
-                    .await
-                    .map_err(VrcError::Internal)?;
+            let public_ids: Vec<SongId> = SongDao::list_by_ids(&state.sql_pool, &random_ids)
+                .await
+                .map_err(anyhow::Error::from)?
+                .into_iter()
+                .filter(|s| !s.is_private && !s.is_hidden)
+                .map(|s| s.id)
+                .collect();
+            let details = song::get_public_detail_with_cache(
+                state.redis_conn.clone(),
+                &state.sql_pool,
+                &public_ids,
+            )
+            .await
+            .map_err(VrcError::Internal)?;
             let mut candidates: Vec<PublicSongDetail> = details
                 .into_values()
                 .filter(|s| is_eligible_song(s, mp3_only))

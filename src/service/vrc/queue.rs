@@ -18,7 +18,8 @@ use redis::AsyncCommands;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::db::song::SongId;
+use crate::db::song::{SongDao, SongId};
+use crate::db::CrudDao;
 use crate::service::song;
 use crate::service::vrc::{
     cover, is_eligible_song, song_to_stored_slot, StoredSlot, VrcError, VrcTrackItem, VrcWorld,
@@ -100,6 +101,8 @@ struct StoredQueueEntry {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct StoredRoomState {
     track_seq: u64,
+    #[serde(default)]
+    last_advanced_at: i64,
     now_playing: Option<VrcQueueTrack>,
     queue: VecDeque<StoredQueueEntry>,
 }
@@ -208,8 +211,26 @@ fn constant_time_eq(a: &str, b: &str) -> bool {
     diff == 0
 }
 
+/// Strips control characters, Unicode BiDi/zero-width spoofing characters, and `<`/`>` brackets
+/// so user-supplied nicknames/messages cannot inject Unity TextMeshPro rich-text tags.
 fn sanitize_text(raw: &str, max_chars: usize) -> String {
-    raw.trim().chars().take(max_chars).collect()
+    raw.chars()
+        .filter(|&c| {
+            !c.is_control()
+                && !matches!(
+                    c,
+                    '<' | '>'
+                        | '\u{200B}'..='\u{200F}'
+                        | '\u{202A}'..='\u{202E}'
+                        | '\u{2066}'..='\u{2069}'
+                        | '\u{FEFF}'
+                )
+        })
+        .collect::<String>()
+        .trim()
+        .chars()
+        .take(max_chars)
+        .collect()
 }
 
 /// Atomically claims an idle room in `0..128` for a VRChat room instance and returns its one-time
@@ -333,9 +354,6 @@ pub async fn enqueue_song(
     if req.room >= world.queue_rooms() {
         return Err(VrcError::InvalidRoom);
     }
-    if req.song_id.0 <= 0 {
-        return Err(VrcError::SongNotFound);
-    }
 
     let mut redis = state.redis_conn.clone();
     let pin_rl = pin_fail_rl_key(world, req.room, ip);
@@ -344,26 +362,17 @@ pub async fn enqueue_song(
         return Err(VrcError::PinRateLimited);
     }
 
-    let mut details = song::get_public_detail_with_cache(
-        state.redis_conn.clone(),
-        &state.sql_pool,
-        &[req.song_id],
-    )
-    .await
-    .map_err(VrcError::Internal)?;
-    let Some(song_detail) = details.remove(&req.song_id) else {
-        return Err(VrcError::SongNotFound);
-    };
-    if !is_eligible_song(&song_detail, state.vrc.cfg.mp3_only) {
-        return Err(VrcError::SongNotEligible);
-    }
-
-    let _guard = state
+    let Some(_guard) = state
         .red_lock
         .lock_with_timeout(&room_lock_key(world, req.room), Duration::from_secs(5))
         .await
-        .map_err(VrcError::Internal)?;
+        .map_err(VrcError::Internal)?
+    else {
+        return Err(VrcError::LockBusy);
+    };
 
+    // Authenticate room lease and PIN *before* querying Postgres for `song_id` so unauthenticated
+    // callers cannot enumerate private/missing song IDs or trigger DB load.
     let lease_raw: Option<String> = redis
         .get(lease_key(world, req.room))
         .await
@@ -379,6 +388,33 @@ pub async fn enqueue_song(
             .invoke_async(&mut redis)
             .await;
         return Err(VrcError::InvalidPin);
+    }
+
+    if req.song_id.0 <= 0 {
+        return Err(VrcError::SongNotFound);
+    }
+    let Some(song_row) = SongDao::get_by_id(&state.sql_pool, req.song_id)
+        .await
+        .map_err(anyhow::Error::from)?
+    else {
+        return Err(VrcError::SongNotFound);
+    };
+    if song_row.is_private || song_row.is_hidden {
+        return Err(VrcError::SongNotFound);
+    }
+
+    let mut details = song::get_public_detail_with_cache(
+        state.redis_conn.clone(),
+        &state.sql_pool,
+        &[req.song_id],
+    )
+    .await
+    .map_err(VrcError::Internal)?;
+    let Some(song_detail) = details.remove(&req.song_id) else {
+        return Err(VrcError::SongNotFound);
+    };
+    if !is_eligible_song(&song_detail, state.vrc.cfg.mp3_only) {
+        return Err(VrcError::SongNotEligible);
     }
 
     let mut room_state = load_room_state(&mut redis, world, req.room).await?;
@@ -417,22 +453,26 @@ pub async fn enqueue_song(
 }
 
 /// Idempotently advances the room to the next queued song when the current track finishes.
-/// Passing `after_seq` ensures duplicate calls from VRChat never double-skip.
+/// Requires `after_seq` to prevent blind unauthenticated queue wiping and enforces a per-room
+/// advance cooldown.
 pub async fn advance_room(
     state: &AppState,
     world: VrcWorld,
     room: usize,
-    after_seq: Option<u64>,
+    after_seq: u64,
 ) -> Result<VrcQueueStateResp, VrcError> {
     if room >= world.queue_rooms() {
         return Err(VrcError::InvalidRoom);
     }
 
-    let _guard = state
+    let Some(_guard) = state
         .red_lock
         .lock_with_timeout(&room_lock_key(world, room), Duration::from_secs(5))
         .await
-        .map_err(VrcError::Internal)?;
+        .map_err(VrcError::Internal)?
+    else {
+        return Err(VrcError::LockBusy);
+    };
 
     let mut redis = state.redis_conn.clone();
     let ttl = state.vrc.cfg.queue_room_ttl_secs;
@@ -445,10 +485,16 @@ pub async fn advance_room(
     }
 
     let mut room_state = load_room_state(&mut redis, world, room).await?;
-    if let Some(expected) = after_seq {
-        if expected != room_state.track_seq {
-            return Ok(to_state_resp(world, room, &room_state));
-        }
+    if after_seq != room_state.track_seq {
+        return Ok(to_state_resp(world, room, &room_state));
+    }
+    if room_state.now_playing.is_none() && room_state.queue.is_empty() {
+        return Ok(to_state_resp(world, room, &room_state));
+    }
+
+    let now_epoch = Utc::now().timestamp();
+    if now_epoch - room_state.last_advanced_at < state.vrc.cfg.queue_advance_cooldown_secs {
+        return Err(VrcError::AdvanceCooldown);
     }
 
     if let Some(next_entry) = room_state.queue.pop_front() {
@@ -457,6 +503,7 @@ pub async fn advance_room(
         room_state.now_playing = None;
         room_state.track_seq += 1;
     }
+    room_state.last_advanced_at = now_epoch;
 
     persist_room_state(&mut redis, world, room, &room_state, ttl).await?;
     Ok(to_state_resp(world, room, &room_state))
@@ -608,5 +655,15 @@ mod tests {
         assert!(constant_time_eq("0429", "0429"));
         assert!(!constant_time_eq("0429", "0428"));
         assert!(!constant_time_eq("0429", "042"));
+    }
+
+    #[test]
+    fn sanitize_text_strips_tmp_tags_controls_and_bidi_overrides() {
+        assert_eq!(
+            sanitize_text("  <size=5000>Yaco\n\r\u{202E}Test</size>  ", 32),
+            "size=5000YacoTest/size"
+        );
+        assert_eq!(sanitize_text("\u{FEFF}\u{200B}Hello", 32), "Hello");
+        assert_eq!(sanitize_text("1234567890", 5), "12345");
     }
 }

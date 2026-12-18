@@ -47,6 +47,8 @@ pub struct VrcCfg {
     pub queue_alloc_window_secs: u64,
     /// Maximum pending tracks in a single QR-code room queue.
     pub queue_max_pending: usize,
+    /// Minimum seconds between two `/vrc/queue/next` advances on the same room (anti-griefing).
+    pub queue_advance_cooldown_secs: i64,
     /// Per-(world, IP, song) playback deduplication cooldown in seconds (default 15 minutes).
     pub play_cooldown_secs: u64,
     /// Max concurrent background `song_play::record_play` tasks before shedding analytics load.
@@ -65,6 +67,7 @@ impl Default for VrcCfg {
             queue_alloc_limit_per_window: 5,
             queue_alloc_window_secs: 300,
             queue_max_pending: 30,
+            queue_advance_cooldown_secs: 5,
             play_cooldown_secs: 900,
             play_record_concurrency: DEFAULT_PLAY_RECORD_CONCURRENCY,
             jukebox_base_url: "https://hachimi.world/vrc/jukebox".to_string(),
@@ -236,6 +239,8 @@ pub enum VrcError {
     InvalidPin,
     #[error("Too many failed PIN attempts for this room")]
     PinRateLimited,
+    #[error("Queue advance requested too frequently")]
+    AdvanceCooldown,
     #[error("Queue room expired or not allocated")]
     RoomNotFound,
     #[error("All queue rooms are currently occupied")]
@@ -244,6 +249,8 @@ pub enum VrcError {
     AllocRateLimited,
     #[error("Room queue is full")]
     QueueFull,
+    #[error("Resource is busy, please retry")]
+    LockBusy,
     #[error("Song not found")]
     SongNotFound,
     #[error("Song is not eligible for VRChat playback")]

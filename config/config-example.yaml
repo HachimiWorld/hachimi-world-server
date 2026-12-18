@@ -87,6 +87,7 @@ origin:
 #   queue_alloc_limit_per_window: 5
 #   queue_alloc_window_secs: 300
 #   queue_max_pending: 30
+#   queue_advance_cooldown_secs: 5
 #   play_cooldown_secs: 900
 #   play_record_concurrency: 32
 #   jukebox_base_url: "https://hachimi.world/vrc/jukebox"

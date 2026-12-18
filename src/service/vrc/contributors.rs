@@ -54,10 +54,10 @@ pub async fn get_contributors(
         Ok(cfg) => {
             for email in cfg.contributors {
                 match UserDao::get_by_email(&state.sql_pool, &email).await {
-                    Ok(Some(user)) => contributors.push(VrcContributorItem {
+                    Ok(Some(user)) if !user.is_banned => contributors.push(VrcContributorItem {
                         username: user.username,
                     }),
-                    Ok(None) => {}
+                    Ok(_) => {}
                     Err(err) => {
                         warn!(error = ?err, "Failed to look up contributor for VRChat plaque");
                     }

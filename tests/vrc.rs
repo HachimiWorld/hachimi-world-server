@@ -49,6 +49,19 @@ async fn seed_song(
     is_hidden: bool,
     gain: Option<f32>,
 ) -> (SongId, Bytes) {
+    seed_song_with_visibility(env, uploader_uid, idx, ext, explicit, false, is_hidden, gain).await
+}
+
+async fn seed_song_with_visibility(
+    env: &TestEnvironment,
+    uploader_uid: hachimi_world_server::db::user::UserId,
+    idx: usize,
+    ext: &str,
+    explicit: Option<bool>,
+    is_private: bool,
+    is_hidden: bool,
+    gain: Option<f32>,
+) -> (SongId, Bytes) {
     let cover_key = format!("images/cover/vrc_test_{idx}.webp");
     let jpeg_key = format!("{cover_key}.jpg");
     let jpeg_bytes = Bytes::from(format!("MOCK_JPEG_BYTES_{idx}"));
@@ -70,7 +83,7 @@ async fn seed_song(
         creation_type: 1,
         play_count: 100 + idx as i64,
         like_count: 10 + idx as i64,
-        is_private: false,
+        is_private,
         is_hidden,
         release_time: now,
         create_time: now,
@@ -99,10 +112,11 @@ async fn test_vrc_channels_ring_buffer_covers_and_play_attribution() {
             let (id, jpeg) = seed_song(&env, user.uid, i, "mp3", None, false, Some(-6.5 - i as f32)).await;
             seeded_covers.insert(id, jpeg);
         }
-        // Ineligible tracks that must be filtered out: FLAC (mp3_only=true), explicit, hidden.
+        // Ineligible tracks that must be filtered out: FLAC (mp3_only=true), explicit, hidden, private.
         seed_song(&env, user.uid, 100, "flac", None, false, Some(-5.0)).await;
         seed_song(&env, user.uid, 101, "mp3", Some(true), false, Some(-5.0)).await;
         seed_song(&env, user.uid, 102, "mp3", None, true, Some(-5.0)).await;
+        seed_song_with_visibility(&env, user.uid, 103, "mp3", None, true, false, Some(-5.0)).await;
 
         let client = no_redirect_client();
         let base = env.api.base_url().to_string();
@@ -373,6 +387,7 @@ async fn test_vrc_queue_alloc_pin_isolation_rotation_and_rate_limit() {
     let opts = TestOptions {
         vrc_cfg: Some(VrcCfg {
             queue_alloc_limit_per_window: 2,
+            queue_advance_cooldown_secs: 0,
             ..VrcCfg::default()
         }),
         ..Default::default()
@@ -382,6 +397,9 @@ async fn test_vrc_queue_alloc_pin_isolation_rotation_and_rate_limit() {
         let user = with_new_random_test_user(&mut env).await;
         let (song1_id, jpeg1) = seed_song(&env, user.uid, 1, "mp3", None, false, Some(-7.0)).await;
         let (song2_id, jpeg2) = seed_song(&env, user.uid, 2, "mp3", None, false, Some(-9.0)).await;
+        let (private_song_id, _) =
+            seed_song_with_visibility(&env, user.uid, 99, "mp3", None, true, false, Some(-6.0))
+                .await;
 
         let client = no_redirect_client();
         let base = env.api.base_url().to_string();
@@ -415,7 +433,7 @@ async fn test_vrc_queue_alloc_pin_isolation_rotation_and_rate_limit() {
         assert!(state0.get("pin").is_none());
         assert_eq!(state0["track_seq"], 0);
 
-        // Wrong PIN is rejected with 403.
+        // Wrong PIN with non-existent song_id must STILL return 403 (no song-ID oracle before PIN auth).
         let bad_pin = if pin == "0000" { "9999" } else { "0000" };
         let bad_resp = client
             .post(format!("{base}/api/vrc/queue/enqueue"))
@@ -424,7 +442,7 @@ async fn test_vrc_queue_alloc_pin_isolation_rotation_and_rate_limit() {
                 "world": "vinyl_lounge",
                 "room": room,
                 "pin": bad_pin,
-                "song_id": song1_id,
+                "song_id": 999999,
                 "requester_name": "Guest",
                 "message": "hi"
             }))
@@ -433,7 +451,33 @@ async fn test_vrc_queue_alloc_pin_isolation_rotation_and_rate_limit() {
             .unwrap();
         assert_eq!(bad_resp.status(), StatusCode::FORBIDDEN);
 
-        // Valid enqueue on idle room promotes song 1 immediately to seq=1, slot=1 + copies R2 cover.
+        // Private songs cannot be enqueued even with a valid PIN.
+        let priv_resp = client
+            .post(format!("{base}/api/vrc/queue/enqueue"))
+            .header("X-Real-IP", "192.0.2.77")
+            .json(&json!({
+                "world": "vinyl_lounge",
+                "room": room,
+                "pin": pin,
+                "song_id": private_song_id,
+                "requester_name": "Yaco",
+                "message": "private test"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(priv_resp.status(), StatusCode::NOT_FOUND);
+
+        // Missing `after_seq` on /queue/next must return 400 Bad Request.
+        let missing_seq = client
+            .get(format!("{base}/api/vrc/queue/next?world=vinyl_lounge&room={room}"))
+            .header("X-Real-IP", "192.0.2.77")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(missing_seq.status(), StatusCode::BAD_REQUEST);
+
+        // Valid enqueue strips Unity TMP rich-text brackets & control chars, promotes song 1, and copies R2 cover.
         let enq1: Value = client
             .post(format!("{base}/api/vrc/queue/enqueue"))
             .header("X-Real-IP", "192.0.2.77")
@@ -442,7 +486,7 @@ async fn test_vrc_queue_alloc_pin_isolation_rotation_and_rate_limit() {
                 "room": room,
                 "pin": pin,
                 "song_id": song1_id,
-                "requester_name": "Yaco",
+                "requester_name": "<size=5000>Yaco</size>\n",
                 "message": "哈基米驾到"
             }))
             .send()
@@ -453,7 +497,8 @@ async fn test_vrc_queue_alloc_pin_isolation_rotation_and_rate_limit() {
             .unwrap();
         assert_eq!(enq1["track_seq"], 1);
         assert_eq!(enq1["active_slot"], 1);
-        assert_eq!(enq1["now_playing"]["requester_name"], "Yaco");
+        assert!(!enq1["now_playing"]["requester_name"].as_str().unwrap().contains('<'));
+        assert!(!enq1["now_playing"]["requester_name"].as_str().unwrap().contains('\n'));
         assert_eq!(
             env.file_host
                 .download(&format!("vrc/vinyl_lounge/queue/room-{room}/slot-1.jpg"))

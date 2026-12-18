@@ -10,7 +10,7 @@
 //!
 //! @since 261217
 
-use axum::extract::{Query, State};
+use axum::extract::{DefaultBodyLimit, Query, State};
 use axum::http::header::{CACHE_CONTROL, LOCATION};
 use axum::http::{HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -42,7 +42,10 @@ pub fn router() -> Router<AppState> {
         .route("/queue/alloc", get(alloc_queue_room))
         .route("/queue/state", get(get_queue_state))
         .route("/queue/next", get(advance_queue_room))
-        .route("/queue/enqueue", post(enqueue_queue_song))
+        .route(
+            "/queue/enqueue",
+            post(enqueue_queue_song).layer(DefaultBodyLimit::max(4 * 1024)),
+        )
         .route("/queue/audio", get(get_queue_audio))
         .route("/contributors", get(get_contributors))
 }
@@ -97,8 +100,7 @@ struct QueueNextQuery {
     #[serde(default)]
     world: Option<String>,
     room: usize,
-    #[serde(default)]
-    after_seq: Option<u64>,
+    after_seq: u64,
     #[serde(default)]
     v: Option<u8>,
 }
@@ -137,12 +139,22 @@ fn json_response<T: serde::Serialize>(
     resp
 }
 
+fn is_safe_redirect_url(raw: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(raw) else {
+        return false;
+    };
+    matches!(parsed.scheme(), "https" | "http")
+        && parsed.host_str().is_some()
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
+}
+
 fn redirect_response(world: VrcWorld, endpoint: &'static str, audio_url: &str) -> Response {
-    if !(audio_url.starts_with("https://") || audio_url.starts_with("http://")) {
+    if !is_safe_redirect_url(audio_url) {
         return error_response(
             Some(world),
             endpoint,
-            VrcError::Internal(anyhow::anyhow!("Rejected non-HTTP audio redirect target")),
+            VrcError::Internal(anyhow::anyhow!("Rejected unsafe audio redirect target")),
         );
     }
     match HeaderValue::from_str(audio_url) {
@@ -175,6 +187,11 @@ fn error_response(world: Option<VrcWorld>, endpoint: &'static str, err: VrcError
             "pin_rate_limited",
             err.to_string(),
         ),
+        VrcError::AdvanceCooldown => (
+            StatusCode::TOO_MANY_REQUESTS,
+            "advance_cooldown",
+            err.to_string(),
+        ),
         VrcError::RoomNotFound => (StatusCode::NOT_FOUND, "room_not_found", err.to_string()),
         VrcError::SongNotFound => (StatusCode::NOT_FOUND, "song_not_found", err.to_string()),
         VrcError::SongNotEligible => (
@@ -191,6 +208,11 @@ fn error_response(world: Option<VrcWorld>, endpoint: &'static str, err: VrcError
         VrcError::RoomsFull => (
             StatusCode::SERVICE_UNAVAILABLE,
             "rooms_full",
+            err.to_string(),
+        ),
+        VrcError::LockBusy => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "lock_busy",
             err.to_string(),
         ),
         VrcError::EmptyCatalog => (
@@ -479,5 +501,20 @@ async fn get_contributors(
     match contributors::get_contributors(&state, world).await {
         Ok(resp) => json_response(world, EP, "public, max-age=3600", resp),
         Err(e) => error_response(Some(world), EP, e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_safe_redirect_url;
+
+    #[test]
+    fn redirect_url_guard_rejects_credentials_and_non_http_schemes() {
+        assert!(is_safe_redirect_url("https://storage.hachimi.world/songs/a.mp3"));
+        assert!(is_safe_redirect_url("http://127.0.0.1:19000/songs/a.mp3"));
+        assert!(!is_safe_redirect_url("https://user:pass@storage.hachimi.world/songs/a.mp3"));
+        assert!(!is_safe_redirect_url("javascript:alert(1)"));
+        assert!(!is_safe_redirect_url("file:///etc/passwd"));
+        assert!(!is_safe_redirect_url("/relative/path.mp3"));
     }
 }

@@ -80,7 +80,7 @@ pub async fn next_random(
         return Err(VrcError::InvalidSlot);
     }
 
-    let _guard = state
+    let guard = state
         .red_lock
         .lock_with_timeout(&slot_lock_key(world, slot), Duration::from_secs(5))
         .await
@@ -88,6 +88,19 @@ pub async fn next_random(
 
     let now_epoch = Utc::now().timestamp();
     let lease_secs = state.vrc.cfg.random_lease_secs;
+
+    let Some(_guard) = guard else {
+        if let Some(existing) = read_slot(state, world, slot).await? {
+            return Ok(VrcRandomNextResp {
+                version: 2,
+                world: world.as_str().to_string(),
+                reused: true,
+                lease_secs,
+                track: VrcTrackItem::from(&existing),
+            });
+        }
+        return Err(VrcError::LockBusy);
+    };
 
     if let Some(existing) = read_slot(state, world, slot).await? {
         if now_epoch - existing.bound_at < lease_secs {
@@ -128,7 +141,7 @@ pub async fn resolve_random_audio_slot(
         return Ok(entry);
     }
 
-    let _guard = state
+    let guard = state
         .red_lock
         .lock_with_timeout(&slot_lock_key(world, slot), Duration::from_secs(5))
         .await
@@ -137,6 +150,9 @@ pub async fn resolve_random_audio_slot(
     if let Some(entry) = read_slot(state, world, slot).await? {
         return Ok(entry);
     }
+    let Some(_guard) = guard else {
+        return Err(VrcError::LockBusy);
+    };
 
     bind_fresh_random_slot(state, world, slot, Utc::now().timestamp()).await
 }
@@ -197,10 +213,17 @@ async fn fetch_random_candidates(state: &AppState) -> Result<Vec<PublicSongDetai
     let random_ids = SongDao::list_random(&state.sql_pool, 64)
         .await
         .map_err(anyhow::Error::from)?;
+    let public_ids: Vec<SongId> = SongDao::list_by_ids(&state.sql_pool, &random_ids)
+        .await
+        .map_err(anyhow::Error::from)?
+        .into_iter()
+        .filter(|s| !s.is_private && !s.is_hidden)
+        .map(|s| s.id)
+        .collect();
     let details = song::get_public_detail_with_cache(
         state.redis_conn.clone(),
         &state.sql_pool,
-        &random_ids,
+        &public_ids,
     )
     .await
     .map_err(VrcError::Internal)?;

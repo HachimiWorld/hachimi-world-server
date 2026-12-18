@@ -64,6 +64,25 @@ pub async fn copy_slot_cover(
         return;
     };
 
+    // Defense-in-depth: never copy objects outside `images/cover/` (e.g. secret sitemap prefixes)
+    // into publicly readable `vrc/` paths.
+    if !primary_key.starts_with("images/cover/") || primary_key.contains("..") {
+        warn!(
+            world = world.as_str(),
+            kind,
+            primary_key = %primary_key,
+            "Refusing to copy non-cover R2 object into VRChat slot"
+        );
+        metrics::counter!(
+            METRIC_VRC_COVER_COPY_TOTAL,
+            "world" => world.as_str(),
+            "kind" => kind,
+            "outcome" => "skipped_disallowed_prefix",
+        )
+        .increment(1);
+        return;
+    }
+
     let source_key = derived_jpeg_key(&primary_key);
     match file_host
         .copy_with_metadata(
@@ -176,6 +195,23 @@ mod tests {
             VrcWorld::VinylLounge,
             "channel",
             "https://external.example.com/pic.jpg",
+            "vrc/vinyl_lounge/channel/hot/slot-0.jpg",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn copy_slot_cover_refuses_keys_outside_images_cover_prefix() {
+        let mut mock = MockFileHost::new();
+        mock.expect_key_from_public_url()
+            .returning(|_| Some("sitemap/secret-token/index.xml".to_string()));
+        mock.expect_copy_with_metadata().times(0);
+
+        copy_slot_cover(
+            &mock,
+            VrcWorld::VinylLounge,
+            "channel",
+            "https://storage.hachimi.world/sitemap/secret-token/index.xml",
             "vrc/vinyl_lounge/channel/hot/slot-0.jpg",
         )
         .await;
