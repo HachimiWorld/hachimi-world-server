@@ -24,7 +24,9 @@ macro_rules! query_users {
                 create_time,
                 update_time,
                 follower_count,
-                following_count
+                following_count,
+                register_source,
+                register_source_extra
             FROM users
             "#
         )
@@ -44,7 +46,9 @@ macro_rules! query_users {
                 create_time,
                 update_time,
                 follower_count,
-                following_count
+                following_count,
+                register_source,
+                register_source_extra
             FROM users
             "# + $extra,
             $($arg),*
@@ -71,6 +75,11 @@ pub struct User {
     pub follower_count: Option<i64>,
     /// Derived: how many users they follow, kept like [User::follower_count].
     pub following_count: Option<i64>,
+    /// Immutable registration attribution (`<channel>.<scene>`, e.g. `app.song_like`,
+    /// `website.song_page`). `None` for accounts created before 261217.
+    pub register_source: Option<String>,
+    /// Optional bounded JSONB context captured at registration (e.g. `song_id`, `inviter_uid`).
+    pub register_source_extra: Option<serde_json::Value>,
 }
 
 pub struct UserDao;
@@ -107,7 +116,7 @@ where E: PgExecutor<'e> {
 
     async fn insert(executor: E, value: &User) -> Result<UserId> {
         let result = sqlx::query!(
-            r#"INSERT INTO users(username, email, password_hash, avatar_url, bio, gender, is_banned, last_login_time, create_time, update_time, follower_count, following_count) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id as "id: UserId""#,
+            r#"INSERT INTO users(username, email, password_hash, avatar_url, bio, gender, is_banned, last_login_time, create_time, update_time, follower_count, following_count, register_source, register_source_extra) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING id as "id: UserId""#,
             value.username,
             value.email,
             value.password_hash,
@@ -120,6 +129,8 @@ where E: PgExecutor<'e> {
             value.update_time,
             value.follower_count,
             value.following_count,
+            value.register_source,
+            value.register_source_extra,
         ).fetch_one(executor).await?;
 
         Ok(result.id)

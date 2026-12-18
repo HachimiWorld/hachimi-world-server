@@ -34,6 +34,8 @@ pub async fn with_new_test_user(env: &mut TestEnvironment, email: &str) -> TestU
             code: "12345678".to_string(),
             device_info: "test".to_string(),
             captcha_key,
+            source: None,
+            source_extra: None,
         },
     ).await.parse_resp::<EmailRegisterResp>().await.unwrap();
 

@@ -3,6 +3,24 @@ use rand::RngExt;
 use redis::aio::ConnectionManager;
 use redis::{AsyncCommands, ExistenceCheck, SetExpiry, SetOptions};
 
+const MAX_IP_SENDS_PER_10_MIN: i64 = 15;
+const IP_WINDOW_SECS: i64 = 600;
+const MAX_EMAIL_SENDS_PER_DAY: i64 = 15;
+const EMAIL_DAILY_WINDOW_SECS: i64 = 86_400;
+
+const DISPOSABLE_EMAIL_DOMAINS: &[&str] = &[
+    "10minutemail.com",
+    "guerrillamail.com",
+    "maildrop.cc",
+    "mailinator.com",
+    "sharklasers.com",
+    "temp-mail.org",
+    "tempmail.com",
+    "throwawaymail.com",
+    "trashmail.com",
+    "yopmail.com",
+];
+
 /// Redis keys of one kind of code. A code stored under one set of keys can't be used with another,
 /// so a code for registering can't change an email.
 pub struct CodeKeys {
@@ -93,6 +111,75 @@ pub async fn set_limit_nx_with(conn: &mut ConnectionManager, keys: &CodeKeys) ->
     Ok(limit_absent)
 }
 
+/// Clears the 60-second send cooldown and unsent code when SMTP delivery fails, so a transient
+/// mail error does not lock the user out for a full minute.
+/// @since 261217
+pub async fn clear_limit_and_code(conn: &mut ConnectionManager, email: &str) -> anyhow::Result<()> {
+    clear_limit_and_code_with(conn, &CodeKeys::email(email)).await
+}
+
+/// [clear_limit_and_code] for codes stored under `keys`.
+/// @since 261217
+pub async fn clear_limit_and_code_with(
+    conn: &mut ConnectionManager,
+    keys: &CodeKeys,
+) -> anyhow::Result<()> {
+    let _: () = conn.del(&[&keys.limited, &keys.code, &keys.retries]).await?;
+    Ok(())
+}
+
+/// Atomically increments `key` and sets `ttl_secs` only if the key has no expiry yet (`EXPIRE ... NX`).
+async fn incr_with_ttl(
+    conn: &mut ConnectionManager,
+    key: &str,
+    ttl_secs: i64,
+) -> anyhow::Result<i64> {
+    let (count,): (i64,) = redis::pipe()
+        .atomic()
+        .incr(key, 1)
+        .cmd("EXPIRE")
+        .arg(key)
+        .arg(ttl_secs)
+        .arg("NX")
+        .ignore()
+        .query_async(conn)
+        .await?;
+    Ok(count)
+}
+
+/// Checks and increments per-IP (10-minute) and per-email (24-hour) verification-code send quotas.
+/// Returns `false` when either quota is exceeded.
+/// @since 261217
+pub async fn check_and_incr_send_quota(
+    conn: &mut ConnectionManager,
+    email: &str,
+    ip: &str,
+) -> anyhow::Result<bool> {
+    let ip_key = format!("email_code:ip_10m:{ip}");
+    if incr_with_ttl(conn, &ip_key, IP_WINDOW_SECS).await? > MAX_IP_SENDS_PER_10_MIN {
+        return Ok(false);
+    }
+
+    let email_daily_key = format!("email_code:daily:{}", email.to_ascii_lowercase());
+    if incr_with_ttl(conn, &email_daily_key, EMAIL_DAILY_WINDOW_SECS).await? > MAX_EMAIL_SENDS_PER_DAY {
+        return Ok(false);
+    }
+
+    Ok(true)
+}
+
+/// Returns `true` if `email` belongs to a known throwaway / disposable email domain.
+/// @since 261217
+pub fn is_disposable_email(email: &str) -> bool {
+    let Some((_, domain)) = email.trim().rsplit_once('@') else {
+        return false;
+    };
+    let lower = domain.to_ascii_lowercase();
+    DISPOSABLE_EMAIL_DOMAINS
+        .iter()
+        .any(|&d| lower == d || lower.ends_with(&format!(".{d}")))
+}
+
 pub async fn set_code(conn: &mut ConnectionManager, email: &str, code: &str) -> anyhow::Result<()> {
     set_code_with(conn, &CodeKeys::email(email), code).await
 }
@@ -124,7 +211,7 @@ pub fn get_verify_code_retries_key(email: &str) -> String {
 
 #[cfg(test)]
 mod test {
-    use crate::service::verification_code::generate_verify_code;
+    use super::{generate_verify_code, is_disposable_email};
 
     #[test]
     fn test_gen_verify_code() {
@@ -132,5 +219,14 @@ mod test {
             let code = generate_verify_code();
             assert_eq!(6, code.len())
         }
+    }
+
+    #[test]
+    fn detects_disposable_domains_without_blocking_normal_or_example_emails() {
+        assert!(is_disposable_email("bot@mailinator.com"));
+        assert!(is_disposable_email("bot@sub.YOPMAIL.COM"));
+        assert!(!is_disposable_email("user@qq.com"));
+        assert!(!is_disposable_email("user@163.com"));
+        assert!(!is_disposable_email("test@example.com"));
     }
 }

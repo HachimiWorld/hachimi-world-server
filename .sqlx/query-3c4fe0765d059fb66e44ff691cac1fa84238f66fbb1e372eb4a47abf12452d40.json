@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            SELECT id as \"id: _\",\n                username,\n                email,\n                password_hash,\n                avatar_url,\n                bio,\n                gender,\n                is_banned,\n                last_login_time,\n                create_time,\n                update_time,\n                follower_count,\n                following_count\n            FROM users\n            LIMIT $1 OFFSET $2",
+  "query": "\n            SELECT id as \"id: _\",\n                username,\n                email,\n                password_hash,\n                avatar_url,\n                bio,\n                gender,\n                is_banned,\n                last_login_time,\n                create_time,\n                update_time,\n                follower_count,\n                following_count,\n                register_source,\n                register_source_extra\n            FROM users\n            LIMIT $1 OFFSET $2",
   "describe": {
     "columns": [
       {
@@ -145,6 +145,28 @@
             "name": "following_count"
           }
         }
+      },
+      {
+        "ordinal": 13,
+        "name": "register_source",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "register_source"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "register_source_extra",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "register_source_extra"
+          }
+        }
       }
     ],
     "parameters": {
@@ -166,8 +188,10 @@
       false,
       false,
       true,
+      true,
+      true,
       true
     ]
   },
-  "hash": "af485d9c233cfe13e0b265bcb879de535a22769341d2c8e5a6a0fc1fb3a76eff"
+  "hash": "3c4fe0765d059fb66e44ff691cac1fa84238f66fbb1e372eb4a47abf12452d40"
 }
