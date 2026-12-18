@@ -1,0 +1,148 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT\n                id,\n                user_id as \"user_id: _\",\n                jmid_prefix,\n                active as \"jmid_prefix_active\",\n                public_song_count,\n                total_play_count,\n                first_release_time,\n                latest_release_time,\n                stats_updated_at,\n                create_time,\n                update_time\n            FROM creators\n            WHERE user_id = ANY($1)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "creators",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "user_id: _",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "creators",
+            "name": "user_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "jmid_prefix",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "creators",
+            "name": "jmid_prefix"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "jmid_prefix_active",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "creators",
+            "name": "active"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "public_song_count",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "creators",
+            "name": "public_song_count"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "total_play_count",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "creators",
+            "name": "total_play_count"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "first_release_time",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "creators",
+            "name": "first_release_time"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "latest_release_time",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "creators",
+            "name": "latest_release_time"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "stats_updated_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "creators",
+            "name": "stats_updated_at"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "create_time",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "creators",
+            "name": "create_time"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "update_time",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "creators",
+            "name": "update_time"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8Array"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "11a642440746f2aa4307deb3f024c8f6c30f1e544ea516586b101d303bf0382f"
+}

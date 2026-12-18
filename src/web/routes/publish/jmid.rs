@@ -86,7 +86,7 @@ pub async fn jmid_get_next(
         err!("jmid_prefix_not_specified", "You have not specified a jmid prefix yet")
     };
 
-    if !creator.active {
+    if !creator.jmid_prefix_active {
         err!("jmid_prefix_inactive", "Your jmid prefix is not active yet, please wait for processing")
     }
 

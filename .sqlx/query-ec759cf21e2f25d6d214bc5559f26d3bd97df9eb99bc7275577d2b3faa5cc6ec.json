@@ -1,0 +1,49 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        WITH public_uploaders AS (\n            SELECT\n                s.uploader_uid AS user_id,\n                COUNT(*)::BIGINT AS song_count\n            FROM songs s\n            WHERE NOT s.is_private\n              AND NOT s.is_hidden\n            GROUP BY s.uploader_uid\n        ),\n        public_plays AS (\n            SELECT COUNT(*)::BIGINT AS play_count\n            FROM songs s\n            JOIN song_plays sp ON sp.song_id = s.id\n            WHERE NOT s.is_private\n              AND NOT s.is_hidden\n        )\n        SELECT\n            (SELECT COUNT(*)::BIGINT FROM creators) AS \"existing_creator_rows!\",\n            (SELECT COUNT(*)::BIGINT FROM public_uploaders) AS \"total_public_uploaders!\",\n            (\n                SELECT COUNT(*)::BIGINT\n                FROM public_uploaders pu\n                LEFT JOIN creators c ON c.user_id = pu.user_id\n                WHERE c.id IS NULL\n            ) AS \"new_null_prefix_creators!\",\n            (SELECT COALESCE(SUM(song_count), 0)::BIGINT FROM public_uploaders) AS \"total_public_songs!\",\n            (SELECT play_count FROM public_plays) AS \"total_public_plays!\"\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "existing_creator_rows!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "total_public_uploaders!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "new_null_prefix_creators!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "total_public_songs!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "total_public_plays!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "ec759cf21e2f25d6d214bc5559f26d3bd97df9eb99bc7275577d2b3faa5cc6ec"
+}
