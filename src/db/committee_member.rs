@@ -2,6 +2,7 @@ use chrono::{DateTime, Utc};
 use crate::db::user::UserId;
 use serde::{Deserialize, Serialize};
 use sqlx::PgExecutor;
+use std::collections::HashSet;
 
 macro_rules! query_committee_members {
     ($extra:literal $(, $arg:expr)* $(,)?) => {
@@ -38,6 +39,24 @@ impl CommitteeMemberDao {
     pub async fn list_all<'e>(executor: impl PgExecutor<'e>) -> sqlx::Result<Vec<CommitteeMember>> {
         query_committee_members!("ORDER BY create_time, uid")
             .fetch_all(executor).await
+    }
+
+    /// Returns the subset of `uids` who are currently committee members.
+    /// @since 261218
+    pub async fn filter_member_uids<'e>(
+        executor: impl PgExecutor<'e>,
+        uids: &[UserId],
+    ) -> sqlx::Result<HashSet<UserId>> {
+        if uids.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let rows = sqlx::query_scalar!(
+            r#"SELECT uid as "uid: UserId" FROM committee_members WHERE uid = ANY($1)"#,
+            uids as &[UserId],
+        )
+        .fetch_all(executor)
+        .await?;
+        Ok(rows.into_iter().collect())
     }
 
     pub async fn insert<'e>(executor: impl PgExecutor<'e>, value: &CommitteeMember) -> sqlx::Result<()> {

@@ -14,6 +14,9 @@ use std::collections::HashSet;
 use std::time::Duration;
 use tracing::warn;
 
+const CONTRIBUTORS_CACHE_KEY: &str = "contributors";
+const CONTRIBUTORS_CACHE_TTL_SECS: u64 = 600;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CommunityCfg {
     pub contributors: Vec<String>,
@@ -35,50 +38,68 @@ pub async fn ensure_contributor(
     }
 }
 
-pub async fn check_contributor(
+/// Resolves all configured community contributor UIDs, using a 10-minute Redis cache once all
+/// configured contributor emails exist in `users`.
+/// @since 261218
+pub async fn list_contributor_uids(
     config: &Config,
     mut redis: ConnectionManager,
     red_lock: &RedLock,
     pool: &PgPool,
-    uid: UserId,
-) -> anyhow::Result<bool> {
-    if let Some(uids) = get_contributors_from_cache(&mut redis).await?
-        && uids.contains(&uid) {
-        return Ok(true);
+) -> anyhow::Result<HashSet<UserId>> {
+    if let Some(uids) = get_contributors_from_cache(&mut redis).await? {
+        return Ok(uids);
     }
 
-    // Lock
     let lock = red_lock.lock_with_timeout("lock:contributors", Duration::from_secs(30)).await?;
     if lock.is_none() {
         counter!("check_contributor_lock_timeout_count").increment(1);
         bail!("Can't get lock")
     }
-    // Check cache again
-    if let Some(uids) = get_contributors_from_cache(&mut redis).await?
-        && uids.contains(&uid) {
-        return Ok(true);
+    if let Some(uids) = get_contributors_from_cache(&mut redis).await? {
+        return Ok(uids);
     }
 
-    // Get from source of truth
-    // TODO: Get from github repository
     let cfg: CommunityCfg = config.get_and_parse("community")?;
     let mut contributor_uids = HashSet::new();
-    for email in cfg.contributors {
-        if let Some(user) = UserDao::get_by_email(pool, &email).await? {
+    let mut all_resolved = true;
+    for email in &cfg.contributors {
+        if let Some(user) = UserDao::get_by_email(pool, email).await? {
             contributor_uids.insert(user.id);
         } else {
+            all_resolved = false;
             warn!("Contributor {} was configured but not found in database", email);
         }
     }
-    redis.set("contributors", serde_json::to_string(&contributor_uids)?).await?;
+    // Only cache once every configured contributor email exists in DB so newly registered
+    // contributors (e.g. during bootstrap or tests) aren't hidden by a stale partial cache.
+    if all_resolved {
+        redis
+            .set_ex(
+                CONTRIBUTORS_CACHE_KEY,
+                serde_json::to_string(&contributor_uids)?,
+                CONTRIBUTORS_CACHE_TTL_SECS,
+            )
+            .await?;
+    }
 
-    Ok(contributor_uids.contains(&uid))
+    Ok(contributor_uids)
 }
 
-async fn get_contributors_from_cache(redis: &mut ConnectionManager) -> anyhow::Result<Option<Vec<UserId>>> {
-    let contributors_cache = redis.get("contributors").await?;
+pub async fn check_contributor(
+    config: &Config,
+    redis: ConnectionManager,
+    red_lock: &RedLock,
+    pool: &PgPool,
+    uid: UserId,
+) -> anyhow::Result<bool> {
+    Ok(list_contributor_uids(config, redis, red_lock, pool).await?.contains(&uid))
+}
+
+async fn get_contributors_from_cache(redis: &mut ConnectionManager) -> anyhow::Result<Option<HashSet<UserId>>> {
+    let contributors_cache = redis.get(CONTRIBUTORS_CACHE_KEY).await?;
     if let Some(contributors) = contributors_cache {
-        let contributor_uids: Vec<UserId> = serde_json::from_str(&contributors)?;
+        let contributor_uids: HashSet<UserId> = serde_json::from_str(&contributors)?;
         counter!("check_contributor_cache_hit_count").increment(1);
         Ok(Some(contributor_uids))
     } else {

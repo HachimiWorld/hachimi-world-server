@@ -157,6 +157,9 @@ pub struct CommentUser {
     pub uid: UserId,
     pub username: String,
     pub avatar_url: Option<String>,
+    /// @since 261218
+    #[serde(default)]
+    pub is_creator: bool,
 }
 
 /// A comment as shown to one viewer.
@@ -216,9 +219,16 @@ pub(crate) async fn hydrate(pool: &PgPool, comments: Vec<Comment>, viewer_uid: O
         .collect();
     user_ids.sort();
     user_ids.dedup();
-    let users: HashMap<UserId, CommentUser> = UserDao::list_by_ids(pool, &user_ids).await?
+    let (user_rows, creator_uids) = tokio::try_join!(
+        UserDao::list_by_ids(pool, &user_ids),
+        crate::service::user::load_public_creator_uids(pool, &user_ids),
+    )?;
+    let users: HashMap<UserId, CommentUser> = user_rows
         .into_iter()
-        .map(|x| (x.id, CommentUser { uid: x.id, username: x.username, avatar_url: x.avatar_url }))
+        .map(|x| {
+            let is_creator = !x.is_banned && creator_uids.contains(&x.id);
+            (x.id, CommentUser { uid: x.id, username: x.username, avatar_url: x.avatar_url, is_creator })
+        })
         .collect();
     let usernames: HashMap<UserId, String> = users.iter()
         .map(|(&uid, u)| (uid, u.username.clone()))

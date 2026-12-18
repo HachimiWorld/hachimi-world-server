@@ -126,6 +126,9 @@ pub struct MomentUser {
     pub uid: UserId,
     pub username: String,
     pub avatar_url: Option<String>,
+    /// @since 261218
+    #[serde(default)]
+    pub is_creator: bool,
 }
 
 /// @since 261106
@@ -684,9 +687,16 @@ pub(crate) async fn hydrate(state: &AppState, moments: Vec<Moment>, viewer_uid: 
         .collect();
     user_ids.sort();
     user_ids.dedup();
-    let users: HashMap<UserId, MomentUser> = UserDao::list_by_ids(pool, &user_ids).await?
+    let (user_rows, creator_uids) = tokio::try_join!(
+        UserDao::list_by_ids(pool, &user_ids),
+        crate::service::user::load_public_creator_uids(pool, &user_ids),
+    )?;
+    let users: HashMap<UserId, MomentUser> = user_rows
         .into_iter()
-        .map(|x| (x.id, MomentUser { uid: x.id, username: x.username, avatar_url: x.avatar_url }))
+        .map(|x| {
+            let is_creator = !x.is_banned && creator_uids.contains(&x.id);
+            (x.id, MomentUser { uid: x.id, username: x.username, avatar_url: x.avatar_url, is_creator })
+        })
         .collect();
     let usernames: HashMap<UserId, String> = users.iter()
         .map(|(&uid, u)| (uid, u.username.clone()))
@@ -714,6 +724,7 @@ pub(crate) async fn hydrate(state: &AppState, moments: Vec<Moment>, viewer_uid: 
             uid: x.user_id,
             username: "Unknown User".to_string(),
             avatar_url: None,
+            is_creator: false,
         }),
         content: x.content,
         mentions: mention::hydrate_with_usernames(spans, &usernames),

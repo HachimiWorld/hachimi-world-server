@@ -15,7 +15,6 @@ use axum::extract::{Query, State};
 use axum::Json;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use sqlx::PgPool;
 use std::collections::HashMap;
 
 /// @since 261008
@@ -34,6 +33,12 @@ pub struct UserBrief {
     pub uid: UserId,
     pub username: String,
     pub avatar_url: Option<String>,
+    /// @since 261218
+    #[serde(default)]
+    pub is_creator: bool,
+    /// @since 261218
+    #[serde(default)]
+    pub roles: Vec<String>,
 }
 
 /// @since 261008
@@ -134,7 +139,7 @@ async fn queue(claims: Claims, state: State<AppState>, req: Query<QueueReq>) -> 
     let (cases, has_more) = report::list_cases(&state.sql_pool, status, before, limit).await?;
 
     let uids: Vec<UserId> = cases.iter().filter_map(|x| x.target.as_ref().map(|t| t.owner_uid)).collect();
-    let users = load_users(&state.sql_pool, &uids).await?;
+    let users = load_users(&state, &uids).await?;
     let items = cases.into_iter().map(|x| case_item(x, &users)).collect();
     ok!(QueueResp { items, has_more })
 }
@@ -214,7 +219,7 @@ async fn case(claims: Claims, state: State<AppState>, req: Query<CaseReq>) -> We
     let mut uids: Vec<UserId> = detail.pending_reports.iter().map(|x| x.reporter_uid).collect();
     uids.extend(detail.actions.iter().map(|x| x.operator_uid));
     uids.extend(detail.summary.target.as_ref().map(|x| x.owner_uid));
-    let users = load_users(&state.sql_pool, &uids).await?;
+    let users = load_users(&state, &uids).await?;
 
     let options = report::decision_options(kind, &detail.summary.case, detail.summary.target.as_ref());
     let verdicts = options.verdicts.iter().map(|x| x.as_str().to_string()).collect();
@@ -343,13 +348,35 @@ async fn require_view(state: &AppState, uid: UserId) -> Result<(), WebError<Comm
     }
 }
 
-pub async fn load_users(pool: &PgPool, uids: &[UserId]) -> anyhow::Result<HashMap<UserId, UserBrief>> {
+pub async fn load_users(state: &AppState, uids: &[UserId]) -> anyhow::Result<HashMap<UserId, UserBrief>> {
     let mut uids = uids.to_vec();
     uids.sort_unstable();
     uids.dedup();
-    Ok(UserDao::list_by_ids(pool, &uids).await?
+    if uids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let (user_rows, resolved) = tokio::try_join!(
+        async { UserDao::list_by_ids(&state.sql_pool, &uids).await.map_err(anyhow::Error::from) },
+        crate::service::user::resolve_creator_and_roles(
+            &state.sql_pool,
+            state.redis_conn.clone(),
+            &state.config,
+            &state.red_lock,
+            &uids,
+        ),
+    )?;
+    Ok(user_rows
         .into_iter()
-        .map(|x| (x.id, UserBrief { uid: x.id, username: x.username, avatar_url: x.avatar_url }))
+        .map(|x| {
+            let (is_creator, roles) = if x.is_banned {
+                (false, Vec::new())
+            } else if let Some(entry) = resolved.get(&x.id) {
+                (entry.creator_info.is_some(), entry.roles.clone())
+            } else {
+                (false, Vec::new())
+            };
+            (x.id, UserBrief { uid: x.id, username: x.username, avatar_url: x.avatar_url, is_creator, roles })
+        })
         .collect())
 }
 

@@ -60,7 +60,7 @@ pub async fn page(
 
     let posts = PostDao::page(&state.sql_pool, page_index as i64, page_size as i64).await?;
     let user_ids = posts.iter().map(|p| p.author_uid).collect_vec();
-    let users = user::get_public_profile(state.redis_conn.clone(), &state.sql_pool, &user_ids, None).await?;
+    let users = user::get_public_profile(&state, &user_ids, None).await?;
 
     let items = posts
         .into_iter()
@@ -79,6 +79,9 @@ pub async fn page(
                     following_count: 0,
                     is_following: None,
                     is_followed_by: None,
+                    is_creator: false,
+                    creator_info: None,
+                    roles: vec![],
                 }).clone(),
             title: p.title,
             content: "".to_string(),
@@ -103,7 +106,7 @@ pub async fn detail(
     req: Query<PostIdReq>,
 ) -> WebResult<PostItem> {
     if let Some(p) = PostDao::get_by_id(&state.sql_pool, req.post_id).await? {
-        let user = user::get_public_profile(state.redis_conn.clone(), &state.sql_pool, &[p.author_uid], None).await?
+        let user = user::get_public_profile(&state, &[p.author_uid], None).await?
             .remove(&p.author_uid)
             .unwrap_or_else(|| PublicUserProfile {
                 uid: UserId(0),
@@ -117,6 +120,9 @@ pub async fn detail(
                 following_count: 0,
                 is_following: None,
                 is_followed_by: None,
+                is_creator: false,
+                creator_info: None,
+                roles: vec![],
             });
         let item = PostItem {
             id: p.id,

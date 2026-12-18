@@ -90,6 +90,9 @@ pub struct MentionActor {
     pub uid: UserId,
     pub username: String,
     pub avatar_url: Option<String>,
+    /// @since 261218
+    #[serde(default)]
+    pub is_creator: bool,
 }
 
 /// A comment that mentioned the viewer, and what the comment is on.
@@ -388,10 +391,16 @@ pub async fn received_mentions(
     let mut actor_ids: Vec<UserId> = rows.iter().map(|x| x.actor_uid).collect();
     actor_ids.sort();
     actor_ids.dedup();
-    let actors: HashMap<UserId, MentionActor> = UserDao::list_by_ids(pool, &actor_ids)
-        .await?
+    let (actor_rows, creator_uids) = tokio::try_join!(
+        UserDao::list_by_ids(pool, &actor_ids),
+        crate::service::user::load_public_creator_uids(pool, &actor_ids),
+    )?;
+    let actors: HashMap<UserId, MentionActor> = actor_rows
         .into_iter()
-        .map(|u| (u.id, MentionActor { uid: u.id, username: u.username, avatar_url: u.avatar_url }))
+        .map(|u| {
+            let is_creator = !u.is_banned && creator_uids.contains(&u.id);
+            (u.id, MentionActor { uid: u.id, username: u.username, avatar_url: u.avatar_url, is_creator })
+        })
         .collect();
 
     let mut views: HashMap<(MentionSource, i64), MentionSourceView> = HashMap::new();
