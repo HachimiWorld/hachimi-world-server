@@ -258,3 +258,123 @@ async fn test_access_with_expired_token() {
     }).await;
 }
 
+#[tokio::test]
+async fn test_captcha_generate_and_status_polling() {
+    use hachimi_world_server::service::captcha::CaptchaStatus;
+    use hachimi_world_server::web::routes::auth::{CaptchaStatusResp, GenerateCaptchaResp};
+
+    with_test_environment(|env| async move {
+        let generated: GenerateCaptchaResp = env
+            .api
+            .get("/auth/captcha/generate")
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+        assert!(!generated.captcha_key.is_empty());
+        assert!(!generated.site_key.is_empty());
+        assert!(generated.already_passed);
+
+        let status: CaptchaStatusResp = env
+            .api
+            .get(&format!("/auth/captcha/status?captcha_key={}", generated.captcha_key))
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+        assert_eq!(CaptchaStatus::Passed, status.status);
+
+        let unknown: CaptchaStatusResp = env
+            .api
+            .get("/auth/captcha/status?captcha_key=missing-key")
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+        assert_eq!(CaptchaStatus::Expired, unknown.status);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_login_consumes_captcha_once_and_reset_preserves_otp_on_bad_captcha() {
+    with_test_environment(|mut env| async move {
+        let user = with_new_random_test_user(&mut env).await;
+
+        // First login attempt consumes captcha_key even if password fails
+        let login_captcha = generate_pass_captcha_key(&env.api).await;
+        let wrong_pw = env
+            .api
+            .post(
+                "/auth/login/email",
+                &LoginReq {
+                    email: user.email.clone(),
+                    password: "wrong-password".to_string(),
+                    device_info: "test".to_string(),
+                    code: None,
+                    captcha_key: login_captcha.clone(),
+                },
+            )
+            .await
+            .parse_resp::<LoginResp>()
+            .await
+            .unwrap_err();
+        assert_eq!("password_not_match", wrong_pw.code);
+
+        let second_attempt = env
+            .api
+            .post(
+                "/auth/login/email",
+                &LoginReq {
+                    email: user.email.clone(),
+                    password: "test12345678".to_string(),
+                    device_info: "test".to_string(),
+                    code: None,
+                    captcha_key: login_captcha,
+                },
+            )
+            .await
+            .parse_resp::<LoginResp>()
+            .await
+            .unwrap_err();
+        assert_eq!("invalid_captcha", second_attempt.code);
+
+        // Reset password with an invalid captcha must NOT destroy the user's OTP
+        let reset_code = generate_pass_verification_code(&mut env.redis, &user.email).await;
+        let bad_captcha = env
+            .api
+            .post(
+                "/auth/reset_password",
+                &ResetPasswordReq {
+                    email: user.email.clone(),
+                    code: reset_code.clone(),
+                    new_password: "new-password-123".to_string(),
+                    logout_all_devices: false,
+                    captcha_key: "non-existent-captcha".to_string(),
+                },
+            )
+            .await
+            .parse_resp::<()>()
+            .await
+            .unwrap_err();
+        assert_eq!("invalid_captcha", bad_captcha.code);
+
+        let good_captcha = generate_pass_captcha_key(&env.api).await;
+        let reset_ok = env
+            .api
+            .post(
+                "/auth/reset_password",
+                &ResetPasswordReq {
+                    email: user.email.clone(),
+                    code: reset_code,
+                    new_password: "new-password-123".to_string(),
+                    logout_all_devices: false,
+                    captcha_key: good_captcha,
+                },
+            )
+            .await;
+        assert_is_ok(reset_ok).await;
+    })
+    .await;
+}
+

@@ -4,6 +4,10 @@
 
 ### New
 
+- Embedded & auto-return CAPTCHA support (`/auth/captcha/*`)
+  - `/auth/captcha/generate` (GET): now also returns `site_key` and `already_passed` (`@since 261217`) so Web clients can embed Turnstile inline and mock environments can skip redundant challenge dialogs
+  - `/auth/captcha/status` (GET, `@since 261217`): polls `captcha_key` lifecycle status (`pending` | `passed` | `failed` | `expired`) for Desktop / external-browser fallback flows
+  - `/auth/captcha` page supports `?embed=1&theme=dark|light`, Web `postMessage`, Android/iOS WebView bridges, and Desktop `127.0.0.1` loopback callbacks
 - Recommended creators discovery endpoint backed by an explicit-column read-only DAO, a strategy-agnostic hourly Redis derived snapshot (`CreatorCatalogSnapshot`), pluggable `CreatorRecommendStrategy`, and real-time ban/hidden filtering
   - `/recommend/creators` (GET, optional login): `limit` (1..=30, default 8), `seed` (optional client refresh seed, up to 64 bytes). Admits every non-banned user with at least 1 public non-hidden song (`songs.uploader_uid`), excludes the signed-in viewer, gently downweights already-followed creators (0.65×), guarantees a first-screen slot for newcomers (first upload within 30 days, tagged `reason: "newcomer"`), and returns up to 3 representative songs per creator (`items`: `user`, `public_song_count`, `songs`, optional `reason`). Errors: `invalid_limit`, `invalid_seed`
   - `/play_history/touch` and `/play_history/touch_anonymous` now also accept `source: "home.creators"` (with optional `source_extra.profile_uid`) to attribute plays originating from the Home creator strip
@@ -33,6 +37,7 @@
 - Prepared `creators.jmid_prefix` for rolling-deploy nullability (Step 1 of `creators` table materialization; no SQL schema migration yet): `Creator.jmid_prefix` is now decoded as `Option<String>` via `jmid_prefix as "jmid_prefix?"`, `/publish/jmid/{mine,get_next}` and `/publish/change_jmid` treat `NULL` prefixes as not yet specified, reserving a prefix updates an existing `NULL`-prefix row in place via `CreatorDao::reserve_jmid_prefix`, and approval activates via `CreatorDao::activate_jmid_prefix`. Deploy this binary to all instances before applying Step 2's `DROP NOT NULL` + backfill migration.
 - Submitting `POST /publish/modify` on a song that already has a pending `TYPE_MODIFY` review now merges into that pending review in place (`revision += 1`, appends an `ACTION_MODIFY` history entry, resets `check_status = 'pending'`, and returns the reused `review_id`) instead of creating duplicate pending modify reviews.
 - `POST /publish/review/modify` no longer sends immediate contributor reminder emails for potentially auto-approvable `TYPE_MODIFY` edits (non-audio, unhidden, content checks enabled), reducing email noise before auto-approval.
+- Refactored `service::captcha` challenge state tracking to support status polling, retryable challenge attempts, atomic single-use consumption on login, and post-commit invalidation on registration/password reset.
 
 ### Fixed
 
