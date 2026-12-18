@@ -3,6 +3,7 @@ use crate::db::user::{UserDao, UserId};
 use crate::db::CrudDao;
 use crate::service::errors::{ServiceError, ServiceResult};
 use crate::service::user::PublicUserProfile;
+use crate::web::state::AppState;
 use redis::aio::ConnectionManager;
 use redis::AsyncTypedCommands;
 use sqlx::PgPool;
@@ -114,12 +115,12 @@ pub async fn unfollow_user(
 
 /// Get the following list with cursor pagination.
 pub async fn get_following(
-    redis: ConnectionManager,
-    pool: &PgPool,
+    state: &AppState,
     my_uid: UserId,
     cursor: Option<&str>,
     limit: i64,
 ) -> anyhow::Result<(Vec<FollowingItem>, Option<String>)> {
+    let pool = &state.sql_pool;
     let cursor_dt = cursor
         .and_then(|c| chrono::DateTime::parse_from_rfc3339(c).ok())
         .map(|dt| dt.with_timezone(&chrono::Utc));
@@ -132,7 +133,7 @@ pub async fn get_following(
 
     let followed_ids: Vec<UserId> = rows.iter().map(|r| r.uid).collect();
     let mutual_ids_set: HashSet<UserId> = FollowDao::filter_following_back(pool, my_uid, &followed_ids).await?;
-    let profiles = crate::service::user::get_common_user_profile(redis, pool, &followed_ids).await?;
+    let profiles = crate::service::user::get_common_user_profile(state, &followed_ids).await?;
 
     let items: Vec<FollowingItem> = rows
         .into_iter()
@@ -149,6 +150,9 @@ pub async fn get_following(
                 following_count: 0,
                 is_following: None,
                 is_followed_by: None,
+                is_creator: false,
+                creator_info: None,
+                roles: vec![],
             }),
             is_mutual: mutual_ids_set.contains(&r.uid),
             followed_at: r.followed_at.to_rfc3339(),
@@ -166,12 +170,12 @@ pub async fn get_following(
 
 /// Get the followers list with cursor pagination.
 pub async fn get_followers(
-    redis: ConnectionManager,
-    pool: &PgPool,
+    state: &AppState,
     my_uid: UserId,
     cursor: Option<&str>,
     limit: i64,
 ) -> anyhow::Result<(Vec<FollowerItem>, Option<String>)> {
+    let pool = &state.sql_pool;
     let cursor_dt = cursor
         .and_then(|c| chrono::DateTime::parse_from_rfc3339(c).ok())
         .map(|dt| dt.with_timezone(&chrono::Utc));
@@ -185,7 +189,7 @@ pub async fn get_followers(
     let follower_ids: Vec<UserId> = rows.iter().map(|r| r.uid).collect();
     // They already follow me, so the relation is mutual when I follow them back.
     let mutual_ids_set: HashSet<UserId> = FollowDao::filter_followed_by(pool, my_uid, &follower_ids).await?;
-    let profiles = crate::service::user::get_common_user_profile(redis, pool, &follower_ids).await?;
+    let profiles = crate::service::user::get_common_user_profile(state, &follower_ids).await?;
 
     let items: Vec<FollowerItem> = rows
         .into_iter()
@@ -202,6 +206,9 @@ pub async fn get_followers(
                 following_count: 0,
                 is_following: None,
                 is_followed_by: None,
+                is_creator: false,
+                creator_info: None,
+                roles: vec![],
             }),
             is_mutual: mutual_ids_set.contains(&r.uid),
             followed_at: r.followed_at.to_rfc3339(),

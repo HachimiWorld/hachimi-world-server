@@ -502,7 +502,7 @@ pub async fn review_comment_list(
         .collect::<HashSet<_>>()
         .into_iter()
         .collect::<Vec<_>>();
-    let users = user::get_public_profile(state.redis_conn.clone(), &state.sql_pool, &uids, Some(claims.uid())).await?;
+    let users = user::get_public_profile(&state, &uids, Some(claims.uid())).await?;
 
     for comment in comments {
         data.push(ReviewCommentItem {
@@ -595,7 +595,7 @@ pub async fn review_history_list(
         .collect::<HashSet<_>>()
         .into_iter()
         .collect::<Vec<_>>();
-    let users = user::get_public_profile(state.redis_conn.clone(), &state.sql_pool, &uids, Some(claims.uid())).await?;
+    let users = user::get_public_profile(&state, &uids, Some(claims.uid())).await?;
 
     let mut data = Vec::with_capacity(histories.len());
     for x in histories {

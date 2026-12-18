@@ -12885,6 +12885,11 @@
               "null"
             ]
           },
+          "is_creator": {
+            "description": "@since 261218",
+            "type": "boolean",
+            "default": false
+          },
           "uid": {
             "type": "integer",
             "format": "int64"
@@ -13354,6 +13359,20 @@
         "required": [
           "origin_type"
         ]
+      },
+      "CreatorInfo": {
+        "description": "Public creator metadata returned alongside `is_creator: true`.\n @since 261218",
+        "type": "object",
+        "properties": {
+          "jmid_prefix": {
+            "description": "Active custom JMID prefix (e.g. `\"KYSN\"`), or `None` if not claimed/activated yet.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        }
       },
       "CursorReq": {
         "type": "object",
@@ -14915,6 +14934,11 @@
               "null"
             ]
           },
+          "is_creator": {
+            "description": "@since 261218",
+            "type": "boolean",
+            "default": false
+          },
           "uid": {
             "type": "integer",
             "format": "int64"
@@ -15378,6 +15402,11 @@
               "null"
             ]
           },
+          "is_creator": {
+            "description": "@since 261218",
+            "type": "boolean",
+            "default": false
+          },
           "uid": {
             "type": "integer",
             "format": "int64"
@@ -15752,6 +15781,11 @@
               "string",
               "null"
             ]
+          },
+          "is_creator": {
+            "description": "@since 261218",
+            "type": "boolean",
+            "default": false
           },
           "uid": {
             "type": "integer",
@@ -16851,7 +16885,7 @@
         ]
       },
       "PublicUserProfile": {
-        "description": "Shared user profile model — returned by all APIs that include user info.\n `is_following` / `is_followed_by` are `None` unless enriched via `get_user_profile`.",
+        "description": "Shared user profile model — returned by all APIs that include user info.\n `is_following` / `is_followed_by` are `None` unless enriched via `get_public_profile`.",
         "type": "object",
         "properties": {
           "avatar_url": {
@@ -16873,6 +16907,18 @@
               "$ref": "#/components/schemas/ConnectedAccountItem"
             }
           },
+          "creator_info": {
+            "description": "@since 261218 — `Some(...)` iff `is_creator` is `true`",
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CreatorInfo"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "follower_count": {
             "description": "@since 260619",
             "type": "integer",
@@ -16893,6 +16939,11 @@
           "is_banned": {
             "type": "boolean"
           },
+          "is_creator": {
+            "description": "@since 261218 — true iff not banned and has at least one public, non-hidden song",
+            "type": "boolean",
+            "default": false
+          },
           "is_followed_by": {
             "description": "@since 260619 — None when viewing own profile or unauthenticated, or when caller uses `get_common_user_profile`",
             "type": [
@@ -16906,6 +16957,14 @@
               "boolean",
               "null"
             ]
+          },
+          "roles": {
+            "description": "@since 261218 — community governance roles (e.g. `\"maintainer\"`, `\"committee\"`); empty if banned",
+            "type": "array",
+            "default": [],
+            "items": {
+              "type": "string"
+            }
           },
           "uid": {
             "type": "integer",
@@ -19692,6 +19751,19 @@
               "string",
               "null"
             ]
+          },
+          "is_creator": {
+            "description": "@since 261218",
+            "type": "boolean",
+            "default": false
+          },
+          "roles": {
+            "description": "@since 261218",
+            "type": "array",
+            "default": [],
+            "items": {
+              "type": "string"
+            }
           },
           "uid": {
             "type": "integer",

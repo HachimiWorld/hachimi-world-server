@@ -153,7 +153,7 @@ async fn hydrate_visible_creators(
             .collect();
 
         let (profiles, public_songs) = tokio::try_join!(
-            user::get_common_user_profile(state.redis_conn.clone(), &state.sql_pool, &batch_uids),
+            user::get_common_user_profile(state, &batch_uids),
             song::get_public_detail_with_cache(
                 state.redis_conn.clone(),
                 &state.sql_pool,

@@ -125,6 +125,9 @@ pub struct Liker {
     pub uid: UserId,
     pub username: String,
     pub avatar_url: Option<String>,
+    /// @since 261218
+    #[serde(default)]
+    pub is_creator: bool,
 }
 
 /// The likes one song received from others.
@@ -161,9 +164,16 @@ pub async fn received_likes(
         .collect();
     let latest = ReceivedLikeDao::list_latest_by_songs(pool, &song_ids, LATEST_LIKERS).await?;
     let user_ids: Vec<UserId> = latest.iter().map(|x| x.user_id).collect();
-    let users: HashMap<UserId, Liker> = UserDao::list_by_ids(pool, &user_ids).await?
+    let (user_rows, creator_uids) = tokio::try_join!(
+        UserDao::list_by_ids(pool, &user_ids),
+        crate::service::user::load_public_creator_uids(pool, &user_ids),
+    )?;
+    let users: HashMap<UserId, Liker> = user_rows
         .into_iter()
-        .map(|x| (x.id, Liker { uid: x.id, username: x.username, avatar_url: x.avatar_url }))
+        .map(|x| {
+            let is_creator = !x.is_banned && creator_uids.contains(&x.id);
+            (x.id, Liker { uid: x.id, username: x.username, avatar_url: x.avatar_url, is_creator })
+        })
         .collect();
     let mut likers: HashMap<SongId, Vec<Liker>> = HashMap::new();
     for like in latest {

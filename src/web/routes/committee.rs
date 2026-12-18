@@ -59,7 +59,7 @@ async fn members(claims: Claims, state: State<AppState>) -> WebResult<MembersRes
     }
     let members = CommitteeMemberDao::list_all(&state.sql_pool).await?;
     let uids: Vec<UserId> = members.iter().flat_map(|x| [x.uid, x.appointed_by_uid]).collect();
-    let users = load_users(&state.sql_pool, &uids).await?;
+    let users = load_users(&state, &uids).await?;
     let members = members.into_iter()
         .filter_map(|x| Some(MemberItem {
             user: users.get(&x.uid)?.clone(),

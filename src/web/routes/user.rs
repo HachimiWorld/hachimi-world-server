@@ -58,7 +58,7 @@ async fn get_profile(
     req: Query<GetProfileReq>,
 ) -> WebResult<service::user::PublicUserProfile> {
     let viewer_uid = claims.0.as_ref().map(|c| c.uid());
-    let mut profiles = service::user::get_public_profile(state.redis_conn.clone(), &state.sql_pool, &[req.uid], viewer_uid).await?;
+    let mut profiles = service::user::get_public_profile(&state, &[req.uid], viewer_uid).await?;
 
     let profile = profiles.remove(&req.uid)
         .ok_or_else(|| WebError::common("not_found", "User not found"))?;
@@ -255,7 +255,7 @@ async fn search(
     ).await?;
 
     let user_ids: Vec<UserId> = result.hits.iter().map(|u| u.id).collect();
-    let mut profiles = service::user::get_public_profile(state.redis_conn.clone(), &state.sql_pool, &user_ids, None).await?;
+    let mut profiles = service::user::get_public_profile(&state, &user_ids, None).await?;
     // Keep Meilisearch relevance order rather than HashMap iteration order
     let users = user_ids.into_iter().filter_map(|uid| profiles.remove(&uid)).collect_vec();
 
@@ -516,8 +516,7 @@ async fn get_following(
 ) -> WebResult<FollowingListResp> {
     let limit = req.limit.min(50).max(1);
     let (items, next_cursor) = service::follow::get_following(
-        state.redis_conn.clone(),
-        &state.sql_pool,
+        &state,
         claims.uid(),
         req.after.as_deref(),
         limit,
@@ -540,8 +539,7 @@ async fn get_followers(
 ) -> WebResult<FollowersListResp> {
     let limit = req.limit.min(50).max(1);
     let (items, next_cursor) = service::follow::get_followers(
-        state.redis_conn.clone(),
-        &state.sql_pool,
+        &state,
         claims.uid(),
         req.after.as_deref(),
         limit,

@@ -4,6 +4,11 @@
 
 ### New
 
+- Creator and governance role fields across user profile and social feed DTOs (`@since 261218`), hydrated directly from `creators`, `committee_members`, and `community.contributors` without caching stale identity flags in `user_profile:uid=*`
+  - `PublicUserProfile`: added `is_creator` (`bool`, true iff not banned and `creators.public_song_count > 0`), `creator_info` (`Option<CreatorInfo { jmid_prefix: Option<String> }>`, present iff `is_creator` is `true`, exposing active custom prefix only), and `roles` (`Vec<String>`, `"maintainer"` / `"committee"`, empty when banned)
+  - `report::UserBrief` (used by report queue/case and `/committee/members`): added `is_creator` and `roles`
+  - `CommentUser`, `MomentUser`, `MentionActor`, and `message_center::Liker`: added `is_creator`
+  - Fixed N+1 follow lookups in `service::user::get_public_profile` by batching `FollowDao::filter_followed_by` / `filter_following_back`, and added a 10-minute TTL to the `contributors` Redis cache (caching only once all configured contributor emails exist in `users`)
 - Recommended creators discovery endpoint backed by an explicit-column read-only DAO, a strategy-agnostic hourly Redis derived snapshot (`CreatorCatalogSnapshot`), pluggable `CreatorRecommendStrategy`, and real-time ban/hidden filtering
   - `/recommend/creators` (GET, optional login): `limit` (1..=30, default 8), `seed` (optional client refresh seed, up to 64 bytes). Admits every non-banned user with at least 1 public non-hidden song (`songs.uploader_uid`), excludes the signed-in viewer, gently downweights already-followed creators (0.65×), guarantees a first-screen slot for newcomers (first upload within 30 days, tagged `reason: "newcomer"`), and returns up to 3 representative songs per creator (`items`: `user`, `public_song_count`, `songs`, optional `reason`). Errors: `invalid_limit`, `invalid_seed`
   - `/play_history/touch` and `/play_history/touch_anonymous` now also accept `source: "home.creators"` (with optional `source_extra.profile_uid`) to attribute plays originating from the Home creator strip

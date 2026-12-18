@@ -1,15 +1,33 @@
+use crate::config::Config;
+use crate::db::committee_member::CommitteeMemberDao;
+use crate::db::creator::CreatorDao;
+use crate::db::follow::FollowDao;
 use crate::db::user::{IUserDao, UserDao, UserId};
-use crate::service::connection_account;
-use crate::service::connection_account::ConnectionAccount;
+use crate::service::connection_account::{self, ConnectionAccount};
+use crate::service::contributor;
+use crate::util::redlock::RedLock;
+use crate::web::state::AppState;
 use itertools::Itertools;
 use redis::aio::ConnectionManager;
 use redis::{AsyncTypedCommands, MSetOptions, SetExpiry};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+
+pub const ROLE_MAINTAINER: &str = "maintainer";
+pub const ROLE_COMMITTEE: &str = "committee";
+
+/// Public creator metadata returned alongside `is_creator: true`.
+/// @since 261218
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct CreatorInfo {
+    /// Active custom JMID prefix (e.g. `"KYSN"`), or `None` if not claimed/activated yet.
+    #[serde(default)]
+    pub jmid_prefix: Option<String>,
+}
 
 /// Shared user profile model — returned by all APIs that include user info.
-/// `is_following` / `is_followed_by` are `None` unless enriched via `get_user_profile`.
+/// `is_following` / `is_followed_by` are `None` unless enriched via `get_public_profile`.
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct PublicUserProfile {
     pub uid: UserId,
@@ -28,6 +46,15 @@ pub struct PublicUserProfile {
     pub is_following: Option<bool>,
     /// @since 260619 — None when viewing own profile or unauthenticated, or when caller uses `get_common_user_profile`
     pub is_followed_by: Option<bool>,
+    /// @since 261218 — true iff not banned and has at least one public, non-hidden song
+    #[serde(default)]
+    pub is_creator: bool,
+    /// @since 261218 — `Some(...)` iff `is_creator` is `true`
+    #[serde(default)]
+    pub creator_info: Option<CreatorInfo>,
+    /// @since 261218 — community governance roles (e.g. `"maintainer"`, `"committee"`); empty if banned
+    #[serde(default)]
+    pub roles: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
@@ -37,33 +64,154 @@ pub struct ConnectedAccountItem {
     pub name: String,
 }
 
-/// Get user profiles from DB + Redis cache.  Follow-relationship fields (`is_following`,
-/// `is_followed_by`) are left `None` unless `viewer_uid` is provided.
-pub async fn get_public_profile(
-    redis: ConnectionManager,
+/// Resolved creator info and governance roles for one user (not yet filtered by `is_banned`).
+pub(crate) struct ResolvedCreatorAndRoles {
+    pub creator_info: Option<CreatorInfo>,
+    pub roles: Vec<String>,
+}
+
+/// Batch-loads the subset of `uids` who currently have `public_song_count > 0` on `creators`.
+/// Callers should also check `!user.is_banned` before exposing `is_creator: true`.
+/// @since 261218
+pub(crate) async fn load_public_creator_uids(
+    pool: &PgPool,
+    uids: &[UserId],
+) -> sqlx::Result<HashSet<UserId>> {
+    let creators = CreatorDao::list_by_user_ids(pool, uids).await?;
+    Ok(creators
+        .into_iter()
+        .filter(|c| c.is_public_creator())
+        .map(|c| c.user_id)
+        .collect())
+}
+
+/// Batch-loads creator metadata (`creators`) and governance roles (`committee_members` +
+/// `community.contributors`) directly from PostgreSQL + contributor cache, with zero N+1 queries.
+/// @since 261218
+pub(crate) async fn resolve_creator_and_roles(
     sql_pool: &PgPool,
+    redis: ConnectionManager,
+    config: &Config,
+    red_lock: &RedLock,
+    uids: &[UserId],
+) -> anyhow::Result<HashMap<UserId, ResolvedCreatorAndRoles>> {
+    if uids.is_empty() {
+        return Ok(HashMap::new());
+    }
+
+    let (creators, committee_uids, maintainer_uids) = tokio::try_join!(
+        async { CreatorDao::list_by_user_ids(sql_pool, uids).await.map_err(anyhow::Error::from) },
+        async { CommitteeMemberDao::filter_member_uids(sql_pool, uids).await.map_err(anyhow::Error::from) },
+        contributor::list_contributor_uids(config, redis, red_lock, sql_pool),
+    )?;
+
+    let active_creators: HashMap<UserId, CreatorInfo> = creators
+        .into_iter()
+        .filter(|c| c.is_public_creator())
+        .map(|c| {
+            let info = CreatorInfo {
+                jmid_prefix: c.active_jmid_prefix().map(ToString::to_string),
+            };
+            (c.user_id, info)
+        })
+        .collect();
+
+    let mut result = HashMap::with_capacity(uids.len());
+    for &uid in uids {
+        let creator_info = active_creators.get(&uid).cloned();
+        let mut roles = Vec::new();
+        if maintainer_uids.contains(&uid) {
+            roles.push(ROLE_MAINTAINER.to_string());
+        }
+        if committee_uids.contains(&uid) {
+            roles.push(ROLE_COMMITTEE.to_string());
+        }
+        if creator_info.is_some() || !roles.is_empty() {
+            result.insert(uid, ResolvedCreatorAndRoles { creator_info, roles });
+        }
+    }
+    Ok(result)
+}
+
+/// Get user profiles from DB + Redis cache, enriched with fresh `is_creator`, `creator_info`,
+/// `roles`, and (when `viewer_uid` is provided) batched `is_following` / `is_followed_by`.
+pub async fn get_public_profile(
+    state: &AppState,
     user_ids: &[UserId],
     viewer_uid: Option<UserId>,
 ) -> anyhow::Result<HashMap<UserId, PublicUserProfile>> {
-    let mut profiles = get_common_user_profile(redis, sql_pool, user_ids).await?;
+    let mut profiles = get_base_user_profiles(state.redis_conn.clone(), &state.sql_pool, user_ids).await?;
+    if profiles.is_empty() {
+        return Ok(profiles);
+    }
 
-    if let Some(vid) = viewer_uid {
-        for (&uid, profile) in profiles.iter_mut() {
-            if uid == vid {
-                continue;
+    let loaded_uids: Vec<UserId> = profiles.keys().copied().collect();
+    let other_uids: Vec<UserId> = match viewer_uid {
+        Some(vid) => loaded_uids.iter().copied().filter(|&uid| uid != vid).collect(),
+        None => Vec::new(),
+    };
+
+    let (resolved, (following_set, followed_by_set)) = tokio::try_join!(
+        resolve_creator_and_roles(
+            &state.sql_pool,
+            state.redis_conn.clone(),
+            &state.config,
+            &state.red_lock,
+            &loaded_uids,
+        ),
+        async {
+            if let Some(vid) = viewer_uid
+                && !other_uids.is_empty()
+            {
+                let (following, followed_by) = tokio::try_join!(
+                    FollowDao::filter_followed_by(&state.sql_pool, vid, &other_uids),
+                    FollowDao::filter_following_back(&state.sql_pool, vid, &other_uids),
+                )?;
+                Ok::<_, anyhow::Error>((following, followed_by))
+            } else {
+                Ok((HashSet::new(), HashSet::new()))
             }
-            let (is_following, is_followed_by) =
-                crate::service::follow::check_follow_relationship(sql_pool, vid, uid).await?;
-            profile.is_following = Some(is_following);
-            profile.is_followed_by = Some(is_followed_by);
+        },
+    )?;
+
+    for (&uid, profile) in profiles.iter_mut() {
+        if profile.is_banned {
+            profile.is_creator = false;
+            profile.creator_info = None;
+            profile.roles.clear();
+        } else if let Some(entry) = resolved.get(&uid) {
+            profile.is_creator = entry.creator_info.is_some();
+            profile.creator_info = entry.creator_info.clone();
+            profile.roles = entry.roles.clone();
+        } else {
+            profile.is_creator = false;
+            profile.creator_info = None;
+            profile.roles.clear();
+        }
+
+        if let Some(vid) = viewer_uid
+            && uid != vid
+        {
+            profile.is_following = Some(following_set.contains(&uid));
+            profile.is_followed_by = Some(followed_by_set.contains(&uid));
         }
     }
 
     Ok(profiles)
 }
 
-/// Internal: fetch profiles from DB + Redis cache, without enrichments.
+/// Fetch user profiles enriched with fresh `is_creator`, `creator_info`, and `roles`, without
+/// viewer-specific follow relationship flags.
 pub(crate) async fn get_common_user_profile(
+    state: &AppState,
+    user_ids: &[UserId],
+) -> anyhow::Result<HashMap<UserId, PublicUserProfile>> {
+    get_public_profile(state, user_ids, None).await
+}
+
+/// Internal: fetch base profiles from DB + Redis cache without creator/role/follow enrichments.
+/// Never caches creator or governance flags so changes take effect immediately.
+pub(crate) async fn get_base_user_profiles(
     redis: ConnectionManager,
     sql_pool: &PgPool,
     user_ids: &[UserId],
@@ -110,6 +258,9 @@ pub(crate) async fn get_common_user_profile(
             following_count: u.following_count.unwrap_or(0),
             is_following: None,
             is_followed_by: None,
+            is_creator: false,
+            creator_info: None,
+            roles: Vec::new(),
         })
         .into_iter()
         .map(|x| (x.uid, x))
@@ -345,5 +496,27 @@ mod username_tests {
         assert_eq!(username_problem("🏳️‍🌈"), None);
         assert_eq!(username_problem("1️⃣号"), None); // keycap
         assert_eq!(username_problem("🏴\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}"), None); // England flag
+    }
+
+    #[test]
+    fn deserializes_legacy_cached_public_user_profile_without_creator_or_roles() {
+        let legacy_json = r#"{
+            "uid": 100042,
+            "username": "老缓存用户",
+            "avatar_url": null,
+            "bio": null,
+            "gender": null,
+            "is_banned": false,
+            "connected_accounts": [],
+            "follower_count": 3,
+            "following_count": 5,
+            "is_following": null,
+            "is_followed_by": null
+        }"#;
+        let profile: super::PublicUserProfile = serde_json::from_str(legacy_json)
+            .expect("legacy cached profile JSON without new fields must deserialize cleanly");
+        assert!(!profile.is_creator);
+        assert_eq!(profile.creator_info, None);
+        assert!(profile.roles.is_empty());
     }
 }
