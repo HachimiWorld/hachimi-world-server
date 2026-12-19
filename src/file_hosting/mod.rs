@@ -156,7 +156,7 @@ impl FileHost for S3FileHost {
         self.client
             .copy_object()
             .bucket(self.bucket_name.clone())
-            .copy_source(format!("/{}/{}", self.bucket_name, source_key))
+            .copy_source(encode_copy_source(&self.bucket_name, source_key))
             .key(dest_key)
             .metadata_directive(aws_sdk_s3::types::MetadataDirective::Replace)
             .content_type(content_type)
@@ -166,6 +166,17 @@ impl FileHost for S3FileHost {
             .with_context(|| format!("Failed to copy {} to {}", source_key, dest_key))?;
         Ok(())
     }
+}
+
+/// Percent-encodes an S3 `CopySource` (`/{bucket}/{key}`) per S3 spec while preserving `/`
+/// path separators so keys containing spaces, `%`, `#`, or non-ASCII characters copy reliably.
+pub fn encode_copy_source(bucket: &str, source_key: &str) -> String {
+    let encoded_key = source_key
+        .split('/')
+        .map(|seg| urlencoding::encode(seg))
+        .collect::<Vec<_>>()
+        .join("/");
+    format!("/{}/{}", urlencoding::encode(bucket), encoded_key)
 }
 
 /// Content-Type to store with an object, guessed from its key's extension. Without one, R2 serves
@@ -194,7 +205,19 @@ pub struct UploadResult {
 
 #[cfg(test)]
 mod tests {
-    use super::{content_type_for_key, FileHost, S3FileHost};
+    use super::{content_type_for_key, encode_copy_source, FileHost, S3FileHost};
+
+    #[test]
+    fn encode_copy_source_preserves_slashes_and_encodes_special_chars() {
+        assert_eq!(
+            encode_copy_source("my-bucket", "images/cover/abc.webp.jpg"),
+            "/my-bucket/images/cover/abc.webp.jpg"
+        );
+        assert_eq!(
+            encode_copy_source("my-bucket", "images/cover/my file#1%20.jpg"),
+            "/my-bucket/images/cover/my%20file%231%2520.jpg"
+        );
+    }
 
     #[test]
     fn content_type_from_extension() {

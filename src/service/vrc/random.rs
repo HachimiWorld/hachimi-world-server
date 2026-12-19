@@ -15,10 +15,11 @@ use redis::AsyncCommands;
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
-use crate::db::song::{ISongDao, SongDao, SongId};
+use crate::db::song::SongId;
 use crate::service::song::{self, PublicSongDetail};
 use crate::service::vrc::{
-    cover, is_eligible_song, song_to_stored_slot, StoredSlot, VrcError, VrcTrackItem, VrcWorld,
+    cover, get_eligible_catalog_ids, is_eligible_song, song_to_stored_slot, StoredSlot, VrcError,
+    VrcTrackItem, VrcWorld,
 };
 use crate::web::state::AppState;
 
@@ -163,36 +164,61 @@ async fn bind_fresh_random_slot(
     slot: usize,
     now_epoch: i64,
 ) -> Result<StoredSlot, VrcError> {
+    let mut redis = state.redis_conn.clone();
+    // Single Redis MGET across all 8 slots instead of 8 serial round-trips.
+    let all_slot_keys: Vec<String> = (0..world.random_slots())
+        .map(|idx| slot_key(world, idx))
+        .collect();
+    let raw_slots: Vec<Option<String>> = redis
+        .mget(&all_slot_keys)
+        .await
+        .map_err(anyhow::Error::from)?;
     let mut active_ids = HashSet::new();
-    for idx in 0..world.random_slots() {
-        if let Some(entry) = read_slot(state, world, idx).await? {
+    for raw in raw_slots.into_iter().flatten() {
+        if let Ok(entry) = serde_json::from_str::<StoredSlot>(&raw) {
             active_ids.insert(entry.song_id);
         }
     }
 
-    let mut redis = state.redis_conn.clone();
     let recent_raw: Vec<i64> = redis
         .lrange(recent_key(world), 0, RANDOM_RECENT_WINDOW - 1)
         .await
         .unwrap_or_default();
     let recent_ids: HashSet<SongId> = recent_raw.into_iter().map(SongId).collect();
 
-    let candidates = fetch_random_candidates(state).await?;
-    let chosen = pick_deduplicated_song(&candidates, &active_ids, &recent_ids)
-        .ok_or(VrcError::EmptyCatalog)?;
+    let candidates = fetch_random_candidates(state, &active_ids, &recent_ids).await?;
+    if candidates.is_empty() {
+        return Err(VrcError::EmptyCatalog);
+    }
 
-    let stored = song_to_stored_slot(chosen, slot, None, now_epoch);
-
-    // Materialize cover in R2 *before* updating the Redis slot pointer.
+    // Try up to 3 candidates if R2 cover materialization fails so we avoid serving a new title
+    // with the previous track's cover image.
     let dest_key = cover::random_cover_key(world, slot);
-    cover::copy_slot_cover(
-        state.file_host.as_ref(),
-        world,
-        "random",
-        &stored.cover_url,
-        &dest_key,
-    )
-    .await;
+    let mut chosen_stored: Option<StoredSlot> = None;
+    for candidate in candidates.iter().take(3) {
+        let status = cover::copy_slot_cover(
+            state.file_host.as_ref(),
+            world,
+            "random",
+            &candidate.cover_url,
+            &dest_key,
+        )
+        .await;
+        if status.is_ok() {
+            chosen_stored = Some(song_to_stored_slot(candidate, slot, None, now_epoch));
+            break;
+        }
+    }
+
+    let stored = match chosen_stored {
+        Some(s) => s,
+        None => {
+            // All cover attempts failed; clear cover_rev so clients don't intentionally fetch stale art.
+            let mut fallback = song_to_stored_slot(&candidates[0], slot, None, now_epoch);
+            fallback.cover_rev.clear();
+            fallback
+        }
+    };
 
     let json = serde_json::to_string(&stored).map_err(anyhow::Error::from)?;
     let _: () = redis
@@ -208,74 +234,67 @@ async fn bind_fresh_random_slot(
     Ok(stored)
 }
 
-async fn fetch_random_candidates(state: &AppState) -> Result<Vec<PublicSongDetail>, VrcError> {
+async fn fetch_random_candidates(
+    state: &AppState,
+    active_ids: &HashSet<SongId>,
+    recent_ids: &HashSet<SongId>,
+) -> Result<Vec<PublicSongDetail>, VrcError> {
     let mp3_only = state.vrc.cfg.mp3_only;
-    let random_ids = SongDao::list_random(&state.sql_pool, 64)
-        .await
-        .map_err(anyhow::Error::from)?;
-    let public_ids: Vec<SongId> = SongDao::list_by_ids(&state.sql_pool, &random_ids)
-        .await
-        .map_err(anyhow::Error::from)?
-        .into_iter()
-        .filter(|s| !s.is_private && !s.is_hidden)
-        .map(|s| s.id)
-        .collect();
+    let mut catalog_ids = get_eligible_catalog_ids(state).await?;
+    if catalog_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    catalog_ids.shuffle(&mut rand::rng());
+
+    let ordered_ids = prioritize_random_ids(&catalog_ids, active_ids, recent_ids, 12);
+
     let details = song::get_public_detail_with_cache(
         state.redis_conn.clone(),
         &state.sql_pool,
-        &public_ids,
+        &ordered_ids,
     )
     .await
     .map_err(VrcError::Internal)?;
 
-    let mut pool: Vec<PublicSongDetail> = details
-        .into_values()
-        .filter(|s| is_eligible_song(s, mp3_only))
-        .collect();
-
-    if pool.len() < 30 {
-        // Ensure small or sparse databases still expose their full eligible catalog.
-        let rows = SongDao::list_by_create_time_before(&state.sql_pool, Utc::now(), 100)
-            .await
-            .map_err(anyhow::Error::from)?;
-        let mut seen: HashSet<SongId> = pool.iter().map(|s| s.id).collect();
-        let extra_ids: Vec<SongId> = rows
-            .into_iter()
-            .filter(|s| !s.is_private && !s.is_hidden && seen.insert(s.id))
-            .map(|s| s.id)
-            .collect();
-        if !extra_ids.is_empty() {
-            let extra = song::get_public_detail_with_cache(
-                state.redis_conn.clone(),
-                &state.sql_pool,
-                &extra_ids,
-            )
-            .await
-            .map_err(VrcError::Internal)?;
-            pool.extend(
-                extra
-                    .into_values()
-                    .filter(|s| is_eligible_song(s, mp3_only)),
-            );
+    let mut pool = Vec::with_capacity(ordered_ids.len());
+    for id in ordered_ids {
+        if let Some(song) = details.get(&id) {
+            if is_eligible_song(song, mp3_only) {
+                pool.push(song.clone());
+            }
         }
     }
-
-    pool.shuffle(&mut rand::rng());
     Ok(pool)
 }
 
-/// Picks a candidate while avoiding active slots and the recent-20 window, degrading gracefully
-/// when the catalog is smaller than the exclusion set.
-fn pick_deduplicated_song<'a>(
-    candidates: &'a [PublicSongDetail],
+/// Orders candidate song IDs so unseen songs come first, then inactive songs, and finally falls
+/// back to the full catalog when the catalog is smaller than the exclusion set.
+fn prioritize_random_ids(
+    catalog_ids: &[SongId],
     active_ids: &HashSet<SongId>,
     recent_ids: &HashSet<SongId>,
-) -> Option<&'a PublicSongDetail> {
-    candidates
+    limit: usize,
+) -> Vec<SongId> {
+    let mut ordered: Vec<SongId> = catalog_ids
         .iter()
-        .find(|s| !active_ids.contains(&s.id) && !recent_ids.contains(&s.id))
-        .or_else(|| candidates.iter().find(|s| !active_ids.contains(&s.id)))
-        .or_else(|| candidates.first())
+        .copied()
+        .filter(|id| !active_ids.contains(id) && !recent_ids.contains(id))
+        .take(limit)
+        .collect();
+    if ordered.len() < 4.min(limit) {
+        for &id in catalog_ids {
+            if !active_ids.contains(&id) && !ordered.contains(&id) {
+                ordered.push(id);
+                if ordered.len() >= limit {
+                    break;
+                }
+            }
+        }
+    }
+    if ordered.is_empty() {
+        ordered.extend(catalog_ids.iter().copied().take(limit));
+    }
+    ordered
 }
 
 #[cfg(test)]
@@ -313,28 +332,22 @@ mod tests {
 
     #[test]
     fn dedup_prefers_unseen_then_inactive_then_fallback() {
-        let candidates = vec![song_with_id(1), song_with_id(2), song_with_id(3)];
+        let catalog = vec![SongId(1), SongId(2), SongId(3)];
         let active: HashSet<SongId> = [SongId(1)].into_iter().collect();
         let recent: HashSet<SongId> = [SongId(2)].into_iter().collect();
 
-        assert_eq!(
-            pick_deduplicated_song(&candidates, &active, &recent).unwrap().id,
-            SongId(3)
-        );
+        let ordered = prioritize_random_ids(&catalog, &active, &recent, 4);
+        assert_eq!(ordered[0], SongId(3));
 
         // When all inactive tracks are in recent, still avoid active slots.
         let recent_all: HashSet<SongId> = [SongId(2), SongId(3)].into_iter().collect();
-        assert_eq!(
-            pick_deduplicated_song(&candidates, &active, &recent_all).unwrap().id,
-            SongId(2)
-        );
+        let ordered2 = prioritize_random_ids(&catalog, &active, &recent_all, 4);
+        assert_eq!(ordered2[0], SongId(2));
 
         // When every song is active, gracefully fall back rather than failing.
         let active_all: HashSet<SongId> = [SongId(1), SongId(2), SongId(3)].into_iter().collect();
-        assert_eq!(
-            pick_deduplicated_song(&candidates, &active_all, &recent_all).unwrap().id,
-            SongId(1)
-        );
+        let ordered3 = prioritize_random_ids(&catalog, &active_all, &recent_all, 4);
+        assert_eq!(ordered3[0], SongId(1));
     }
 
     #[test]

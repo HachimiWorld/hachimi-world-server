@@ -1,9 +1,12 @@
 //! QR-code mobile song-request rooms (#1655/#1658).
 //!
-//! - 128 auto-allocated rooms (`0..128`) claimed atomically via Redis Lua (`SET NX EX 900`)
-//!   with per-IP rate limiting to prevent pool exhaustion.
+//! - 128 auto-allocated rooms (`0..128`) claimed atomically via Redis Lua (`SET NX EX 900`
+//!   together with initial room state and stale slot cleanup), with per-IP rate limiting and
+//!   idle-room eviction when the pool is full (so unauthenticated `/queue/state` polling cannot
+//!   squat all 128 rooms forever).
 //! - One-time 4-digit `pin` returned *only* on `GET /vrc/queue/alloc`; `GET /vrc/queue/state`
-//!   refreshes the 15-minute heartbeat TTL and never exposes `pin`.
+//!   never exposes `pin` and honors an absolute room lifetime cap.
+//! - Lock-free atomic failed-PIN rate limiting before acquiring `room_lock` or touching Postgres.
 //! - 2-slot rotation (`slot = 0..1`, `seq % 2`) for both `302` audio redirects and Method 1
 //!   R2 `CopyObject` cover publishing.
 //!
@@ -17,6 +20,7 @@ use rand::RngExt;
 use redis::AsyncCommands;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use tracing::warn;
 
 use crate::db::song::{SongDao, SongId};
 use crate::db::CrudDao;
@@ -33,39 +37,78 @@ const MAX_MESSAGE_CHARS: usize = 120;
 const PIN_FAIL_MAX_PER_WINDOW: u64 = 10;
 const PIN_FAIL_WINDOW_SECS: u64 = 300;
 
-/// Atomic Redis Lua script: scans `room_count` slots starting at `start_idx`, claiming the first
-/// unoccupied lease key via `SET key lease_json NX EX ttl`. Also counts currently active rooms
-/// in the same pass so `vrc_queue_active_rooms` stays accurate without an extra SCAN.
+/// Atomic Redis Lua script:
+/// 1. Scans `room_count` slots starting at `start_idx`, claiming the first free lease via `SET NX EX`,
+///    initializing `state_key` and deleting any stale `slot:*` keys in the same atomic execution.
+/// 2. If all rooms are occupied, evicts the stalest room whose lifetime exceeded `max_lifetime` OR
+///    whose `last_activity_at` has been idle for `idle_evict_secs` (preventing unauthenticated
+///    `/queue/state` polling from permanently squatting the pool).
 const ALLOC_ROOM_LUA: &str = r#"
 local prefix = ARGV[1]
 local room_count = tonumber(ARGV[2])
 local start_idx = tonumber(ARGV[3])
 local lease_val = ARGV[4]
-local ttl = tonumber(ARGV[5])
+local initial_state = ARGV[5]
+local ttl = tonumber(ARGV[6])
+local slot_count = tonumber(ARGV[7])
+local now_epoch = tonumber(ARGV[8])
+local max_lifetime = tonumber(ARGV[9])
+local idle_evict = tonumber(ARGV[10])
 
 local claimed = -1
 local active = 0
+local evict_room = -1
+local evict_oldest_activity = now_epoch + 1
+
 for offset = 0, room_count - 1 do
     local room = (start_idx + offset) % room_count
-    local key = prefix .. room .. ":lease"
+    local lkey = prefix .. room .. ":lease"
     if claimed == -1 then
-        if redis.call("SET", key, lease_val, "NX", "EX", ttl) then
+        if redis.call("SET", lkey, lease_val, "NX", "EX", ttl) then
             claimed = room
+            redis.call("SET", prefix .. room .. ":state", initial_state, "EX", ttl)
+            for s = 0, slot_count - 1 do
+                redis.call("DEL", prefix .. room .. ":slot:" .. s)
+            end
             active = active + 1
         else
             active = active + 1
+            local raw = redis.call("GET", lkey)
+            if raw then
+                local ok, parsed = pcall(cjson.decode, raw)
+                if ok and type(parsed) == "table" then
+                    local created = tonumber(parsed["created_at"]) or 0
+                    local last_act = tonumber(parsed["last_activity_at"]) or created
+                    if (now_epoch - created >= max_lifetime) or (now_epoch - last_act >= idle_evict) then
+                        if last_act < evict_oldest_activity then
+                            evict_oldest_activity = last_act
+                            evict_room = room
+                        end
+                    end
+                end
+            end
         end
     else
-        if redis.call("EXISTS", key) == 1 then
+        if redis.call("EXISTS", lkey) == 1 then
             active = active + 1
         end
     end
 end
+
+if claimed == -1 and evict_room ~= -1 then
+    claimed = evict_room
+    redis.call("SET", prefix .. claimed .. ":lease", lease_val, "EX", ttl)
+    redis.call("SET", prefix .. claimed .. ":state", initial_state, "EX", ttl)
+    for s = 0, slot_count - 1 do
+        redis.call("DEL", prefix .. claimed .. ":slot:" .. s)
+    end
+end
+
 return {claimed, active}
 "#;
 
-/// Atomic per-IP rate-limit increment with first-hit expiry.
-const ALLOC_RATE_LIMIT_LUA: &str = r#"
+/// Atomic per-IP / per-room rate-limit increment with first-hit expiry.
+const RATE_LIMIT_INCR_LUA: &str = r#"
 local count = redis.call("INCR", KEYS[1])
 if count == 1 then
     redis.call("EXPIRE", KEYS[1], tonumber(ARGV[1]))
@@ -77,6 +120,14 @@ return count
 struct RoomLease {
     pin: String,
     created_at: i64,
+    #[serde(default)]
+    last_activity_at: i64,
+}
+
+impl RoomLease {
+    fn is_lifetime_expired(&self, now_epoch: i64, max_lifetime_secs: i64) -> bool {
+        max_lifetime_secs > 0 && now_epoch - self.created_at >= max_lifetime_secs
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -145,6 +196,8 @@ pub struct VrcQueuePendingItem {
 pub struct EnqueueSongReq {
     #[serde(default)]
     pub world: Option<String>,
+    #[serde(default)]
+    pub v: Option<u8>,
     pub room: usize,
     pub pin: String,
     pub song_id: SongId,
@@ -234,14 +287,14 @@ fn sanitize_text(raw: &str, max_chars: usize) -> String {
 }
 
 /// Atomically claims an idle room in `0..128` for a VRChat room instance and returns its one-time
-/// 4-digit PIN. Enforces per-IP allocation rate limiting.
+/// 4-digit PIN. Enforces per-IP allocation rate limiting and evicts stale idle rooms if full.
 pub async fn alloc_room(
     state: &AppState,
     world: VrcWorld,
     ip: &str,
 ) -> Result<VrcQueueAllocResp, VrcError> {
     let mut redis = state.redis_conn.clone();
-    let rl_count: u64 = redis::Script::new(ALLOC_RATE_LIMIT_LUA)
+    let rl_count: u64 = redis::Script::new(RATE_LIMIT_INCR_LUA)
         .key(alloc_rl_key(world, ip))
         .arg(state.vrc.cfg.queue_alloc_window_secs)
         .invoke_async(&mut redis)
@@ -257,8 +310,11 @@ pub async fn alloc_room(
     let lease_json = serde_json::to_string(&RoomLease {
         pin: pin.clone(),
         created_at: now_epoch,
+        last_activity_at: now_epoch,
     })
     .map_err(anyhow::Error::from)?;
+    let initial_state_json =
+        serde_json::to_string(&StoredRoomState::default()).map_err(anyhow::Error::from)?;
 
     let room_count = world.queue_rooms();
     let start_idx: usize = rand::rng().random_range(0..room_count);
@@ -269,7 +325,12 @@ pub async fn alloc_room(
         .arg(room_count as i64)
         .arg(start_idx as i64)
         .arg(lease_json)
+        .arg(initial_state_json)
         .arg(ttl as i64)
+        .arg(world.queue_slots() as i64)
+        .arg(now_epoch)
+        .arg(state.vrc.cfg.queue_room_max_lifetime_secs)
+        .arg(state.vrc.cfg.queue_room_idle_evict_secs)
         .invoke_async(&mut redis)
         .await
         .map_err(anyhow::Error::from)?;
@@ -283,18 +344,6 @@ pub async fn alloc_room(
     }
 
     let room = claimed as usize;
-    let initial_state = StoredRoomState::default();
-    let state_json = serde_json::to_string(&initial_state).map_err(anyhow::Error::from)?;
-    let _: () = redis
-        .set_ex(state_key(world, room), state_json, ttl)
-        .await
-        .map_err(anyhow::Error::from)?;
-
-    // Clear any leftover slot keys from a previous occupant of this room index.
-    for slot in 0..world.queue_slots() {
-        let _: Result<i64, _> = redis.del(slot_key(world, room, slot)).await;
-    }
-
     let jukebox_url = format!(
         "{}?world={}&room={}&pin={}",
         state.vrc.cfg.jukebox_base_url.trim_end_matches('/'),
@@ -313,7 +362,8 @@ pub async fn alloc_room(
     })
 }
 
-/// Polls room state and extends its 15-minute heartbeat TTL. Never returns `pin`.
+/// Polls room state and extends its heartbeat TTL while within the absolute lifetime cap.
+/// Never returns `pin`.
 pub async fn get_room_state(
     state: &AppState,
     world: VrcWorld,
@@ -324,15 +374,18 @@ pub async fn get_room_state(
     }
 
     let mut redis = state.redis_conn.clone();
-    let ttl = state.vrc.cfg.queue_room_ttl_secs as i64;
-    let alive: bool = redis
-        .expire(lease_key(world, room), ttl)
-        .await
-        .map_err(anyhow::Error::from)?;
-    if !alive {
-        return Err(VrcError::RoomNotFound);
-    }
+    let lease = read_active_lease(
+        &mut redis,
+        world,
+        room,
+        Utc::now().timestamp(),
+        state.vrc.cfg.queue_room_max_lifetime_secs,
+    )
+    .await?;
+    let _ = lease;
 
+    let ttl = state.vrc.cfg.queue_room_ttl_secs as i64;
+    let _: Result<bool, _> = redis.expire(lease_key(world, room), ttl).await;
     let _: Result<bool, _> = redis.expire(state_key(world, room), ttl).await;
     for slot in 0..world.queue_slots() {
         let _: Result<bool, _> = redis.expire(slot_key(world, room, slot), ttl).await;
@@ -343,8 +396,10 @@ pub async fn get_room_state(
 }
 
 /// Enqueues a song from the mobile H5 page after verifying the room's 4-digit PIN.
-/// When the room is currently idle, immediately promotes the track into `now_playing`,
-/// materializes its R2 cover, and updates `slot = seq % 2`.
+///
+/// Validates PIN and enforces atomic per-(room, IP) failed-attempt rate limiting *before*
+/// acquiring `room_lock` or querying Postgres, preventing lock contention, TOCTOU brute-force
+/// bypass, and song-ID enumeration oracles.
 pub async fn enqueue_song(
     state: &AppState,
     world: VrcWorld,
@@ -356,7 +411,34 @@ pub async fn enqueue_song(
     }
 
     let mut redis = state.redis_conn.clone();
+    let now_epoch = Utc::now().timestamp();
     let pin_rl = pin_fail_rl_key(world, req.room, ip);
+
+    // Pre-lock fast check: verify room lease and PIN without contesting `room_lock`.
+    let pre_lease = read_active_lease(
+        &mut redis,
+        world,
+        req.room,
+        now_epoch,
+        state.vrc.cfg.queue_room_max_lifetime_secs,
+    )
+    .await?;
+
+    if !constant_time_eq(&pre_lease.pin, req.pin.trim()) {
+        // Atomic INCR+EXPIRE eliminates check-then-increment TOCTOU under concurrent brute-force.
+        let fails: u64 = redis::Script::new(RATE_LIMIT_INCR_LUA)
+            .key(&pin_rl)
+            .arg(PIN_FAIL_WINDOW_SECS)
+            .invoke_async(&mut redis)
+            .await
+            .map_err(anyhow::Error::from)?;
+        if fails > PIN_FAIL_MAX_PER_WINDOW {
+            return Err(VrcError::PinRateLimited);
+        }
+        return Err(VrcError::InvalidPin);
+    }
+
+    // Even if the caller supplied the right PIN, reject if this IP is already locked out.
     let existing_fails: u64 = redis.get(&pin_rl).await.unwrap_or(0);
     if existing_fails >= PIN_FAIL_MAX_PER_WINDOW {
         return Err(VrcError::PinRateLimited);
@@ -371,22 +453,16 @@ pub async fn enqueue_song(
         return Err(VrcError::LockBusy);
     };
 
-    // Authenticate room lease and PIN *before* querying Postgres for `song_id` so unauthenticated
-    // callers cannot enumerate private/missing song IDs or trigger DB load.
-    let lease_raw: Option<String> = redis
-        .get(lease_key(world, req.room))
-        .await
-        .map_err(anyhow::Error::from)?;
-    let Some(lease_raw) = lease_raw else {
-        return Err(VrcError::RoomNotFound);
-    };
-    let lease: RoomLease = serde_json::from_str(&lease_raw).map_err(anyhow::Error::from)?;
+    // Re-verify lease and PIN inside the lock in case the room was evicted concurrently.
+    let mut lease = read_active_lease(
+        &mut redis,
+        world,
+        req.room,
+        now_epoch,
+        state.vrc.cfg.queue_room_max_lifetime_secs,
+    )
+    .await?;
     if !constant_time_eq(&lease.pin, req.pin.trim()) {
-        let _: Result<u64, _> = redis::Script::new(ALLOC_RATE_LIMIT_LUA)
-            .key(&pin_rl)
-            .arg(PIN_FAIL_WINDOW_SECS)
-            .invoke_async(&mut redis)
-            .await;
         return Err(VrcError::InvalidPin);
     }
 
@@ -422,7 +498,6 @@ pub async fn enqueue_song(
         return Err(VrcError::QueueFull);
     }
 
-    let now_epoch = Utc::now().timestamp();
     let requester_name = {
         let s = sanitize_text(&req.requester_name, MAX_REQUESTER_CHARS);
         if s.is_empty() {
@@ -448,13 +523,14 @@ pub async fn enqueue_song(
         room_state.queue.push_back(entry);
     }
 
-    persist_room_state(&mut redis, world, req.room, &room_state, ttl).await?;
+    lease.last_activity_at = now_epoch;
+    persist_lease_and_state(&mut redis, world, req.room, &lease, &room_state, ttl).await?;
     Ok(to_state_resp(world, req.room, &room_state))
 }
 
 /// Idempotently advances the room to the next queued song when the current track finishes.
-/// Requires `after_seq` to prevent blind unauthenticated queue wiping and enforces a per-room
-/// advance cooldown.
+/// Requires `after_seq`, enforces per-room advance cooldown, and extends lease TTL *only* on a
+/// valid state transition.
 pub async fn advance_room(
     state: &AppState,
     world: VrcWorld,
@@ -475,14 +551,16 @@ pub async fn advance_room(
     };
 
     let mut redis = state.redis_conn.clone();
+    let now_epoch = Utc::now().timestamp();
     let ttl = state.vrc.cfg.queue_room_ttl_secs;
-    let alive: bool = redis
-        .expire(lease_key(world, room), ttl as i64)
-        .await
-        .map_err(anyhow::Error::from)?;
-    if !alive {
-        return Err(VrcError::RoomNotFound);
-    }
+    let mut lease = read_active_lease(
+        &mut redis,
+        world,
+        room,
+        now_epoch,
+        state.vrc.cfg.queue_room_max_lifetime_secs,
+    )
+    .await?;
 
     let mut room_state = load_room_state(&mut redis, world, room).await?;
     if after_seq != room_state.track_seq {
@@ -492,7 +570,6 @@ pub async fn advance_room(
         return Ok(to_state_resp(world, room, &room_state));
     }
 
-    let now_epoch = Utc::now().timestamp();
     if now_epoch - room_state.last_advanced_at < state.vrc.cfg.queue_advance_cooldown_secs {
         return Err(VrcError::AdvanceCooldown);
     }
@@ -502,10 +579,15 @@ pub async fn advance_room(
     } else if room_state.now_playing.is_some() {
         room_state.now_playing = None;
         room_state.track_seq += 1;
+        // Clean up finished slot keys so stale audio URLs are no longer served.
+        for slot in 0..world.queue_slots() {
+            let _: Result<i64, _> = redis.del(slot_key(world, room, slot)).await;
+        }
     }
     room_state.last_advanced_at = now_epoch;
+    lease.last_activity_at = now_epoch;
 
-    persist_room_state(&mut redis, world, room, &room_state, ttl).await?;
+    persist_lease_and_state(&mut redis, world, room, &lease, &room_state, ttl).await?;
     Ok(to_state_resp(world, room, &room_state))
 }
 
@@ -535,6 +617,27 @@ pub async fn resolve_queue_audio_slot(
     Ok(entry)
 }
 
+async fn read_active_lease(
+    redis: &mut redis::aio::ConnectionManager,
+    world: VrcWorld,
+    room: usize,
+    now_epoch: i64,
+    max_lifetime_secs: i64,
+) -> Result<RoomLease, VrcError> {
+    let raw: Option<String> = redis
+        .get(lease_key(world, room))
+        .await
+        .map_err(anyhow::Error::from)?;
+    let Some(raw) = raw else {
+        return Err(VrcError::RoomNotFound);
+    };
+    let lease: RoomLease = serde_json::from_str(&raw).map_err(anyhow::Error::from)?;
+    if lease.is_lifetime_expired(now_epoch, max_lifetime_secs) {
+        return Err(VrcError::RoomNotFound);
+    }
+    Ok(lease)
+}
+
 async fn activate_entry(
     state: &AppState,
     redis: &mut redis::aio::ConnectionManager,
@@ -551,7 +654,7 @@ async fn activate_entry(
 
     // Materialize cover in R2 *before* flipping Redis slot/state.
     let dest_key = cover::queue_cover_key(world, room, slot);
-    cover::copy_slot_cover(
+    let cover_status = cover::copy_slot_cover(
         state.file_host.as_ref(),
         world,
         "queue",
@@ -559,6 +662,9 @@ async fn activate_entry(
         &dest_key,
     )
     .await;
+    if !cover_status.is_ok() {
+        entry.stored.cover_rev.clear();
+    }
 
     let slot_json = serde_json::to_string(&entry.stored).map_err(anyhow::Error::from)?;
     let _: () = redis
@@ -588,24 +694,40 @@ async fn load_room_state(
         .await
         .map_err(anyhow::Error::from)?;
     match raw {
-        Some(json) => Ok(serde_json::from_str(&json).unwrap_or_default()),
+        Some(json) => match serde_json::from_str(&json) {
+            Ok(parsed) => Ok(parsed),
+            Err(err) => {
+                warn!(
+                    world = world.as_str(),
+                    room,
+                    error = ?err,
+                    "Corrupted VRC queue room state in Redis; resetting room state"
+                );
+                Ok(StoredRoomState::default())
+            }
+        },
         None => Ok(StoredRoomState::default()),
     }
 }
 
-async fn persist_room_state(
+async fn persist_lease_and_state(
     redis: &mut redis::aio::ConnectionManager,
     world: VrcWorld,
     room: usize,
+    lease: &RoomLease,
     room_state: &StoredRoomState,
     ttl: u64,
 ) -> Result<(), VrcError> {
-    let json = serde_json::to_string(room_state).map_err(anyhow::Error::from)?;
+    let lease_json = serde_json::to_string(lease).map_err(anyhow::Error::from)?;
+    let state_json = serde_json::to_string(room_state).map_err(anyhow::Error::from)?;
     let _: () = redis
-        .set_ex(state_key(world, room), json, ttl)
+        .set_ex(lease_key(world, room), lease_json, ttl)
         .await
         .map_err(anyhow::Error::from)?;
-    let _: Result<bool, _> = redis.expire(lease_key(world, room), ttl as i64).await;
+    let _: () = redis
+        .set_ex(state_key(world, room), state_json, ttl)
+        .await
+        .map_err(anyhow::Error::from)?;
     Ok(())
 }
 
@@ -665,5 +787,17 @@ mod tests {
         );
         assert_eq!(sanitize_text("\u{FEFF}\u{200B}Hello", 32), "Hello");
         assert_eq!(sanitize_text("1234567890", 5), "12345");
+    }
+
+    #[test]
+    fn room_lease_enforces_absolute_lifetime_cap() {
+        let lease = RoomLease {
+            pin: "1234".to_string(),
+            created_at: 1000,
+            last_activity_at: 1000,
+        };
+        assert!(!lease.is_lifetime_expired(1500, 600));
+        assert!(lease.is_lifetime_expired(1600, 600));
+        assert!(!lease.is_lifetime_expired(9999, 0));
     }
 }
