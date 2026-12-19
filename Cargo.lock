@@ -1628,6 +1628,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "disposable-emails"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "50e1765f1dff36a0c3c939af6e10528427ad7e497a3d2611328ea6ebea9b62ae"
+
+[[package]]
 name = "docker_credential"
 version = "1.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2305,6 +2311,7 @@ dependencies = [
  "bytes",
  "chrono",
  "chrono-tz",
+ "disposable-emails",
  "dotenv",
  "enum_dispatch",
  "futures",

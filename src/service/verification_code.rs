@@ -106,6 +106,44 @@ pub async fn set_code_with(conn: &mut ConnectionManager, keys: &CodeKeys, code: 
     Ok(())
 }
 
+/// Legitimate mail providers (and RFC 2606 `example.com` used in integration tests) that appear
+/// in broad third-party disposable lists and should never be rejected.
+const ALLOWED_EMAIL_DOMAINS: &[&str] = &[
+    "example.com",
+    "sohu.com",
+    "21cn.com",
+    "tom.com",
+    "duck.com",
+];
+
+/// Returns `true` if `email`'s domain (or any parent domain suffix) is a known disposable /
+/// throwaway email provider.
+/// @since 261219
+pub fn is_disposable_email(email: &str) -> bool {
+    let Some((_, raw_domain)) = email.trim().rsplit_once('@') else {
+        return false;
+    };
+    let lower = raw_domain.trim().trim_end_matches('.').to_ascii_lowercase();
+    if lower.is_empty() || ALLOWED_EMAIL_DOMAINS.contains(&lower.as_str()) {
+        return false;
+    }
+
+    let mut domain = lower.as_str();
+    while !domain.is_empty() {
+        if ALLOWED_EMAIL_DOMAINS.contains(&domain) {
+            return false;
+        }
+        if disposable_emails::is_disposable_domain(domain) {
+            return true;
+        }
+        let Some((_, parent)) = domain.split_once('.') else {
+            break;
+        };
+        domain = parent;
+    }
+    false
+}
+
 pub fn generate_verify_code() -> String {
     format!("{:06}", rand::rng().random_range(0..1000000))
 }
@@ -124,13 +162,48 @@ pub fn get_verify_code_retries_key(email: &str) -> String {
 
 #[cfg(test)]
 mod test {
-    use crate::service::verification_code::generate_verify_code;
+    use super::{generate_verify_code, is_disposable_email};
 
     #[test]
     fn test_gen_verify_code() {
         for _ in 0..100 {
             let code = generate_verify_code();
             assert_eq!(6, code.len())
+        }
+    }
+
+    #[test]
+    fn blocks_disposable_domains_and_subdomains_without_false_positives() {
+        for blocked in [
+            "bot@mailinator.com",
+            "bot@sub.YOPMAIL.COM",
+            "bot@guerrillamail.com",
+            "bot@10minutemail.com",
+            "bot@maildrop.cc",
+        ] {
+            assert!(is_disposable_email(blocked), "expected blocked: {blocked}");
+        }
+
+        for allowed in [
+            "user@qq.com",
+            "user@foxmail.com",
+            "user@163.com",
+            "user@126.com",
+            "user@yeah.net",
+            "user@sina.com",
+            "user@sohu.com",
+            "user@21cn.com",
+            "user@tom.com",
+            "user@aliyun.com",
+            "user@gmail.com",
+            "user@outlook.com",
+            "user@icloud.com",
+            "user@proton.me",
+            "user@duck.com",
+            "test@example.com",
+            "not-an-email",
+        ] {
+            assert!(!is_disposable_email(allowed), "expected allowed: {allowed}");
         }
     }
 }

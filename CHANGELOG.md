@@ -29,6 +29,7 @@
 
 ### Changed
 
+- Blocked disposable / temporary email domains (backed by the `disposable-emails` 72k-domain blocklist with subdomain walking and allowlist protection for mainstream providers) on `POST /auth/send_email_code` and `POST /auth/register/email`, returning error code `disposable_email`.
 - `POST /auth/refresh_token` now updates non-empty `device_info` labels in place (trimmed and capped at 128 characters; blank values preserve the stored label) instead of rejecting with `inconsistent_device`, so client upgrades migrating to real device models never invalidate active sessions.
 - Completed Step 2 of `creators` table materialization (requires Step 1 deployed on all running instances first):
   - Migration `20261218050000_materialize_creators_stats` (DDL only): drops `NOT NULL` on `creators.jmid_prefix`, adds derived creator statistics columns (`public_song_count`, `total_play_count`, `first_release_time`, `latest_release_time`, `stats_updated_at`), and upgrades `idx_creators_user_id` to a unique index for `ON CONFLICT (user_id)`.
