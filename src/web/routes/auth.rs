@@ -253,9 +253,19 @@ async fn refresh_token(
     if entry.is_revoked {
         err!("token_revoked", "Token revoked")
     }
-    if Some(req.device_info.clone()) != entry.device_info {
-        err!("inconsistent_device", "Inconsistent device info")
-    }
+
+    // `device_info` is a human-readable display label (like `ip_address` and `user_agent`):
+    // accept and update non-empty labels in place so client upgrades (e.g. migrating from legacy
+    // "Desktop Client" or older platform strings to real phone/device models) or OS updates never
+    // invalidate a valid, non-revoked refresh session.
+    let updated_device_info = {
+        let trimmed = req.device_info.trim();
+        if trimmed.is_empty() {
+            entry.device_info.clone()
+        } else {
+            Some(trimmed.chars().take(128).collect::<String>())
+        }
+    };
 
     let uid = entry.user_id;
 
@@ -270,7 +280,7 @@ async fn refresh_token(
             token_value: refresh_token,
             expires_time: DateTime::from_timestamp(claims.exp as i64, 0).unwrap(),
             last_used_time: Some(Utc::now()),
-            device_info: Some(req.device_info.clone()),
+            device_info: updated_device_info,
             ip_address: Some(ip),
             user_agent: Some(ua.to_string()),
             ..entry
@@ -279,7 +289,7 @@ async fn refresh_token(
         // Just use the original token
         RefreshToken {
             last_used_time: Some(Utc::now()),
-            device_info: Some(req.device_info.clone()),
+            device_info: updated_device_info,
             ip_address: Some(ip),
             user_agent: Some(ua.to_string()),
             ..entry
