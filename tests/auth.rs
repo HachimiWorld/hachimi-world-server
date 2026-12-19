@@ -441,3 +441,45 @@ async fn test_refresh_token_updates_device_info_in_place() {
     .await;
 }
 
+#[tokio::test]
+async fn test_disposable_email_blocked_on_send_code_and_register() {
+    with_test_environment(|mut env| async move {
+        let email = format!("spam_{}@mailinator.com", uuid::Uuid::new_v4());
+
+        let send_err = env
+            .api
+            .post(
+                "/auth/send_email_code",
+                &SendVerificationReq {
+                    email: email.clone(),
+                },
+            )
+            .await
+            .parse_resp::<()>()
+            .await
+            .unwrap_err();
+        assert_eq!("disposable_email", send_err.code);
+
+        let code = generate_pass_verification_code(&mut env.redis, &email).await;
+        let captcha_key = generate_pass_captcha_key(&env.api).await;
+        let reg_err = env
+            .api
+            .post(
+                "/auth/register/email",
+                &EmailRegisterReq {
+                    email,
+                    password: "valid-password-123".to_string(),
+                    code,
+                    device_info: "test".to_string(),
+                    captcha_key,
+                },
+            )
+            .await
+            .parse_resp::<hachimi_world_server::web::routes::auth::EmailRegisterResp>()
+            .await
+            .unwrap_err();
+        assert_eq!("disposable_email", reg_err.code);
+    })
+    .await;
+}
+
