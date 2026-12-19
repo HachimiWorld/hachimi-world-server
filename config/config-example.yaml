@@ -81,13 +81,18 @@ origin:
 # Optional. VRChat World fixed-slot gateway (`/vrc/*`). All fields default safely when omitted.
 # vrc:
 #   mp3_only: true
-#   channel_refresh_cooldown_secs: 10
+#   channel_refresh_cooldown_secs: 20
+#   channel_bank_min_residency_secs: 180
 #   random_lease_secs: 45
 #   queue_room_ttl_secs: 900
+#   queue_room_max_lifetime_secs: 21600
+#   queue_room_idle_evict_secs: 1800
 #   queue_alloc_limit_per_window: 5
 #   queue_alloc_window_secs: 300
 #   queue_max_pending: 30
 #   queue_advance_cooldown_secs: 5
+#   catalog_cache_ttl_secs: 300
+#   cover_copy_batch_timeout_secs: 10
 #   play_cooldown_secs: 900
 #   play_record_concurrency: 32
 #   jukebox_base_url: "https://hachimi.world/vrc/jukebox"

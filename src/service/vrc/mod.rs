@@ -15,14 +15,18 @@ pub mod queue;
 pub mod random;
 
 use std::sync::Arc;
+use std::time::Duration;
 
+use redis::AsyncCommands;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::Semaphore;
 
 use crate::config::Config;
-use crate::db::song::SongId;
+use crate::db::song::{SongDao, SongId};
+use crate::db::CrudDao;
 use crate::service::song::PublicSongDetail;
+use crate::web::state::AppState;
 
 /// Default maximum number of concurrent background `record_play` tasks for VRChat audio redirects.
 pub const DEFAULT_PLAY_RECORD_CONCURRENCY: usize = 32;
@@ -37,10 +41,18 @@ pub struct VrcCfg {
     pub mp3_only: bool,
     /// Minimum seconds between two refreshes of the same `(world, channel)`.
     pub channel_refresh_cooldown_secs: i64,
+    /// Minimum seconds an older channel bank must stay intact before the ring buffer may
+    /// overwrite it (prevents ABA stomp under rapid consecutive refreshes).
+    pub channel_bank_min_residency_secs: i64,
     /// Minimum seconds a random slot stays locked to its current song before re-rolling.
     pub random_lease_secs: i64,
     /// Heartbeat TTL (seconds) for an allocated QR-code queue room.
     pub queue_room_ttl_secs: u64,
+    /// Absolute maximum lifetime (seconds) of a room regardless of `/queue/state` polling.
+    pub queue_room_max_lifetime_secs: i64,
+    /// Idle duration (seconds) without real enqueue/advance activity after which a room may be
+    /// evicted if all 128 rooms are occupied.
+    pub queue_room_idle_evict_secs: i64,
     /// Maximum room allocations per IP inside `queue_alloc_window_secs`.
     pub queue_alloc_limit_per_window: u64,
     /// Sliding/fixed window (seconds) for per-IP room allocation rate limiting.
@@ -49,6 +61,10 @@ pub struct VrcCfg {
     pub queue_max_pending: usize,
     /// Minimum seconds between two `/vrc/queue/next` advances on the same room (anti-griefing).
     pub queue_advance_cooldown_secs: i64,
+    /// Redis cache TTL (seconds) for the uniform public-eligible song ID pool.
+    pub catalog_cache_ttl_secs: u64,
+    /// Overall timeout (seconds) for a batch of R2 `CopyObject` cover materializations.
+    pub cover_copy_batch_timeout_secs: u64,
     /// Per-(world, IP, song) playback deduplication cooldown in seconds (default 15 minutes).
     pub play_cooldown_secs: u64,
     /// Max concurrent background `song_play::record_play` tasks before shedding analytics load.
@@ -61,13 +77,18 @@ impl Default for VrcCfg {
     fn default() -> Self {
         Self {
             mp3_only: true,
-            channel_refresh_cooldown_secs: 10,
+            channel_refresh_cooldown_secs: 20,
+            channel_bank_min_residency_secs: 180,
             random_lease_secs: 45,
             queue_room_ttl_secs: 900,
+            queue_room_max_lifetime_secs: 6 * 3600,
+            queue_room_idle_evict_secs: 1800,
             queue_alloc_limit_per_window: 5,
             queue_alloc_window_secs: 300,
             queue_max_pending: 30,
             queue_advance_cooldown_secs: 5,
+            catalog_cache_ttl_secs: 300,
+            cover_copy_batch_timeout_secs: 10,
             play_cooldown_secs: 900,
             play_record_concurrency: DEFAULT_PLAY_RECORD_CONCURRENCY,
             jukebox_base_url: "https://hachimi.world/vrc/jukebox".to_string(),
@@ -419,9 +440,72 @@ pub fn song_to_stored_slot(
         audio_url: song.audio_url.clone(),
         cover_url: song.cover_url.clone(),
         cover_rev: compute_cover_rev(&song.cover_url),
-        replay_gain: song.gain,
+        replay_gain: song.gain.filter(|g| g.is_finite()),
         bound_at,
     }
+}
+
+/// Returns a Redis-cached list of all public, non-hidden, non-explicit eligible song IDs for
+/// true uniform random sampling (replacing PostgreSQL `TABLESAMPLE SYSTEM_ROWS` physical-page
+/// clustering and eliminating redundant per-refresh `is_private` DB round-trips).
+pub async fn get_eligible_catalog_ids(state: &AppState) -> Result<Vec<SongId>, VrcError> {
+    let mp3_only = state.vrc.cfg.mp3_only;
+    let cache_key = format!("vrc:catalog:eligible_ids:{}", if mp3_only { "mp3" } else { "all" });
+    let mut redis = state.redis_conn.clone();
+
+    if let Some(raw) = redis
+        .get::<_, Option<String>>(&cache_key)
+        .await
+        .map_err(anyhow::Error::from)?
+    {
+        if let Ok(ids) = serde_json::from_str::<Vec<i64>>(&raw) {
+            return Ok(ids.into_iter().map(SongId).collect());
+        }
+    }
+
+    let _guard = state
+        .red_lock
+        .lock_with_timeout("vrc:catalog:eligible_ids:lock", Duration::from_secs(5))
+        .await
+        .map_err(VrcError::Internal)?;
+
+    if let Some(raw) = redis
+        .get::<_, Option<String>>(&cache_key)
+        .await
+        .map_err(anyhow::Error::from)?
+    {
+        if let Ok(ids) = serde_json::from_str::<Vec<i64>>(&raw) {
+            return Ok(ids.into_iter().map(SongId).collect());
+        }
+    }
+
+    let songs = SongDao::list(&state.sql_pool)
+        .await
+        .map_err(anyhow::Error::from)?;
+    let ids: Vec<i64> = songs
+        .into_iter()
+        .filter(|s| {
+            if s.is_private || s.is_hidden || s.explicit == Some(true) || s.file_url.trim().is_empty() {
+                return false;
+            }
+            let fmt = extract_audio_format(&s.file_url);
+            if mp3_only {
+                fmt == "mp3"
+            } else {
+                matches!(fmt.as_str(), "mp3" | "flac" | "aac" | "m4a")
+            }
+        })
+        .map(|s| s.id.0)
+        .collect();
+
+    if !ids.is_empty() {
+        let ttl = state.vrc.cfg.catalog_cache_ttl_secs.max(1);
+        if let Ok(json) = serde_json::to_string(&ids) {
+            let _: Result<(), _> = redis.set_ex(&cache_key, json, ttl).await;
+        }
+    }
+
+    Ok(ids.into_iter().map(SongId).collect())
 }
 
 /// Maps ring-buffer bank index (`0..4`) to its wire label (`"a"`..`"d"`).
@@ -525,5 +609,10 @@ mod tests {
         assert!(val.get("gain_db").is_none());
         assert!(val.get("gain").is_none());
         assert_eq!(val["cover_rev"].as_str().unwrap().len(), 8);
+
+        let mut nan_song = sample_song("https://storage.hachimi.world/songs/a.mp3", None, false);
+        nan_song.gain = Some(f32::NAN);
+        let nan_stored = song_to_stored_slot(&nan_song, 0, None, 1700000000);
+        assert_eq!(nan_stored.replay_gain, None);
     }
 }

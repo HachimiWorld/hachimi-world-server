@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use chrono::Utc;
-use hachimi_world_server::db::song::{Song, SongDao, SongId};
+use hachimi_world_server::db::song::{ISongDao, Song, SongDao, SongId, SongPlay};
 use hachimi_world_server::db::CrudDao;
 use hachimi_world_server::service::vrc::VrcCfg;
 use redis::AsyncCommands;
@@ -100,6 +100,7 @@ async fn test_vrc_channels_ring_buffer_covers_and_play_attribution() {
     let opts = TestOptions {
         vrc_cfg: Some(VrcCfg {
             channel_refresh_cooldown_secs: 0,
+            channel_bank_min_residency_secs: 0,
             ..VrcCfg::default()
         }),
         ..Default::default()
@@ -196,16 +197,18 @@ async fn test_vrc_channels_ring_buffer_covers_and_play_attribution() {
         // Allow RedLock's async Drop thread to finish releasing the cold-init lock before refresh.
         tokio::time::sleep(Duration::from_millis(80)).await;
 
-        // Refresh rotates to bank `b` (offset 20, rev 2) and copies bank b covers.
-        let list_b: Value = client
+        // Refresh rotates to bank `b` (offset 20, rev 2), sends X-Robots-Tag, and copies bank b covers.
+        let list_b_raw = client
             .get(format!("{base}/api/vrc/channel/refresh?world=vinyl_lounge&channel=hot"))
             .header("X-Real-IP", "203.0.113.10")
             .send()
             .await
-            .unwrap()
-            .json()
-            .await
             .unwrap();
+        assert_eq!(
+            list_b_raw.headers().get("x-robots-tag").unwrap(),
+            "noindex, nofollow"
+        );
+        let list_b: Value = list_b_raw.json().await.unwrap();
         assert_eq!(list_b["buffer"], "b");
         assert_eq!(list_b["buffer_offset"], 20);
         assert_eq!(list_b["list_rev"], 2);
@@ -620,6 +623,291 @@ async fn test_vrc_contributors_exposes_usernames_only() {
         assert!(list.iter().any(|c| c["username"] == contrib.name));
         let serialized = body.to_string();
         assert!(!serialized.contains('@'), "Contributor emails must never leak");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_vrc_hot_preserves_weekly_order_cover_failure_skips_and_residency_blocks_aba() {
+    let opts = TestOptions {
+        vrc_cfg: Some(VrcCfg {
+            channel_refresh_cooldown_secs: 0,
+            channel_bank_min_residency_secs: 300,
+            ..VrcCfg::default()
+        }),
+        ..Default::default()
+    };
+
+    with_test_environment_with(opts, |mut env| async move {
+        let user = with_new_random_test_user(&mut env).await;
+        // Song A has huge all-time play_count (10000) but only 1 play this week.
+        let (song_old_hit, _) = seed_song(&env, user.uid, 1, "mp3", None, false, Some(-7.0)).await;
+        // Song B has small all-time play_count (102) but 5 plays this week -> MUST rank #1 on hot!
+        let (song_weekly_rising, _) =
+            seed_song(&env, user.uid, 2, "mp3", None, false, Some(-8.0)).await;
+        // Song C has a missing derived `.webp.jpg` in R2 -> MUST be skipped instead of showing stale art.
+        let now = Utc::now();
+        let broken_cover_song = Song {
+            id: SongId(0),
+            display_id: "JM-VRC-BROKEN".to_string(),
+            title: "Missing Cover Track".to_string(),
+            subtitle: String::new(),
+            description: String::new(),
+            artist: String::new(),
+            file_url: "https://mock-file-host/songs/vrc_broken.mp3".to_string(),
+            cover_art_url: "https://mock-file-host/images/cover/does_not_exist.webp".to_string(),
+            lyrics: String::new(),
+            duration_seconds: 180,
+            uploader_uid: user.uid,
+            creation_type: 1,
+            play_count: 5000,
+            like_count: 100,
+            is_private: false,
+            is_hidden: false,
+            release_time: now,
+            create_time: now,
+            update_time: now,
+            explicit: None,
+            gain: Some(-6.0),
+        };
+        let broken_id = SongDao::insert(&env.pool, &broken_cover_song).await.unwrap();
+
+        let mut plays = Vec::new();
+        for _ in 0..5 {
+            plays.push(SongPlay {
+                id: 0,
+                song_id: song_weekly_rising,
+                user_id: None,
+                anonymous_uid: None,
+                create_time: now,
+                source_type: Some("app.home.hot_weekly".to_string()),
+                source_extra: None,
+            });
+        }
+        for _ in 0..2 {
+            plays.push(SongPlay {
+                id: 0,
+                song_id: broken_id,
+                user_id: None,
+                anonymous_uid: None,
+                create_time: now,
+                source_type: Some("app.home.hot_weekly".to_string()),
+                source_extra: None,
+            });
+        }
+        plays.push(SongPlay {
+            id: 0,
+            song_id: song_old_hit,
+            user_id: None,
+            anonymous_uid: None,
+            create_time: now,
+            source_type: Some("app.home.hot_weekly".to_string()),
+            source_extra: None,
+        });
+        SongDao::insert_plays(&env.pool, &plays).await.unwrap();
+
+        let client = no_redirect_client();
+        let base = env.api.base_url().to_string();
+
+        let list: Value = client
+            .get(format!("{base}/api/vrc/channel/list?world=vinyl_lounge&channel=hot"))
+            .header("X-Real-IP", "203.0.113.50")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let items = list["items"].as_array().unwrap();
+        assert_eq!(items.len(), 2, "Broken-cover song must be skipped");
+        assert_eq!(
+            items[0]["id"].as_i64().unwrap(),
+            song_weekly_rising.0,
+            "Weekly rising song must rank #1 over older hit"
+        );
+        assert_eq!(items[1]["id"].as_i64().unwrap(), song_old_hit.0);
+
+        // Rotate across banks b, c, d (3 refreshes succeed), then 4th refresh attempts to wrap back
+        // onto bank `a` which is protected by `channel_bank_min_residency_secs=300` -> must refuse!
+        for expected_buf in ["b", "c", "d"] {
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            let r: Value = client
+                .get(format!("{base}/api/vrc/channel/refresh?world=vinyl_lounge&channel=hot"))
+                .header("X-Real-IP", "203.0.113.50")
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_eq!(r["buffer"], expected_buf);
+            assert_eq!(r["refreshed"], true);
+        }
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        let blocked_wrap: Value = client
+            .get(format!("{base}/api/vrc/channel/refresh?world=vinyl_lounge&channel=hot"))
+            .header("X-Real-IP", "203.0.113.50")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(blocked_wrap["buffer"], "d");
+        assert_eq!(blocked_wrap["refreshed"], false);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_vrc_queue_pin_lockout_advance_cooldown_and_slot_cleanup() {
+    let opts = TestOptions {
+        vrc_cfg: Some(VrcCfg {
+            queue_advance_cooldown_secs: 30,
+            ..VrcCfg::default()
+        }),
+        ..Default::default()
+    };
+
+    with_test_environment_with(opts, |mut env| async move {
+        let user = with_new_random_test_user(&mut env).await;
+        let (song1_id, _) = seed_song(&env, user.uid, 1, "mp3", None, false, Some(-7.0)).await;
+        let client = no_redirect_client();
+        let base = env.api.base_url().to_string();
+
+        let alloc: Value = client
+            .get(format!("{base}/api/vrc/queue/alloc?world=vinyl_lounge"))
+            .header("X-Real-IP", "192.0.2.90")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let room = alloc["room"].as_u64().unwrap() as usize;
+        let pin = alloc["pin"].as_str().unwrap().to_string();
+        let bad_pin = if pin == "0000" { "9999" } else { "0000" };
+
+        // Invalid API version in enqueue body is rejected with 400.
+        assert_eq!(
+            client
+                .post(format!("{base}/api/vrc/queue/enqueue"))
+                .header("X-Real-IP", "192.0.2.90")
+                .json(&json!({
+                    "world": "vinyl_lounge",
+                    "v": 9,
+                    "room": room,
+                    "pin": pin,
+                    "song_id": song1_id
+                }))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+
+        // 10 wrong PINs return 403; 11th returns 429 and locks out even the real PIN from that IP.
+        for _ in 0..10 {
+            let r = client
+                .post(format!("{base}/api/vrc/queue/enqueue"))
+                .header("X-Real-IP", "192.0.2.91")
+                .json(&json!({
+                    "world": "vinyl_lounge",
+                    "room": room,
+                    "pin": bad_pin,
+                    "song_id": song1_id
+                }))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r.status(), StatusCode::FORBIDDEN);
+        }
+        assert_eq!(
+            client
+                .post(format!("{base}/api/vrc/queue/enqueue"))
+                .header("X-Real-IP", "192.0.2.91")
+                .json(&json!({
+                    "world": "vinyl_lounge",
+                    "room": room,
+                    "pin": pin,
+                    "song_id": song1_id
+                }))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::TOO_MANY_REQUESTS
+        );
+
+        // Legitimate IP enqueues song 1, then advances past it -> clears now_playing & deletes slot keys.
+        let enq = client
+            .post(format!("{base}/api/vrc/queue/enqueue"))
+            .header("X-Real-IP", "192.0.2.90")
+            .json(&json!({
+                "world": "vinyl_lounge",
+                "room": room,
+                "pin": pin,
+                "song_id": song1_id,
+                "requester_name": "Yaco",
+                "message": "done"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(enq.status(), StatusCode::OK);
+
+        let adv: Value = client
+            .get(format!("{base}/api/vrc/queue/next?world=vinyl_lounge&room={room}&after_seq=1"))
+            .header("X-Real-IP", "192.0.2.90")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(adv["track_seq"], 2);
+        assert!(adv["now_playing"].is_null());
+
+        // Finished slot key was deleted so audio endpoint no longer redirects to stale track.
+        assert_eq!(
+            client
+                .get(format!("{base}/api/vrc/queue/audio?world=vinyl_lounge&room={room}&slot=1"))
+                .header("X-Real-IP", "192.0.2.90")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+
+        // Re-enqueue and immediately try to advance within 30s cooldown -> 429 advance_cooldown.
+        let enq2: Value = client
+            .post(format!("{base}/api/vrc/queue/enqueue"))
+            .header("X-Real-IP", "192.0.2.90")
+            .json(&json!({
+                "world": "vinyl_lounge",
+                "room": room,
+                "pin": pin,
+                "song_id": song1_id
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let seq2 = enq2["track_seq"].as_u64().unwrap();
+        assert_eq!(
+            client
+                .get(format!("{base}/api/vrc/queue/next?world=vinyl_lounge&room={room}&after_seq={seq2}"))
+                .header("X-Real-IP", "192.0.2.90")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::TOO_MANY_REQUESTS
+        );
     })
     .await;
 }

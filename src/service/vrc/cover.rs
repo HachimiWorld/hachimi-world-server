@@ -7,6 +7,8 @@
 //!
 //! @since 261217
 
+use std::time::Duration;
+
 use futures::stream::{self, StreamExt};
 use tracing::warn;
 
@@ -19,6 +21,24 @@ pub const VRC_COVER_CACHE_CONTROL: &str = "no-store";
 pub const METRIC_VRC_COVER_COPY_TOTAL: &str = "vrc_cover_copy_total";
 
 const COVER_COPY_CONCURRENCY: usize = 8;
+const PER_OBJECT_COPY_TIMEOUT_SECS: u64 = 5;
+
+/// Result of attempting to materialize a song's derived JPEG cover into its fixed R2 slot key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CoverCopyStatus {
+    /// Derived JPEG was successfully copied into the fixed slot key.
+    Copied,
+    /// Song has no cover URL configured (`cover_rev` is empty); no image copy needed.
+    NoCover,
+    /// Cover URL could not be safely copied (external/disallowed prefix, R2 error, or timeout).
+    Failed,
+}
+
+impl CoverCopyStatus {
+    pub const fn is_ok(self) -> bool {
+        matches!(self, Self::Copied | Self::NoCover)
+    }
+}
 
 pub fn channel_cover_key(world: VrcWorld, channel: VrcChannel, slot: usize) -> String {
     format!(
@@ -44,15 +64,19 @@ pub fn queue_cover_key(world: VrcWorld, room: usize, slot: usize) -> String {
 
 /// Copies a song's derived JPEG cover (`{primary_key}.jpg`) into its fixed VRChat R2 slot path.
 ///
-/// Fault-isolated: failures are logged and counted via Prometheus metrics so a single missing
-/// legacy cover never aborts a channel refresh or random roll.
+/// Returns [CoverCopyStatus] so callers never flip Redis pointers onto a slot whose cover failed
+/// to materialize (avoiding mismatched new title + stale artwork).
 pub async fn copy_slot_cover(
     file_host: &dyn FileHost,
     world: VrcWorld,
     kind: &'static str,
     cover_url: &str,
     dest_key: &str,
-) {
+) -> CoverCopyStatus {
+    if cover_url.trim().is_empty() {
+        return CoverCopyStatus::NoCover;
+    }
+
     let Some(primary_key) = file_host.key_from_public_url(cover_url) else {
         metrics::counter!(
             METRIC_VRC_COVER_COPY_TOTAL,
@@ -61,7 +85,7 @@ pub async fn copy_slot_cover(
             "outcome" => "skipped_no_key",
         )
         .increment(1);
-        return;
+        return CoverCopyStatus::Failed;
     };
 
     // Defense-in-depth: never copy objects outside `images/cover/` (e.g. secret sitemap prefixes)
@@ -80,20 +104,19 @@ pub async fn copy_slot_cover(
             "outcome" => "skipped_disallowed_prefix",
         )
         .increment(1);
-        return;
+        return CoverCopyStatus::Failed;
     }
 
     let source_key = derived_jpeg_key(&primary_key);
-    match file_host
-        .copy_with_metadata(
-            &source_key,
-            dest_key,
-            VRC_COVER_CONTENT_TYPE,
-            VRC_COVER_CACHE_CONTROL,
-        )
-        .await
-    {
-        Ok(()) => {
+    let copy_fut = file_host.copy_with_metadata(
+        &source_key,
+        dest_key,
+        VRC_COVER_CONTENT_TYPE,
+        VRC_COVER_CACHE_CONTROL,
+    );
+
+    match tokio::time::timeout(Duration::from_secs(PER_OBJECT_COPY_TIMEOUT_SECS), copy_fut).await {
+        Ok(Ok(())) => {
             metrics::counter!(
                 METRIC_VRC_COVER_COPY_TOTAL,
                 "world" => world.as_str(),
@@ -101,8 +124,9 @@ pub async fn copy_slot_cover(
                 "outcome" => "ok",
             )
             .increment(1);
+            CoverCopyStatus::Copied
         }
-        Err(err) => {
+        Ok(Err(err)) => {
             warn!(
                 world = world.as_str(),
                 kind,
@@ -118,23 +142,66 @@ pub async fn copy_slot_cover(
                 "outcome" => "error",
             )
             .increment(1);
+            CoverCopyStatus::Failed
+        }
+        Err(_) => {
+            warn!(
+                world = world.as_str(),
+                kind,
+                source_key = %source_key,
+                dest_key = %dest_key,
+                "Timed out copying derived JPEG cover to VRChat R2 slot"
+            );
+            metrics::counter!(
+                METRIC_VRC_COVER_COPY_TOTAL,
+                "world" => world.as_str(),
+                "kind" => kind,
+                "outcome" => "timeout",
+            )
+            .increment(1);
+            CoverCopyStatus::Failed
         }
     }
 }
 
-/// Materializes a batch of `(cover_url, dest_key)` entries with bounded concurrency before a
-/// Redis bank pointer flip so clients never observe a new `list_rev` pointing at an old image.
+/// Materializes a batch of `(cover_url, dest_key)` entries with bounded concurrency and an overall
+/// deadline (keeping well inside `RedLock`'s 30s TTL). Returns one [CoverCopyStatus] per input
+/// item in original order.
 pub async fn copy_slot_covers_batch(
     file_host: &dyn FileHost,
     world: VrcWorld,
     kind: &'static str,
     items: Vec<(String, String)>,
-) {
-    stream::iter(items)
-        .for_each_concurrent(COVER_COPY_CONCURRENCY, |(cover_url, dest_key)| async move {
-            copy_slot_cover(file_host, world, kind, &cover_url, &dest_key).await;
+    batch_timeout_secs: u64,
+) -> Vec<CoverCopyStatus> {
+    let count = items.len();
+    let batch_fut = stream::iter(items)
+        .map(|(cover_url, dest_key)| async move {
+            copy_slot_cover(file_host, world, kind, &cover_url, &dest_key).await
         })
-        .await;
+        .buffered(COVER_COPY_CONCURRENCY)
+        .collect::<Vec<_>>();
+
+    match tokio::time::timeout(Duration::from_secs(batch_timeout_secs.max(1)), batch_fut).await {
+        Ok(statuses) => statuses,
+        Err(_) => {
+            warn!(
+                world = world.as_str(),
+                kind,
+                count,
+                batch_timeout_secs,
+                "Timed out waiting for VRChat cover copy batch"
+            );
+            metrics::counter!(
+                METRIC_VRC_COVER_COPY_TOTAL,
+                "world" => world.as_str(),
+                "kind" => kind,
+                "outcome" => "timeout",
+            )
+            .increment(count as u64);
+            vec![CoverCopyStatus::Failed; count]
+        }
+    }
 }
 
 #[cfg(test)]
@@ -174,7 +241,7 @@ mod tests {
             .times(1)
             .returning(|_, _, _, _| Box::pin(async { Ok(()) }));
 
-        copy_slot_cover(
+        let status = copy_slot_cover(
             &mock,
             VrcWorld::VinylLounge,
             "random",
@@ -182,38 +249,61 @@ mod tests {
             "vrc/vinyl_lounge/random/slot-3.jpg",
         )
         .await;
+        assert_eq!(status, CoverCopyStatus::Copied);
     }
 
     #[tokio::test]
-    async fn copy_slot_cover_skips_non_hosted_urls_without_copying() {
+    async fn copy_slot_cover_handles_empty_external_disallowed_and_error() {
         let mut mock = MockFileHost::new();
-        mock.expect_key_from_public_url().returning(|_| None);
-        mock.expect_copy_with_metadata().times(0);
+        mock.expect_key_from_public_url().returning(|u| {
+            if u.contains("sitemap") {
+                Some("sitemap/secret-token/index.xml".to_string())
+            } else if u.contains("broken") {
+                Some("images/cover/broken.webp".to_string())
+            } else {
+                None
+            }
+        });
+        mock.expect_copy_with_metadata()
+            .times(1)
+            .returning(|_, _, _, _| Box::pin(async { Err(anyhow::anyhow!("R2 503")) }));
 
-        copy_slot_cover(
-            &mock,
-            VrcWorld::VinylLounge,
-            "channel",
-            "https://external.example.com/pic.jpg",
-            "vrc/vinyl_lounge/channel/hot/slot-0.jpg",
-        )
-        .await;
-    }
-
-    #[tokio::test]
-    async fn copy_slot_cover_refuses_keys_outside_images_cover_prefix() {
-        let mut mock = MockFileHost::new();
-        mock.expect_key_from_public_url()
-            .returning(|_| Some("sitemap/secret-token/index.xml".to_string()));
-        mock.expect_copy_with_metadata().times(0);
-
-        copy_slot_cover(
-            &mock,
-            VrcWorld::VinylLounge,
-            "channel",
-            "https://storage.hachimi.world/sitemap/secret-token/index.xml",
-            "vrc/vinyl_lounge/channel/hot/slot-0.jpg",
-        )
-        .await;
+        assert_eq!(
+            copy_slot_cover(&mock, VrcWorld::VinylLounge, "channel", "  ", "dst").await,
+            CoverCopyStatus::NoCover
+        );
+        assert_eq!(
+            copy_slot_cover(
+                &mock,
+                VrcWorld::VinylLounge,
+                "channel",
+                "https://external.example.com/pic.jpg",
+                "dst"
+            )
+            .await,
+            CoverCopyStatus::Failed
+        );
+        assert_eq!(
+            copy_slot_cover(
+                &mock,
+                VrcWorld::VinylLounge,
+                "channel",
+                "https://storage.hachimi.world/sitemap/secret-token/index.xml",
+                "dst"
+            )
+            .await,
+            CoverCopyStatus::Failed
+        );
+        assert_eq!(
+            copy_slot_cover(
+                &mock,
+                VrcWorld::VinylLounge,
+                "channel",
+                "https://storage.hachimi.world/images/cover/broken.webp",
+                "dst"
+            )
+            .await,
+            CoverCopyStatus::Failed
+        );
     }
 }

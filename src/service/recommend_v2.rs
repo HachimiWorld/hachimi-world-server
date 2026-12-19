@@ -294,8 +294,10 @@ async fn get_from_db_hot_weekly(redis: &ConnectionManager, pool: &Pool<Postgres>
     "#, time_ago, limit).fetch_all(pool).await?;
     
     let song_ids = &result.iter().map(|x| x.song_id).collect::<Vec<_>>();
-    let songs = song::get_public_detail_with_cache(redis.clone(), pool, song_ids).await?
-        .into_iter().map(|(_, v)| v)
+    let songs_map = song::get_public_detail_with_cache(redis.clone(), pool, song_ids).await?;
+    let songs = song_ids
+        .iter()
+        .filter_map(|id| songs_map.get(id).cloned())
         .collect();
     Ok(songs)
 }
