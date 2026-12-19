@@ -129,9 +129,9 @@ pub async fn record_vrc_play_now(
     source: VrchatPlaySource,
     cooldown_secs: u64,
 ) {
-    let (actor, subject) = match util::convert_ip_to_anonymous_uid(ip) {
-        Ok(anon_uid) => (PlayActor::Anonymous(anon_uid), anon_uid.to_string()),
-        Err(_) => (PlayActor::None, "unknown".to_string()),
+    let (actor, subject, valid_ip) = match util::convert_ip_to_anonymous_uid(ip) {
+        Ok(anon_uid) => (PlayActor::Anonymous(anon_uid), anon_uid.to_string(), true),
+        Err(_) => (PlayActor::None, "unknown".to_string(), false),
     };
 
     let cooldown = PlayCooldown::scoped(
@@ -173,6 +173,10 @@ pub async fn record_vrc_play_now(
     }
 
     // Track VRChat DAU in its own per-world HyperLogLog so App `dau_anonymous` is never polluted.
+    // Skip malformed IP strings so invalid headers cannot inflate HLL cardinality.
+    if !valid_ip {
+        return;
+    }
     let dau_key = format!(
         "dau_vrchat:hll:{}:{}",
         source.world.as_str(),

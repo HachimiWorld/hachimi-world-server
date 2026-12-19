@@ -17,12 +17,12 @@ use serde::{Deserialize, Serialize};
 use tracing::warn;
 
 use crate::db::song::{ISongDao, SongDao, SongId};
+use crate::service::recommend_v2;
 use crate::service::song::{self, PublicSongDetail};
 use crate::service::vrc::{
-    bank_label, cover, is_eligible_song, song_to_stored_slot, StoredSlot, VrcChannel, VrcError,
-    VrcTrackItem, VrcWorld,
+    bank_label, cover, get_eligible_catalog_ids, is_eligible_song, song_to_stored_slot, StoredSlot,
+    VrcChannel, VrcError, VrcTrackItem, VrcWorld,
 };
-use crate::service::recommend_v2;
 use crate::web::state::AppState;
 
 const CHANNEL_STATE_TTL_SECS: u64 = 24 * 3600;
@@ -33,6 +33,10 @@ struct ChannelMeta {
     list_rev: u64,
     updated_at: DateTime<Utc>,
     last_refresh_epoch: i64,
+    /// Per-bank population timestamps so the 4-bank ring buffer cannot wrap around and overwrite
+    /// a bank that rooms are still actively playing within `channel_bank_min_residency_secs`.
+    #[serde(default)]
+    bank_populated_at: [i64; 4],
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -246,45 +250,111 @@ async fn populate_or_refresh(
     let now = Utc::now();
     let now_epoch = now.timestamp();
 
+    let next_bank = match existing_meta {
+        Some(ref meta) => (meta.active_bank + 1) % world.channel_banks(),
+        None => 0,
+    };
+
     if let Some(ref meta) = existing_meta {
         if !force_rotate {
             if let Some(slots) = read_bank(state, world, channel, meta.active_bank).await? {
                 return Ok(build_list_resp(world, channel, meta, &slots, false));
             }
-        } else if now_epoch - meta.last_refresh_epoch
-            < state.vrc.cfg.channel_refresh_cooldown_secs
-        {
-            if let Some(slots) = read_bank(state, world, channel, meta.active_bank).await? {
-                return Ok(build_list_resp(world, channel, meta, &slots, false));
+        } else {
+            let within_refresh_cd =
+                now_epoch - meta.last_refresh_epoch < state.vrc.cfg.channel_refresh_cooldown_secs;
+            let next_bank_ts = meta.bank_populated_at.get(next_bank).copied().unwrap_or(0);
+            let target_bank_protected = next_bank_ts > 0
+                && now_epoch - next_bank_ts < state.vrc.cfg.channel_bank_min_residency_secs;
+            if within_refresh_cd || target_bank_protected {
+                if let Some(slots) = read_bank(state, world, channel, meta.active_bank).await? {
+                    return Ok(build_list_resp(world, channel, meta, &slots, false));
+                }
             }
         }
     }
 
-    let songs = fetch_eligible_songs_for_channel(state, world, channel).await?;
-    if songs.is_empty() {
+    let candidates = fetch_eligible_songs_for_channel(state, world, channel).await?;
+    if candidates.is_empty() {
         return Err(VrcError::EmptyCatalog);
     }
 
-    let next_bank = match existing_meta {
-        Some(ref meta) => (meta.active_bank + 1) % world.channel_banks(),
-        None => 0,
-    };
-    let next_rev = existing_meta.as_ref().map_or(1, |m| m.list_rev + 1);
-    let offset = next_bank * world.wall_size();
+    let wall_size = world.wall_size();
+    let offset = next_bank * wall_size;
+    let primary_len = candidates.len().min(wall_size);
+    let mut selected: Vec<PublicSongDetail> = candidates[..primary_len].to_vec();
+    let mut spares: std::collections::VecDeque<PublicSongDetail> =
+        candidates[primary_len..].iter().cloned().collect();
 
-    let mut stored_slots = Vec::with_capacity(songs.len());
-    let mut cover_jobs = Vec::with_capacity(songs.len());
-    for (wall_index, song) in songs.iter().enumerate() {
+    // Write ordering (DDIA): materialize R2 covers *before* updating Redis pointers.
+    // Check per-slot copy status; if any song's cover copy fails, swap in a spare candidate or
+    // drop that entry so clients never see a new song title paired with a stale cover image.
+    let initial_jobs: Vec<(String, String)> = selected
+        .iter()
+        .enumerate()
+        .map(|(wall_index, song)| {
+            (
+                song.cover_url.clone(),
+                cover::channel_cover_key(world, channel, offset + wall_index),
+            )
+        })
+        .collect();
+    let statuses = cover::copy_slot_covers_batch(
+        state.file_host.as_ref(),
+        world,
+        "channel",
+        initial_jobs,
+        state.vrc.cfg.cover_copy_batch_timeout_secs,
+    )
+    .await;
+
+    let mut stored_slots = Vec::with_capacity(selected.len());
+    for (wall_index, (song, status)) in selected.drain(..).zip(statuses).enumerate() {
         let flat_slot = offset + wall_index;
-        let stored = song_to_stored_slot(song, flat_slot, Some(wall_index), now_epoch);
+        if status.is_ok() {
+            stored_slots.push(song_to_stored_slot(&song, flat_slot, Some(wall_index), now_epoch));
+            continue;
+        }
+        // Try spare candidates to fill this wall position with a verified cover.
         let dest_key = cover::channel_cover_key(world, channel, flat_slot);
-        cover_jobs.push((stored.cover_url.clone(), dest_key));
-        stored_slots.push(stored);
+        while let Some(spare) = spares.pop_front() {
+            let spare_status = cover::copy_slot_cover(
+                state.file_host.as_ref(),
+                world,
+                "channel",
+                &spare.cover_url,
+                &dest_key,
+            )
+            .await;
+            if spare_status.is_ok() {
+                stored_slots.push(song_to_stored_slot(
+                    &spare,
+                    flat_slot,
+                    Some(wall_index),
+                    now_epoch,
+                ));
+                break;
+            }
+        }
     }
 
-    // Write ordering (DDIA): materialize R2 covers *before* updating Redis pointers so no client
-    // sees the new `list_rev` while its fixed cover key still serves the previous song's artwork.
-    cover::copy_slot_covers_batch(state.file_host.as_ref(), world, "channel", cover_jobs).await;
+    if stored_slots.is_empty() {
+        // Never flip `active_bank` onto a bank with zero verified covers.
+        if let Some(ref meta) = existing_meta {
+            if let Some(slots) = read_bank(state, world, channel, meta.active_bank).await? {
+                return Ok(build_list_resp(world, channel, meta, &slots, false));
+            }
+        }
+        return Err(VrcError::EmptyCatalog);
+    }
+
+    let next_rev = existing_meta.as_ref().map_or(1, |m| m.list_rev + 1);
+    let mut bank_populated_at = existing_meta
+        .as_ref()
+        .map_or([0; 4], |m| m.bank_populated_at);
+    if let Some(ts) = bank_populated_at.get_mut(next_bank) {
+        *ts = now_epoch;
+    }
 
     let mut redis = state.redis_conn.clone();
     let bank_json = serde_json::to_string(&stored_slots).map_err(anyhow::Error::from)?;
@@ -314,6 +384,7 @@ async fn populate_or_refresh(
         list_rev: next_rev,
         updated_at: now,
         last_refresh_epoch: now_epoch,
+        bank_populated_at,
     };
     let meta_json = serde_json::to_string(&new_meta).map_err(anyhow::Error::from)?;
     let _: () = redis
@@ -394,13 +465,15 @@ async fn fetch_eligible_songs_for_channel(
     channel: VrcChannel,
 ) -> Result<Vec<PublicSongDetail>, VrcError> {
     let mp3_only = state.vrc.cfg.mp3_only;
-    let limit = world.wall_size();
-    let mut picked: Vec<PublicSongDetail> = Vec::with_capacity(limit);
-    let mut seen: HashSet<SongId> = HashSet::with_capacity(limit * 2);
+    // Fetch a few spare candidates beyond `wall_size` so cover-copy failures can swap cleanly.
+    let target_candidates = world.wall_size() + 8;
+    let mut picked: Vec<PublicSongDetail> = Vec::with_capacity(target_candidates);
+    let mut seen: HashSet<SongId> = HashSet::with_capacity(target_candidates * 2);
 
     match channel {
         VrcChannel::Hot => {
-            let mut hot = recommend_v2::get_hot_songs(&state.redis_conn, &state.sql_pool, 7, 50)
+            // Preserves true 7-day weekly ranking returned by `recommend_v2::get_hot_songs`.
+            let hot = recommend_v2::get_hot_songs(&state.redis_conn, &state.sql_pool, 7, 50)
                 .await
                 .map_err(VrcError::Internal)?;
             let hot_ids: Vec<SongId> = hot.iter().map(|s| s.id).collect();
@@ -411,62 +484,47 @@ async fn fetch_eligible_songs_for_channel(
                 .filter(|s| !s.is_private && !s.is_hidden)
                 .map(|s| s.id)
                 .collect();
-            // `get_hot_songs` returns HashMap iteration order; sort deterministically by plays.
-            hot.sort_by(|a, b| {
-                b.play_count
-                    .cmp(&a.play_count)
-                    .then_with(|| b.like_count.cmp(&a.like_count))
-                    .then_with(|| b.id.0.cmp(&a.id.0))
-            });
             for song in hot {
                 if public_ids.contains(&song.id)
                     && is_eligible_song(&song, mp3_only)
                     && seen.insert(song.id)
                 {
                     picked.push(song);
-                    if picked.len() >= limit {
+                    if picked.len() >= target_candidates {
                         return Ok(picked);
                     }
                 }
             }
-            // Supplement with recent public songs if weekly hot plays haven't filled all 20 slots.
-            supplement_with_recent(state, mp3_only, limit, &mut picked, &mut seen).await?;
+            // Supplement with recent public songs if weekly hot plays haven't filled the wall.
+            supplement_with_recent(state, mp3_only, target_candidates, &mut picked, &mut seen)
+                .await?;
         }
         VrcChannel::Recommend => {
-            let random_ids = SongDao::list_random(&state.sql_pool, 64)
-                .await
-                .map_err(anyhow::Error::from)?;
-            let public_ids: Vec<SongId> = SongDao::list_by_ids(&state.sql_pool, &random_ids)
-                .await
-                .map_err(anyhow::Error::from)?
-                .into_iter()
-                .filter(|s| !s.is_private && !s.is_hidden)
-                .map(|s| s.id)
-                .collect();
+            // True uniform random sampling from the cached public-eligible catalog ID pool.
+            let mut catalog_ids = get_eligible_catalog_ids(state).await?;
+            catalog_ids.shuffle(&mut rand::rng());
+            let sample_ids: Vec<SongId> = catalog_ids.into_iter().take(target_candidates).collect();
             let details = song::get_public_detail_with_cache(
                 state.redis_conn.clone(),
                 &state.sql_pool,
-                &public_ids,
+                &sample_ids,
             )
             .await
             .map_err(VrcError::Internal)?;
-            let mut candidates: Vec<PublicSongDetail> = details
-                .into_values()
-                .filter(|s| is_eligible_song(s, mp3_only))
-                .collect();
-            candidates.shuffle(&mut rand::rng());
-            for song in candidates {
-                if seen.insert(song.id) {
-                    picked.push(song);
-                    if picked.len() >= limit {
-                        return Ok(picked);
+            for id in sample_ids {
+                if let Some(song) = details.get(&id) {
+                    if is_eligible_song(song, mp3_only) && seen.insert(song.id) {
+                        picked.push(song.clone());
+                        if picked.len() >= target_candidates {
+                            return Ok(picked);
+                        }
                     }
                 }
             }
-            supplement_with_recent_shuffled(state, mp3_only, limit, &mut picked, &mut seen).await?;
         }
         VrcChannel::Recent => {
-            supplement_with_recent(state, mp3_only, limit, &mut picked, &mut seen).await?;
+            supplement_with_recent(state, mp3_only, target_candidates, &mut picked, &mut seen)
+                .await?;
         }
     }
 
@@ -503,31 +561,6 @@ async fn supplement_with_recent(
                 if picked.len() >= limit {
                     break;
                 }
-            }
-        }
-    }
-    Ok(())
-}
-
-async fn supplement_with_recent_shuffled(
-    state: &AppState,
-    mp3_only: bool,
-    limit: usize,
-    picked: &mut Vec<PublicSongDetail>,
-    seen: &mut HashSet<SongId>,
-) -> Result<(), VrcError> {
-    if picked.len() >= limit {
-        return Ok(());
-    }
-    let mut extras = Vec::new();
-    let mut local_seen = seen.clone();
-    supplement_with_recent(state, mp3_only, limit * 2, &mut extras, &mut local_seen).await?;
-    extras.shuffle(&mut rand::rng());
-    for song in extras {
-        if seen.insert(song.id) {
-            picked.push(song);
-            if picked.len() >= limit {
-                break;
             }
         }
     }

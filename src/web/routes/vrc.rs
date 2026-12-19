@@ -12,7 +12,7 @@
 
 use axum::extract::{DefaultBodyLimit, Query, State};
 use axum::http::header::{CACHE_CONTROL, LOCATION};
-use axum::http::{HeaderValue, Method, StatusCode};
+use axum::http::{HeaderName, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -126,6 +126,8 @@ fn record_http_metric(world: Option<VrcWorld>, endpoint: &'static str, status: S
     .increment(1);
 }
 
+const X_ROBOTS_TAG: HeaderName = HeaderName::from_static("x-robots-tag");
+
 fn json_response<T: serde::Serialize>(
     world: VrcWorld,
     endpoint: &'static str,
@@ -136,6 +138,20 @@ fn json_response<T: serde::Serialize>(
     resp.headers_mut()
         .insert(CACHE_CONTROL, HeaderValue::from_static(cache_control));
     record_http_metric(Some(world), endpoint, StatusCode::OK);
+    resp
+}
+
+/// Same as [json_response] but also attaches `X-Robots-Tag: noindex, nofollow` for side-effecting
+/// `GET` endpoints (required by VRChat `VRCStringDownloader`) to discourage crawlers from
+/// triggering refreshes, random rolls, or room allocations.
+fn mutating_get_json_response<T: serde::Serialize>(
+    world: VrcWorld,
+    endpoint: &'static str,
+    payload: T,
+) -> Response {
+    let mut resp = json_response(world, endpoint, "no-store", payload);
+    resp.headers_mut()
+        .insert(X_ROBOTS_TAG, HeaderValue::from_static("noindex, nofollow"));
     resp
 }
 
@@ -294,7 +310,7 @@ async fn refresh_channel(
         Err(e) => return error_response(Some(world), EP, e),
     };
     match channel::refresh_channel(&state, world, ch).await {
-        Ok(resp) => json_response(world, EP, "no-store", resp),
+        Ok(resp) => mutating_get_json_response(world, EP, resp),
         Err(e) => error_response(Some(world), EP, e),
     }
 }
@@ -350,7 +366,7 @@ async fn get_random_next(
         Err((w, e)) => return error_response(w, EP, e),
     };
     match random::next_random(&state, world, q.slot).await {
-        Ok(resp) => json_response(world, EP, "no-store", resp),
+        Ok(resp) => mutating_get_json_response(world, EP, resp),
         Err(e) => error_response(Some(world), EP, e),
     }
 }
@@ -402,7 +418,7 @@ async fn alloc_queue_room(
         Err((w, e)) => return error_response(w, EP, e),
     };
     match queue::alloc_room(&state, world, &ip.0).await {
-        Ok(resp) => json_response(world, EP, "no-store", resp),
+        Ok(resp) => mutating_get_json_response(world, EP, resp),
         Err(e) => error_response(Some(world), EP, e),
     }
 }
@@ -432,7 +448,7 @@ async fn advance_queue_room(
         Err((w, e)) => return error_response(w, EP, e),
     };
     match queue::advance_room(&state, world, q.room, q.after_seq).await {
-        Ok(resp) => json_response(world, EP, "no-store", resp),
+        Ok(resp) => mutating_get_json_response(world, EP, resp),
         Err(e) => error_response(Some(world), EP, e),
     }
 }
@@ -443,9 +459,9 @@ async fn enqueue_queue_song(
     Json(req): Json<EnqueueSongReq>,
 ) -> Response {
     const EP: &str = "queue.enqueue";
-    let world = match VrcWorld::parse(req.world.as_deref()) {
+    let world = match parse_world_and_version(req.world.as_deref(), req.v) {
         Ok(w) => w,
-        Err(e) => return error_response(None, EP, e),
+        Err((w, e)) => return error_response(w, EP, e),
     };
     match queue::enqueue_song(&state, world, &ip.0, req).await {
         Ok(resp) => json_response(world, EP, "no-store", resp),
