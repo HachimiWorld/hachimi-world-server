@@ -378,3 +378,66 @@ async fn test_login_consumes_captcha_once_and_reset_preserves_otp_on_bad_captcha
     .await;
 }
 
+#[tokio::test]
+async fn test_refresh_token_updates_device_info_in_place() {
+    with_test_environment(|mut env| async move {
+        let user = with_new_random_test_user(&mut env).await;
+
+        // Upgrading a client from a legacy label (e.g. "Desktop Client") to a real device model
+        // must succeed and update the stored device label in place.
+        let refreshed: TokenPair = env
+            .api
+            .post(
+                "/auth/refresh_token",
+                &RefreshTokenReq {
+                    refresh_token: user.token.refresh_token.clone(),
+                    device_info: "  Xiaomi 14  ".to_string(),
+                },
+            )
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+        assert!(!refreshed.access_token.is_empty());
+
+        env.api.set_token(refreshed.access_token.clone());
+        let devices: DeviceListResp = env
+            .api
+            .get("/auth/device/list")
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+        assert_eq!(1, devices.devices.len());
+        assert_eq!(Some("Xiaomi 14"), devices.devices[0].device_info.as_deref());
+
+        // Blank device_info preserves the existing stored label.
+        let refreshed_blank: TokenPair = env
+            .api
+            .post(
+                "/auth/refresh_token",
+                &RefreshTokenReq {
+                    refresh_token: refreshed.refresh_token.clone(),
+                    device_info: "   ".to_string(),
+                },
+            )
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+        env.api.set_token(refreshed_blank.access_token);
+        let devices_after_blank: DeviceListResp = env
+            .api
+            .get("/auth/device/list")
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+        assert_eq!(
+            Some("Xiaomi 14"),
+            devices_after_blank.devices[0].device_info.as_deref()
+        );
+    })
+    .await;
+}
+
