@@ -75,7 +75,7 @@ pub fn account_cfg(config: &Config) -> anyhow::Result<AccountCfg> {
 
 pub fn is_valid_email(email: &str) -> bool {
     static PATTERN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"^[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+$").unwrap()
+        regex::Regex::new(r"^[a-zA-Z0-9_.%+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+$").unwrap()
     });
     PATTERN.is_match(email)
 }

@@ -1,10 +1,13 @@
+use crate::service::approval_celebration;
 use lettre::message::header::{ContentTransferEncoding, ContentType};
 use lettre::message::{Mailbox, MultiPart, SinglePart};
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::{SmtpTransport, Transport};
-use crate::service::approval_celebration;
 use serde::{Deserialize, Serialize};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+pub const METRIC_AUTH_EMAIL_SEND_DURATION: &str = "auth_email_send_duration_seconds";
+pub const AUTH_EMAIL_DURATION_BUCKETS: &[f64] = &[0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EmailConfig {
@@ -21,13 +24,69 @@ const EMAIL_PLAIN_TEMPLATE: &str = include_str!("templates/code_mail_template_zh
 const EMAIL_NOTIFICATION_TEMPLATE: &str = include_str!("templates/general_notification_zh.html");
 const SMTP_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Formats the verification-code subject with the 6-digit code placed first so mobile lock-screen
+/// banners and desktop notifications display the code without opening the mail client.
+/// @since 261217
+pub fn verification_code_subject(code: &str) -> String {
+    format!("{code} 是你的基米天堂验证码")
+}
+
+/// Maps an email address into a closed, low-cardinality provider bucket safe for Prometheus labels.
+/// @since 261217
+pub fn classify_email_provider(email: &str) -> &'static str {
+    let Some((_, raw_domain)) = email.trim().rsplit_once('@') else {
+        return "other";
+    };
+    match raw_domain.to_ascii_lowercase().as_str() {
+        "qq.com" | "vip.qq.com" | "foxmail.com" => "qq",
+        "163.com" | "vip.163.com" => "163",
+        "126.com" | "yeah.net" => "126",
+        "gmail.com" | "googlemail.com" => "gmail",
+        "outlook.com" | "hotmail.com" | "live.com" | "msn.com" => "outlook",
+        "icloud.com" | "me.com" | "mac.com" => "icloud",
+        _ => "other",
+    }
+}
+
 pub async fn send_verification_code(
     cfg: &EmailConfig,
     to: &str,
     code: &str,
 ) -> anyhow::Result<()> {
-    if cfg.disabled { return Ok(()) }
+    let start = Instant::now();
+    let provider_bucket = classify_email_provider(to);
 
+    if cfg.disabled {
+        metrics::histogram!(
+            METRIC_AUTH_EMAIL_SEND_DURATION,
+            "provider_bucket" => provider_bucket,
+            "outcome" => "ok",
+        )
+        .record(start.elapsed().as_secs_f64());
+        return Ok(());
+    }
+
+    let cfg_cloned = cfg.clone();
+    let to_owned = to.trim().to_string();
+    let code_owned = code.to_string();
+
+    let send_res = tokio::task::spawn_blocking(move || {
+        send_verification_code_blocking(&cfg_cloned, &to_owned, &code_owned)
+    })
+    .await?;
+
+    let outcome = if send_res.is_ok() { "ok" } else { "error" };
+    metrics::histogram!(
+        METRIC_AUTH_EMAIL_SEND_DURATION,
+        "provider_bucket" => provider_bucket,
+        "outcome" => outcome,
+    )
+    .record(start.elapsed().as_secs_f64());
+
+    send_res
+}
+
+fn send_verification_code_blocking(cfg: &EmailConfig, to: &str, code: &str) -> anyhow::Result<()> {
     let html_content = EMAIL_TEMPLATE.replace("{{VERIFICATION_CODE}}", code);
     let plain_content = EMAIL_PLAIN_TEMPLATE.replace("{{VERIFICATION_CODE}}", code);
 
@@ -37,20 +96,23 @@ pub async fn send_verification_code(
             cfg.no_reply_email.parse()?,
         ))
         .to(Mailbox::new(None, to.parse()?))
-        .subject("请查收你的邮箱验证码")
-        .multipart(MultiPart::alternative()
-            .singlepart(SinglePart::plain(plain_content))
-            .singlepart(SinglePart::builder()
-                .header(ContentType::TEXT_HTML)
-                .header(ContentTransferEncoding::Base64)
-                .body(html_content)
-            )
+        .subject(verification_code_subject(code))
+        .multipart(
+            MultiPart::alternative()
+                .singlepart(SinglePart::plain(plain_content))
+                .singlepart(
+                    SinglePart::builder()
+                        .header(ContentType::TEXT_HTML)
+                        .header(ContentTransferEncoding::Base64)
+                        .body(html_content),
+                ),
         )?;
 
     let creds = Credentials::new(cfg.username.clone(), cfg.password.clone());
 
     let mailer = SmtpTransport::relay(cfg.host.as_str())?
         .credentials(creds)
+        .timeout(Some(SMTP_TIMEOUT))
         .build();
     mailer.send(&email_msg)?;
     Ok(())
@@ -158,11 +220,33 @@ pub fn review_modify_rejected_email(
     }
 }
 
-
 #[cfg(test)]
 mod tests {
-    use crate::service::mailer::{review_approved_email, review_rejected_email, send_notification_blocking, send_verification_code, EmailConfig};
+    use crate::service::mailer::{
+        classify_email_provider, review_approved_email, review_rejected_email,
+        send_notification_blocking, send_verification_code, verification_code_subject, EmailConfig,
+    };
     use std::fs;
+
+    #[test]
+    fn puts_verification_code_at_front_of_subject() {
+        let subject = verification_code_subject("482910");
+        assert!(subject.starts_with("482910 "));
+        assert!(subject.contains("基米天堂"));
+    }
+
+    #[test]
+    fn buckets_email_providers_with_closed_cardinality() {
+        assert_eq!(classify_email_provider("12345@QQ.com"), "qq");
+        assert_eq!(classify_email_provider("a@foxmail.com"), "qq");
+        assert_eq!(classify_email_provider("a@163.com"), "163");
+        assert_eq!(classify_email_provider("a@126.com"), "126");
+        assert_eq!(classify_email_provider("a@gmail.com"), "gmail");
+        assert_eq!(classify_email_provider("a@outlook.com"), "outlook");
+        assert_eq!(classify_email_provider("a@icloud.com"), "icloud");
+        assert_eq!(classify_email_provider("a@custom-domain.org"), "other");
+        assert_eq!(classify_email_provider("not-an-email"), "other");
+    }
 
     #[ignore]
     #[tokio::test]
