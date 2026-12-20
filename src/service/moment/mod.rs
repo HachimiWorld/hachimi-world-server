@@ -16,7 +16,7 @@ use crate::db::comment::CommentDao;
 use crate::db::content_check::ContentCheckDao;
 use crate::db::content_review::ContentReviewDao;
 use crate::db::moment::{Moment, MomentDao, MomentId, MomentLikeDao};
-use crate::db::user::{IUserDao, UserDao, UserId};
+use crate::db::user::{UserDao, UserId};
 use crate::db::CrudDao;
 use crate::service::content_check::{self, ContentChecker, Verdict};
 use crate::service::content_review::{self, ReviewItem};
@@ -126,6 +126,8 @@ pub struct MomentUser {
     pub uid: UserId,
     pub username: String,
     pub avatar_url: Option<String>,
+    /// @since 261218
+    pub is_creator: bool,
 }
 
 /// @since 261106
@@ -679,14 +681,12 @@ pub(crate) async fn hydrate(state: &AppState, moments: Vec<Moment>, viewer_uid: 
     let pool = &state.sql_pool;
     let ids: Vec<MomentId> = moments.iter().map(|x| x.id).collect();
     let parsed_mentions: Vec<Vec<StoredMention>> = moments.iter().map(|x| mention::parse_stored(&x.mentions)).collect();
-    let mut user_ids: Vec<UserId> = moments.iter().map(|x| x.user_id)
+    let user_ids: Vec<UserId> = moments.iter().map(|x| x.user_id)
         .chain(parsed_mentions.iter().flat_map(|list| list.iter().map(|m| m.uid)))
         .collect();
-    user_ids.sort();
-    user_ids.dedup();
-    let users: HashMap<UserId, MomentUser> = UserDao::list_by_ids(pool, &user_ids).await?
+    let users: HashMap<UserId, MomentUser> = crate::service::user::load_user_summaries(pool, &user_ids).await?
         .into_iter()
-        .map(|x| (x.id, MomentUser { uid: x.id, username: x.username, avatar_url: x.avatar_url }))
+        .map(|(uid, u)| (uid, MomentUser { uid: u.uid, username: u.username, avatar_url: u.avatar_url, is_creator: u.is_creator }))
         .collect();
     let usernames: HashMap<UserId, String> = users.iter()
         .map(|(&uid, u)| (uid, u.username.clone()))
@@ -714,6 +714,7 @@ pub(crate) async fn hydrate(state: &AppState, moments: Vec<Moment>, viewer_uid: 
             uid: x.user_id,
             username: "Unknown User".to_string(),
             avatar_url: None,
+            is_creator: false,
         }),
         content: x.content,
         mentions: mention::hydrate_with_usernames(spans, &usernames),

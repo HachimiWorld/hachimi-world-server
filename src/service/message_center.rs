@@ -7,7 +7,7 @@ use crate::db::follow::FollowDao;
 use crate::db::message_read_mark::{MessageReadMark, MessageReadMarkDao};
 use crate::db::received_like::ReceivedLikeDao;
 use crate::db::song::{ISongDao, Song, SongDao, SongId};
-use crate::db::user::{IUserDao, UserDao, UserId};
+use crate::db::user::UserId;
 use crate::service::comment;
 use crate::service::mention;
 use crate::service::notification;
@@ -125,6 +125,8 @@ pub struct Liker {
     pub uid: UserId,
     pub username: String,
     pub avatar_url: Option<String>,
+    /// @since 261218
+    pub is_creator: bool,
 }
 
 /// The likes one song received from others.
@@ -161,9 +163,9 @@ pub async fn received_likes(
         .collect();
     let latest = ReceivedLikeDao::list_latest_by_songs(pool, &song_ids, LATEST_LIKERS).await?;
     let user_ids: Vec<UserId> = latest.iter().map(|x| x.user_id).collect();
-    let users: HashMap<UserId, Liker> = UserDao::list_by_ids(pool, &user_ids).await?
+    let users: HashMap<UserId, Liker> = crate::service::user::load_user_summaries(pool, &user_ids).await?
         .into_iter()
-        .map(|x| (x.id, Liker { uid: x.id, username: x.username, avatar_url: x.avatar_url }))
+        .map(|(uid, u)| (uid, Liker { uid: u.uid, username: u.username, avatar_url: u.avatar_url, is_creator: u.is_creator }))
         .collect();
     let mut likers: HashMap<SongId, Vec<Liker>> = HashMap::new();
     for like in latest {

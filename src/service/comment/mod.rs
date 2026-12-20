@@ -14,7 +14,7 @@
 use crate::db::comment::{Comment, CommentDao, CommentId, CommentLikeDao};
 use crate::db::content_check::ContentCheckDao;
 use crate::db::content_review::ContentReviewDao;
-use crate::db::user::{IUserDao, UserDao, UserId};
+use crate::db::user::{UserDao, UserId};
 use crate::db::CrudDao;
 use crate::service::content_check::{ContentChecker, Verdict};
 use crate::service::content_review;
@@ -157,6 +157,8 @@ pub struct CommentUser {
     pub uid: UserId,
     pub username: String,
     pub avatar_url: Option<String>,
+    /// @since 261218
+    pub is_creator: bool,
 }
 
 /// A comment as shown to one viewer.
@@ -210,15 +212,13 @@ pub(crate) async fn hydrate(pool: &PgPool, comments: Vec<Comment>, viewer_uid: O
     let parsed_mentions: Vec<Vec<StoredMention>> = comments.iter()
         .map(|x| if x.is_visible() { mention::parse_stored(&x.mentions) } else { vec![] })
         .collect();
-    let mut user_ids: Vec<UserId> = comments.iter().map(|x| x.user_id)
+    let user_ids: Vec<UserId> = comments.iter().map(|x| x.user_id)
         .chain(reply_to_uids.values().copied())
         .chain(parsed_mentions.iter().flat_map(|list| list.iter().map(|m| m.uid)))
         .collect();
-    user_ids.sort();
-    user_ids.dedup();
-    let users: HashMap<UserId, CommentUser> = UserDao::list_by_ids(pool, &user_ids).await?
+    let users: HashMap<UserId, CommentUser> = crate::service::user::load_user_summaries(pool, &user_ids).await?
         .into_iter()
-        .map(|x| (x.id, CommentUser { uid: x.id, username: x.username, avatar_url: x.avatar_url }))
+        .map(|(uid, u)| (uid, CommentUser { uid: u.uid, username: u.username, avatar_url: u.avatar_url, is_creator: u.is_creator }))
         .collect();
     let usernames: HashMap<UserId, String> = users.iter()
         .map(|(&uid, u)| (uid, u.username.clone()))
