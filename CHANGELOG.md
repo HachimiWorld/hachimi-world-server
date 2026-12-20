@@ -4,6 +4,7 @@
 
 ### New
 
+- Added `is_creator` (`bool`, `@since 261218`) to `PublicUserProfile`, `CommentUser`, `MomentUser`, `MentionActor`, and `message_center::Liker`, true iff the user is not banned and currently has `creators.public_song_count > 0` (hydrated live in parallel without caching creator status in `user_profile:uid=*`)
 - Embedded & auto-return CAPTCHA support (`/auth/captcha/*`)
   - `/auth/captcha/generate` (GET): now also returns `site_key` and `already_passed` (`@since 261217`) so Web clients can embed Turnstile inline and mock environments can skip redundant challenge dialogs
   - `/auth/captcha/status` (GET, `@since 261217`): polls `captcha_key` lifecycle status (`pending` | `passed` | `failed` | `expired`) for Desktop / external-browser fallback flows

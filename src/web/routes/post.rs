@@ -79,6 +79,7 @@ pub async fn page(
                     following_count: 0,
                     is_following: None,
                     is_followed_by: None,
+                    is_creator: false,
                 }).clone(),
             title: p.title,
             content: "".to_string(),
@@ -117,6 +118,7 @@ pub async fn detail(
                 following_count: 0,
                 is_following: None,
                 is_followed_by: None,
+                is_creator: false,
             });
         let item = PostItem {
             id: p.id,
