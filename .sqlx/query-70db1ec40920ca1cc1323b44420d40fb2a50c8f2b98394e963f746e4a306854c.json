@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            SELECT\n                (create_time AT TIME ZONE $4)::date AS \"stat_date!\",\n                song_id AS \"song_id: SongId\",\n                COALESCE(NULLIF(btrim(source_type), ''), $5) AS \"source_type!\",\n                COUNT(*) AS \"play_count!\"\n            FROM song_plays\n            WHERE song_id = ANY($1)\n              AND ($2::timestamptz IS NULL OR create_time >= $2)\n              AND (cardinality($3::date[]) = 0 OR NOT ((create_time AT TIME ZONE $4)::date = ANY($3::date[])))\n            GROUP BY (create_time AT TIME ZONE $4)::date, song_id, COALESCE(NULLIF(btrim(source_type), ''), $5)\n            ORDER BY 1 ASC, 2 ASC, 3 ASC\n            ",
+  "query": "\n            SELECT\n                (create_time AT TIME ZONE $5)::date AS \"stat_date!\",\n                song_id AS \"song_id: SongId\",\n                COALESCE(NULLIF(btrim(source_type), ''), $6) AS \"source_type!\",\n                COUNT(*) AS \"play_count!\"\n            FROM song_plays\n            WHERE song_id = ANY($1)\n              AND ($2::timestamptz IS NULL OR create_time >= $2)\n              AND create_time < $3\n              AND (cardinality($4::date[]) = 0 OR NOT ((create_time AT TIME ZONE $5)::date = ANY($4::date[])))\n            GROUP BY (create_time AT TIME ZONE $5)::date, song_id, COALESCE(NULLIF(btrim(source_type), ''), $6)\n            ORDER BY 1 ASC, 2 ASC, 3 ASC\n            ",
   "describe": {
     "columns": [
       {
@@ -37,6 +37,7 @@
       "Left": [
         "Int8Array",
         "Timestamptz",
+        "Timestamptz",
         "DateArray",
         "Text",
         "Text"
@@ -49,5 +50,5 @@
       null
     ]
   },
-  "hash": "cc3d8be4b0677a81809ba39d700b92a5f982c182bb5fed4dbe7c431d6be5ef11"
+  "hash": "70db1ec40920ca1cc1323b44420d40fb2a50c8f2b98394e963f746e4a306854c"
 }

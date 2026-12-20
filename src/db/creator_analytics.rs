@@ -586,13 +586,14 @@ impl CreatorAnalyticsDao {
         .await
     }
 
-    /// Aggregates live per-song daily plays directly from `song_plays` for timestamps
-    /// `>= start_utc` (if provided), excluding any natural dates already served from the derived
-    /// rollup tables.
+    /// Aggregates live per-song daily plays directly from `song_plays` for timestamps in
+    /// `[start_utc, end_utc)` (or `< end_utc` when `start_utc` is `None`), excluding any natural
+    /// dates already served from the derived rollup tables.
     pub async fn aggregate_live_plays_by_songs<'e>(
         executor: impl PgExecutor<'e>,
         song_ids: &[SongId],
         start_utc: Option<DateTime<Utc>>,
+        end_utc: DateTime<Utc>,
         exclude_dates: &[NaiveDate],
         tz: &str,
     ) -> sqlx::Result<Vec<LiveSongPlayDailyRow>> {
@@ -603,7 +604,7 @@ impl CreatorAnalyticsDao {
             LiveSongPlayDailyRow,
             r#"
             SELECT
-                (create_time AT TIME ZONE $4)::date AS "stat_date!",
+                (create_time AT TIME ZONE $5)::date AS "stat_date!",
                 song_id AS "song_id: SongId",
                 COUNT(*) AS "total_plays!",
                 COUNT(*) FILTER (WHERE user_id IS NOT NULL) AS "signed_plays!",
@@ -613,12 +614,14 @@ impl CreatorAnalyticsDao {
             FROM song_plays
             WHERE song_id = ANY($1)
               AND ($2::timestamptz IS NULL OR create_time >= $2)
-              AND (cardinality($3::date[]) = 0 OR NOT ((create_time AT TIME ZONE $4)::date = ANY($3::date[])))
-            GROUP BY (create_time AT TIME ZONE $4)::date, song_id
+              AND create_time < $3
+              AND (cardinality($4::date[]) = 0 OR NOT ((create_time AT TIME ZONE $5)::date = ANY($4::date[])))
+            GROUP BY (create_time AT TIME ZONE $5)::date, song_id
             ORDER BY 1 ASC, 2 ASC
             "#,
             song_ids as &[SongId],
             start_utc,
+            end_utc,
             exclude_dates,
             tz
         )
@@ -627,11 +630,12 @@ impl CreatorAnalyticsDao {
     }
 
     /// Aggregates live per-song daily `source_type` counts directly from `song_plays` for
-    /// un-materialized dates.
+    /// un-materialized dates in `[start_utc, end_utc)`.
     pub async fn aggregate_live_sources_by_songs<'e>(
         executor: impl PgExecutor<'e>,
         song_ids: &[SongId],
         start_utc: Option<DateTime<Utc>>,
+        end_utc: DateTime<Utc>,
         exclude_dates: &[NaiveDate],
         tz: &str,
     ) -> sqlx::Result<Vec<LiveSongSourceDailyRow>> {
@@ -642,19 +646,21 @@ impl CreatorAnalyticsDao {
             LiveSongSourceDailyRow,
             r#"
             SELECT
-                (create_time AT TIME ZONE $4)::date AS "stat_date!",
+                (create_time AT TIME ZONE $5)::date AS "stat_date!",
                 song_id AS "song_id: SongId",
-                COALESCE(NULLIF(btrim(source_type), ''), $5) AS "source_type!",
+                COALESCE(NULLIF(btrim(source_type), ''), $6) AS "source_type!",
                 COUNT(*) AS "play_count!"
             FROM song_plays
             WHERE song_id = ANY($1)
               AND ($2::timestamptz IS NULL OR create_time >= $2)
-              AND (cardinality($3::date[]) = 0 OR NOT ((create_time AT TIME ZONE $4)::date = ANY($3::date[])))
-            GROUP BY (create_time AT TIME ZONE $4)::date, song_id, COALESCE(NULLIF(btrim(source_type), ''), $5)
+              AND create_time < $3
+              AND (cardinality($4::date[]) = 0 OR NOT ((create_time AT TIME ZONE $5)::date = ANY($4::date[])))
+            GROUP BY (create_time AT TIME ZONE $5)::date, song_id, COALESCE(NULLIF(btrim(source_type), ''), $6)
             ORDER BY 1 ASC, 2 ASC, 3 ASC
             "#,
             song_ids as &[SongId],
             start_utc,
+            end_utc,
             exclude_dates,
             tz,
             LEGACY_SOURCE_TYPE
@@ -664,11 +670,12 @@ impl CreatorAnalyticsDao {
     }
 
     /// Counts distinct signed-in users and distinct anonymous listeners across `song_ids`
-    /// since `start_utc` (uses `idx_song_plays_song_time`).
+    /// in `[start_utc, end_utc)` (uses `idx_song_plays_song_time`).
     pub async fn count_distinct_listeners<'e>(
         executor: impl PgExecutor<'e>,
         song_ids: &[SongId],
         start_utc: DateTime<Utc>,
+        end_utc: DateTime<Utc>,
     ) -> sqlx::Result<DistinctListenerCounts> {
         if song_ids.is_empty() {
             return Ok(DistinctListenerCounts::default());
@@ -681,9 +688,11 @@ impl CreatorAnalyticsDao {
             FROM song_plays
             WHERE song_id = ANY($1)
               AND create_time >= $2
+              AND create_time < $3
             "#,
             song_ids as &[SongId],
-            start_utc
+            start_utc,
+            end_utc
         )
         .fetch_one(executor)
         .await?;
@@ -699,6 +708,7 @@ impl CreatorAnalyticsDao {
         executor: impl PgExecutor<'e>,
         song_ids: &[SongId],
         start_utc: Option<DateTime<Utc>>,
+        end_utc: DateTime<Utc>,
     ) -> sqlx::Result<Vec<(String, i64)>> {
         if song_ids.is_empty() {
             return Ok(Vec::new());
@@ -712,11 +722,13 @@ impl CreatorAnalyticsDao {
             WHERE song_id = ANY($1)
               AND source_type = 'web_preview.song_page'
               AND ($2::timestamptz IS NULL OR create_time >= $2)
+              AND create_time < $3
             GROUP BY 1
             ORDER BY 2 DESC, 1 ASC
             "#,
             song_ids as &[SongId],
-            start_utc
+            start_utc,
+            end_utc
         )
         .fetch_all(executor)
         .await?;
@@ -725,10 +737,14 @@ impl CreatorAnalyticsDao {
 
     /// Aggregates `app.playlist` plays by `source_extra.playlist_id` (uses partial index
     /// `idx_song_plays_song_source_time`).
+    ///
+    /// Regex is bounded to 1..=18 digits (`<= 999_999_999_999_999_999 < i64::MAX`) so a malformed
+    /// or oversized client payload can never trigger a PostgreSQL `bigint` cast overflow.
     pub async fn aggregate_source_playlists<'e>(
         executor: impl PgExecutor<'e>,
         song_ids: &[SongId],
         start_utc: Option<DateTime<Utc>>,
+        end_utc: DateTime<Utc>,
     ) -> sqlx::Result<Vec<(PlaylistId, i64)>> {
         if song_ids.is_empty() {
             return Ok(Vec::new());
@@ -742,13 +758,15 @@ impl CreatorAnalyticsDao {
             WHERE song_id = ANY($1)
               AND source_type = 'app.playlist'
               AND source_extra ? 'playlist_id'
-              AND (source_extra->>'playlist_id') ~ '^[1-9][0-9]*$'
+              AND (source_extra->>'playlist_id') ~ '^[1-9][0-9]{0,17}$'
               AND ($2::timestamptz IS NULL OR create_time >= $2)
+              AND create_time < $3
             GROUP BY 1
             ORDER BY 2 DESC, 1 ASC
             "#,
             song_ids as &[SongId],
-            start_utc
+            start_utc,
+            end_utc
         )
         .fetch_all(executor)
         .await?;
@@ -781,12 +799,13 @@ impl CreatorAnalyticsDao {
         .await
     }
 
-    /// Aggregates daily likes (excluding uploader's self-likes) for `song_ids`.
+    /// Aggregates daily likes (excluding uploader's self-likes) for `song_ids` in `[start_utc, end_utc)`.
     pub async fn aggregate_likes_daily<'e>(
         executor: impl PgExecutor<'e>,
         uploader_uid: UserId,
         song_ids: &[SongId],
         start_utc: Option<DateTime<Utc>>,
+        end_utc: DateTime<Utc>,
         tz: &str,
     ) -> sqlx::Result<Vec<(NaiveDate, SongId, i64)>> {
         if song_ids.is_empty() {
@@ -795,19 +814,21 @@ impl CreatorAnalyticsDao {
         let rows = sqlx::query!(
             r#"
             SELECT
-                (create_time AT TIME ZONE $4)::date AS "stat_date!",
+                (create_time AT TIME ZONE $5)::date AS "stat_date!",
                 song_id AS "song_id: SongId",
                 COUNT(*) AS "likes!"
             FROM song_likes
             WHERE song_id = ANY($1)
               AND user_id <> $2
               AND ($3::timestamptz IS NULL OR create_time >= $3)
-            GROUP BY (create_time AT TIME ZONE $4)::date, song_id
+              AND create_time < $4
+            GROUP BY (create_time AT TIME ZONE $5)::date, song_id
             ORDER BY 1 ASC, 2 ASC
             "#,
             song_ids as &[SongId],
             uploader_uid as UserId,
             start_utc,
+            end_utc,
             tz
         )
         .fetch_all(executor)
@@ -818,11 +839,12 @@ impl CreatorAnalyticsDao {
             .collect())
     }
 
-    /// Counts lifetime likes per song (excluding uploader's self-likes).
+    /// Counts lifetime likes per song (excluding uploader's self-likes) before `end_utc`.
     pub async fn count_lifetime_likes_by_songs<'e>(
         executor: impl PgExecutor<'e>,
         uploader_uid: UserId,
         song_ids: &[SongId],
+        end_utc: DateTime<Utc>,
     ) -> sqlx::Result<HashMap<SongId, i64>> {
         if song_ids.is_empty() {
             return Ok(HashMap::new());
@@ -835,22 +857,25 @@ impl CreatorAnalyticsDao {
             FROM song_likes
             WHERE song_id = ANY($1)
               AND user_id <> $2
+              AND create_time < $3
             GROUP BY song_id
             "#,
             song_ids as &[SongId],
-            uploader_uid as UserId
+            uploader_uid as UserId,
+            end_utc
         )
         .fetch_all(executor)
         .await?;
         Ok(rows.into_iter().map(|r| (r.song_id, r.likes)).collect())
     }
 
-    /// Counts visible non-self song comments for `(period, lifetime)`.
+    /// Counts visible non-self song comments for `(period, lifetime)` before `end_utc`.
     pub async fn count_comments<'e>(
         executor: impl PgExecutor<'e>,
         uploader_uid: UserId,
         song_ids: &[SongId],
         start_utc: Option<DateTime<Utc>>,
+        end_utc: DateTime<Utc>,
     ) -> sqlx::Result<(i64, i64)> {
         if song_ids.is_empty() {
             return Ok((0, 0));
@@ -867,10 +892,12 @@ impl CreatorAnalyticsDao {
               AND user_id <> $2
               AND NOT is_hidden
               AND delete_time IS NULL
+              AND create_time < $4
             "#,
             &raw_ids,
             uploader_uid as UserId,
-            start_utc
+            start_utc,
+            end_utc
         )
         .fetch_one(executor)
         .await?;

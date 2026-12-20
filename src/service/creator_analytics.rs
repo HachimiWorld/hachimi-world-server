@@ -298,8 +298,14 @@ pub async fn get_overview(
         return Ok(cached);
     }
 
-    let lock_key = format!("lock:creator_analytics:{}", uid);
-    let _guard = red_lock.lock_with_timeout(&lock_key, LOCK_TIMEOUT).await?;
+    let lock_key = format!("lock:{cache_key}");
+    let _guard = match red_lock.lock_with_timeout(&lock_key, LOCK_TIMEOUT).await {
+        Ok(guard) => guard,
+        Err(e) => {
+            warn!("Failed to acquire creator analytics lock {lock_key}: {e:#}; proceeding without lock");
+            None
+        }
+    };
 
     if let Some(cached) = get_cached::<CreatorAnalyticsOverviewResp>(redis, &cache_key).await {
         record_query_metric("overview", range, "hit", started);
@@ -336,8 +342,14 @@ pub async fn get_song_analytics(
         return Ok(Some(cached));
     }
 
-    let lock_key = format!("lock:creator_analytics:{}", uid);
-    let _guard = red_lock.lock_with_timeout(&lock_key, LOCK_TIMEOUT).await?;
+    let lock_key = format!("lock:{cache_key}");
+    let _guard = match red_lock.lock_with_timeout(&lock_key, LOCK_TIMEOUT).await {
+        Ok(guard) => guard,
+        Err(e) => {
+            warn!("Failed to acquire creator analytics lock {lock_key}: {e:#}; proceeding without lock");
+            None
+        }
+    };
 
     if let Some(cached) = get_cached::<CreatorSongAnalyticsResp>(redis, &cache_key).await {
         record_query_metric("song", range, "hit", started);
@@ -647,35 +659,45 @@ async fn compute_bundle(
     let yesterday = today
         .checked_sub_days(Days::new(1))
         .expect("valid yesterday");
+    let today_end_utc = shanghai_day_bounds(today).1;
     let from_date = range.window_start_date(today);
     let range_start_utc = from_date.map(|d| shanghai_day_bounds(d).0);
 
-    // Earliest date any of these songs could possibly have plays (min of create_time / release_time - 1d).
-    let earliest_song_date = songs
-        .iter()
-        .map(|s| shanghai_date(s.create_time.min(s.release_time)))
-        .min()
-        .and_then(|d| d.checked_sub_days(Days::new(1)));
+    // Earliest Asia/Shanghai date any of these songs existed in `songs`.
+    // Deliberately uses `create_time` (actual DB insertion timestamp), NEVER `release_time`
+    // (which may be user-entered years before Hachimi World existed and would both defeat the
+    // rollup fast-path and prepend years of empty buckets to `all` trend charts).
+    let earliest_create_date = songs.iter().map(|s| shanghai_date(s.create_time)).min();
+
+    // Use a single PostgreSQL REPEATABLE READ READ ONLY snapshot for the entire computation so
+    // concurrent daily rollup commits or incoming plays can never cause double-counting, dropped
+    // days, or cross-card discrepancies (e.g. `sum(channels) != summary.plays`).
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *tx)
+        .await?;
 
     // 1. Check which historical dates (<= yesterday) have been materialized in the rollup ledger.
     let window_rolled_dates =
-        SongPlayDailyRollupDao::list_rolled_up_dates(pool, from_date, yesterday).await?;
+        SongPlayDailyRollupDao::list_rolled_up_dates(&mut *tx, from_date, yesterday).await?;
+    let window_rolled_set: HashSet<NaiveDate> = window_rolled_dates.iter().copied().collect();
     let (live_start_utc, live_exclude_dates) = if from_date.is_some() {
         plan_live_query_window(from_date, today, &window_rolled_dates)
     } else {
-        plan_unbounded_live_window(earliest_song_date, today, &window_rolled_dates)
+        plan_unbounded_live_window(earliest_create_date, today, &window_rolled_dates)
     };
 
     // 2. Fetch historical rolled-up plays + live un-materialized plays.
     let hist_daily = if window_rolled_dates.is_empty() {
         Vec::new()
     } else {
-        SongPlayDailyStatsDao::list_by_songs(pool, &song_ids, from_date, yesterday).await?
+        SongPlayDailyStatsDao::list_by_songs(&mut *tx, &song_ids, from_date, yesterday).await?
     };
     let live_daily = CreatorAnalyticsDao::aggregate_live_plays_by_songs(
-        pool,
+        &mut *tx,
         &song_ids,
         live_start_utc,
+        today_end_utc,
         &live_exclude_dates,
         SHANGHAI_TZ_NAME,
     )
@@ -684,12 +706,14 @@ async fn compute_bundle(
     let hist_sources = if window_rolled_dates.is_empty() {
         Vec::new()
     } else {
-        SongPlayDailySourceStatsDao::list_by_songs(pool, &song_ids, from_date, yesterday).await?
+        SongPlayDailySourceStatsDao::list_by_songs(&mut *tx, &song_ids, from_date, yesterday)
+            .await?
     };
     let live_sources = CreatorAnalyticsDao::aggregate_live_sources_by_songs(
-        pool,
+        &mut *tx,
         &song_ids,
         live_start_utc,
+        today_end_utc,
         &live_exclude_dates,
         SHANGHAI_TZ_NAME,
     )
@@ -705,6 +729,9 @@ async fn compute_bundle(
     let mut auto_plays: i64 = 0;
 
     for r in hist_daily {
+        if !window_rolled_set.contains(&r.stat_date) {
+            continue;
+        }
         if let Some(from) = from_date {
             if r.stat_date < from {
                 continue;
@@ -733,30 +760,38 @@ async fn compute_bundle(
         auto_plays += r.auto_plays;
     }
 
-    // 4. Lifetime plays per song (reused directly when range == All).
+    // 4. Lifetime plays per song (reused directly when range == All, and reuses `live_daily`
+    //    when the live query window matches so we avoid scanning today's `song_plays` twice).
     let song_lifetime_plays = if range == AnalyticsRange::All {
         song_period_plays.clone()
     } else {
         let all_rolled_dates =
-            SongPlayDailyRollupDao::list_rolled_up_dates(pool, None, yesterday).await?;
+            SongPlayDailyRollupDao::list_rolled_up_dates(&mut *tx, None, yesterday).await?;
         let (lt_live_start, lt_live_exclude) =
-            plan_unbounded_live_window(earliest_song_date, today, &all_rolled_dates);
+            plan_unbounded_live_window(earliest_create_date, today, &all_rolled_dates);
 
         let mut lt_map = if all_rolled_dates.is_empty() {
             HashMap::new()
         } else {
-            SongPlayDailyStatsDao::sum_by_songs(pool, &song_ids, yesterday).await?
+            SongPlayDailyStatsDao::sum_by_songs(&mut *tx, &song_ids, yesterday).await?
         };
-        let lt_live = CreatorAnalyticsDao::aggregate_live_plays_by_songs(
-            pool,
-            &song_ids,
-            lt_live_start,
-            &lt_live_exclude,
-            SHANGHAI_TZ_NAME,
-        )
-        .await?;
-        for r in lt_live {
-            *lt_map.entry(r.song_id).or_default() += r.total_plays;
+        if lt_live_start == live_start_utc && lt_live_exclude == live_exclude_dates {
+            for r in &live_daily {
+                *lt_map.entry(r.song_id).or_default() += r.total_plays;
+            }
+        } else {
+            let lt_live = CreatorAnalyticsDao::aggregate_live_plays_by_songs(
+                &mut *tx,
+                &song_ids,
+                lt_live_start,
+                today_end_utc,
+                &lt_live_exclude,
+                SHANGHAI_TZ_NAME,
+            )
+            .await?;
+            for r in lt_live {
+                *lt_map.entry(r.song_id).or_default() += r.total_plays;
+            }
         }
         lt_map
     };
@@ -767,6 +802,9 @@ async fn compute_bundle(
     let mut song_scene_counts: HashMap<SongId, HashMap<String, i64>> = HashMap::new();
 
     for r in hist_sources {
+        if !window_rolled_set.contains(&r.stat_date) {
+            continue;
+        }
         if let Some(from) = from_date {
             if r.stat_date < from {
                 continue;
@@ -806,8 +844,13 @@ async fn compute_bundle(
     // 6. Distinct listeners (7d / 30d only; None for All).
     let (unique_listeners, unique_signed_listeners, unique_anonymous_listeners) =
         if let Some(start_utc) = range_start_utc {
-            let counts =
-                CreatorAnalyticsDao::count_distinct_listeners(pool, &song_ids, start_utc).await?;
+            let counts = CreatorAnalyticsDao::count_distinct_listeners(
+                &mut *tx,
+                &song_ids,
+                start_utc,
+                today_end_utc,
+            )
+            .await?;
             (
                 Some(counts.signed_listeners + counts.anonymous_listeners),
                 Some(counts.signed_listeners),
@@ -819,10 +862,11 @@ async fn compute_bundle(
 
     // 7. Likes (daily + per-song + lifetime) and comments (period + lifetime).
     let daily_like_rows = CreatorAnalyticsDao::aggregate_likes_daily(
-        pool,
+        &mut *tx,
         uid,
         &song_ids,
         range_start_utc,
+        today_end_utc,
         SHANGHAI_TZ_NAME,
     )
     .await?;
@@ -838,27 +882,39 @@ async fn compute_bundle(
     let song_lifetime_likes = if range == AnalyticsRange::All {
         song_period_likes.clone()
     } else {
-        CreatorAnalyticsDao::count_lifetime_likes_by_songs(pool, uid, &song_ids).await?
+        CreatorAnalyticsDao::count_lifetime_likes_by_songs(&mut *tx, uid, &song_ids, today_end_utc)
+            .await?
     };
     let lifetime_likes: i64 = song_lifetime_likes.values().copied().sum();
 
-    let (period_comments, lifetime_comments) =
-        CreatorAnalyticsDao::count_comments(pool, uid, &song_ids, range_start_utc).await?;
+    let (period_comments, lifetime_comments) = CreatorAnalyticsDao::count_comments(
+        &mut *tx,
+        uid,
+        &song_ids,
+        range_start_utc,
+        today_end_utc,
+    )
+    .await?;
 
     // 8. Conditional drilldowns: web_preview referrers & top public playlists.
     let has_web_preview = raw_source_totals
         .iter()
         .any(|(k, &v)| v > 0 && k == "web_preview.song_page");
     let web_referrers = if has_web_preview {
-        CreatorAnalyticsDao::aggregate_web_referrers(pool, &song_ids, range_start_utc)
-            .await?
-            .into_iter()
-            .map(|(kind, plays)| ReferrerStatItem {
-                label: fallback_referrer_label(&kind),
-                kind,
-                plays,
-            })
-            .collect()
+        CreatorAnalyticsDao::aggregate_web_referrers(
+            &mut *tx,
+            &song_ids,
+            range_start_utc,
+            today_end_utc,
+        )
+        .await?
+        .into_iter()
+        .map(|(kind, plays)| ReferrerStatItem {
+            label: fallback_referrer_label(&kind),
+            kind,
+            plays,
+        })
+        .collect()
     } else {
         Vec::new()
     };
@@ -869,12 +925,16 @@ async fn compute_bundle(
         .unwrap_or(0)
         > 0;
     let (top_playlists, private_playlist_plays) = if has_playlist_plays {
-        let raw_playlists =
-            CreatorAnalyticsDao::aggregate_source_playlists(pool, &song_ids, range_start_utc)
-                .await?;
+        let raw_playlists = CreatorAnalyticsDao::aggregate_source_playlists(
+            &mut *tx,
+            &song_ids,
+            range_start_utc,
+            today_end_utc,
+        )
+        .await?;
         let playlist_ids: Vec<PlaylistId> = raw_playlists.iter().map(|(id, _)| *id).collect();
         let public_rows =
-            CreatorAnalyticsDao::list_public_playlists_by_ids(pool, &playlist_ids).await?;
+            CreatorAnalyticsDao::list_public_playlists_by_ids(&mut *tx, &playlist_ids).await?;
         let public_map: HashMap<PlaylistId, _> =
             public_rows.into_iter().map(|p| (p.id, p)).collect();
 
@@ -899,10 +959,11 @@ async fn compute_bundle(
         (Vec::new(), 0)
     };
 
+    tx.commit().await?;
+
     // 9. Build trend series (auto-bucketing to week/month for long `all` spans).
-    let earliest_release = songs.iter().map(|s| shanghai_date(s.release_time)).min();
     let (granularity, trend) =
-        build_trend_series(range, today, earliest_release, &daily_plays, &daily_likes);
+        build_trend_series(range, today, earliest_create_date, &daily_plays, &daily_likes);
 
     Ok(ComputedBundle {
         granularity,
@@ -1056,7 +1117,7 @@ fn pick_top_song_scene(scenes: &HashMap<String, i64>) -> Option<(String, i64)> {
 fn build_trend_series(
     range: AnalyticsRange,
     today: NaiveDate,
-    earliest_release: Option<NaiveDate>,
+    earliest_create: Option<NaiveDate>,
     daily_plays: &BTreeMap<NaiveDate, i64>,
     daily_likes: &BTreeMap<NaiveDate, i64>,
 ) -> (String, Vec<TrendPoint>) {
@@ -1066,7 +1127,7 @@ fn build_trend_series(
         AnalyticsRange::All => {
             let earliest_play = daily_plays.keys().next().copied();
             let earliest_like = daily_likes.keys().next().copied();
-            [earliest_play, earliest_like, earliest_release]
+            [earliest_play, earliest_like, earliest_create]
                 .into_iter()
                 .flatten()
                 .min()
@@ -1350,5 +1411,33 @@ mod tests {
         assert_eq!(pts_month.first().unwrap().date, "2025-09-01");
         assert_eq!(pts_month.last().unwrap().date, "2026-12-01");
         assert_eq!(pts_month.len(), 16);
+    }
+
+    #[test]
+    fn unbounded_live_window_fast_paths_day_one_songs_and_falls_back_on_gaps() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 18).unwrap();
+        let rolled: Vec<NaiveDate> = (10..=17)
+            .map(|d| NaiveDate::from_ymd_opt(2026, 12, d).unwrap())
+            .collect();
+
+        // Day-1 song created on first_rolled still fast-paths to today only.
+        let (start, exclude) =
+            plan_unbounded_live_window(Some(NaiveDate::from_ymd_opt(2026, 12, 10).unwrap()), today, &rolled);
+        assert_eq!(start, Some(shanghai_day_bounds(today).0));
+        assert!(exclude.is_empty());
+
+        // Song created before first_rolled must scan earlier history while excluding rolled days.
+        let (start, exclude) =
+            plan_unbounded_live_window(Some(NaiveDate::from_ymd_opt(2026, 12, 9).unwrap()), today, &rolled);
+        assert_eq!(start, None);
+        assert_eq!(exclude, rolled);
+
+        // Missing middle day in rollup ledger disables fast-path and excludes only rolled days.
+        let mut gapped = rolled.clone();
+        gapped.remove(3); // remove Dec 13
+        let (start, exclude) =
+            plan_unbounded_live_window(Some(NaiveDate::from_ymd_opt(2026, 12, 10).unwrap()), today, &gapped);
+        assert_eq!(start, None);
+        assert_eq!(exclude, gapped);
     }
 }

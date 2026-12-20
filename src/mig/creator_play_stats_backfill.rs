@@ -38,16 +38,15 @@ pub async fn plan_backfill(
         .checked_sub_days(Days::new(1))
         .expect("valid yesterday");
 
-    let (min_time, max_time) = CreatorAnalyticsDao::song_plays_time_bounds(pool).await?;
+    let (min_time, _max_time) = CreatorAnalyticsDao::song_plays_time_bounds(pool).await?;
     let Some(min_time) = min_time else {
         return Ok(None);
     };
-    let max_time = max_time.unwrap_or(min_time);
 
     let resolved_from = from.unwrap_or_else(|| shanghai_date(min_time));
-    let resolved_to = to
-        .unwrap_or_else(|| shanghai_date(max_time).min(yesterday))
-        .min(yesterday);
+    // Default `to` to `yesterday` (not `max_time`) so quiet trailing days with 0 plays are also
+    // marked in `song_play_daily_rollup_dates`, keeping the contiguous rollup fast-path active.
+    let resolved_to = to.unwrap_or(yesterday).min(yesterday);
 
     if resolved_from > resolved_to {
         return Ok(None);

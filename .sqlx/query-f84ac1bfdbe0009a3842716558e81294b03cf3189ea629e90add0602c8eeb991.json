@@ -1,0 +1,32 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT\n                COALESCE(NULLIF(btrim(source_extra->>'referrer_kind'), ''), 'direct') AS \"kind!\",\n                COUNT(*) AS \"plays!\"\n            FROM song_plays\n            WHERE song_id = ANY($1)\n              AND source_type = 'web_preview.song_page'\n              AND ($2::timestamptz IS NULL OR create_time >= $2)\n              AND create_time < $3\n            GROUP BY 1\n            ORDER BY 2 DESC, 1 ASC\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "kind!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "plays!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8Array",
+        "Timestamptz",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "f84ac1bfdbe0009a3842716558e81294b03cf3189ea629e90add0602c8eeb991"
+}
