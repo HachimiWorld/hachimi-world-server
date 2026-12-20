@@ -6,7 +6,7 @@ use crate::service::captcha::{
     consume_captcha, get_captcha_status, invalidate_captcha, verify_captcha, CaptchaStatus,
 };
 use crate::service::mailer::EmailConfig;
-use crate::service::{mailer, verification_code};
+use crate::service::{email_change, mailer, verification_code};
 use crate::web::extractors::XRealIP;
 use crate::web::jwt;
 use crate::web::jwt::Claims;
@@ -74,72 +74,87 @@ async fn email_register(
     ClientUserAgent(ua): ClientUserAgent,
     req: Json<EmailRegisterReq>,
 ) -> WebResult<EmailRegisterResp> {
-    let captcha = consume_captcha(&mut state.redis_conn, &req.captcha_key).await?;
-    if !captcha {
-        err!("invalid_captcha", "Invalid captcha")
+    let email = req.email.trim();
+    let code = req.code.trim();
+
+    // Validate cheap format & domain checks before checking or consuming captcha / verification code
+    if verification_code::is_disposable_email(email) {
+        err!("disposable_email", "Disposable email addresses are not supported")
     }
 
-    // Validate request
     if req.password.len() < 8 {
         err!("invalid_password", "Password must be at least 8 characters")
     }
 
-    if !regex::Regex::new(r"^[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+$")?.is_match(&req.email)
-    {
+    if !email_change::is_valid_email(email) {
         err!("invalid_email", "Invalid email pattern")
     }
 
-    let pass = verification_code::verify_code(&mut state.redis_conn, &req.email, &req.code).await?;
+    let captcha = verify_captcha(&mut state.redis_conn, &req.captcha_key).await?;
+    if !captcha {
+        err!("invalid_captcha", "Invalid captcha")
+    }
 
-    if pass {
-        // 1. Check user existence
-        if UserDao::get_by_email(&state.sql_pool, &req.email).await?.is_some() {
-            err!("email_existed", "Email already exists!")
+    let pass = verification_code::verify_code(&mut state.redis_conn, email, code).await?;
+    if !pass {
+        err!("invalid_verify_code", "Invalid verify code!")
+    }
+
+    // 1. Check user existence before consuming the solved captcha
+    if UserDao::get_by_email(&state.sql_pool, email).await?.is_some() {
+        err!("email_existed", "Email already exists!")
+    }
+
+    // 2. Generate unique username and hash password
+    let mut username = crate::service::user::generate_username();
+    for _ in 0..16 {
+        if UserDao::get_by_username(&state.sql_pool, &username).await?.is_none() {
+            break;
         }
+        username = crate::service::user::generate_username();
+    }
+    let password_hash = bcrypt::hash(&req.password, bcrypt::DEFAULT_COST)?;
 
-        // 2. Generate username and hash password
-        let username = crate::service::user::generate_username();
-        let password_hash = bcrypt::hash(&req.password, bcrypt::DEFAULT_COST)?;
+    // 3. Create user
+    let mut entity = User {
+        id: UserId(0),
+        username: username.clone(),
+        email: email.to_string(),
+        password_hash,
+        avatar_url: None,
+        bio: None,
+        gender: None,
+        is_banned: false,
+        last_login_time: None,
+        create_time: Utc::now(),
+        update_time: Utc::now(),
+        follower_count: Some(0),
+        following_count: Some(0),
+    };
+    let uid = UserDao::insert(&state.sql_pool, &mut entity).await?;
+    let _ = invalidate_captcha(&mut state.redis_conn, &req.captcha_key).await;
 
-        // 3. Create user
-        let mut entity = User {
-            id: UserId(0),
-            username: username.clone(),
-            email: req.email.clone(),
-            password_hash,
-            avatar_url: None,
-            bio: None,
-            gender: None,
-            is_banned: false,
-            last_login_time: None,
-            create_time: Utc::now(),
-            update_time: Utc::now(),
-            follower_count: Some(0),
-            following_count: Some(0),
-        };
-        let uid = UserDao::insert(&state.sql_pool, &mut entity).await?;
-        let _ = invalidate_captcha(&mut state.redis_conn, &req.captcha_key).await;
-
-        search::user::update_user_document(&state.meilisearch, UserDocument {
+    search::user::update_user_document(
+        &state.meilisearch,
+        UserDocument {
             id: uid,
             avatar_url: None,
             name: entity.username,
             follower_count: 0,
-        }).await?;
+        },
+    )
+    .await?;
 
-        // 4. Generate tokens
-        let token =
-            generate_token_pairs_and_save(ip, uid, ua.to_string(), req.device_info.clone(), &state.sql_pool)
-                .await?;
+    // 4. Generate tokens
+    let token =
+        generate_token_pairs_and_save(ip, uid, ua.to_string(), req.device_info.clone(), &state.sql_pool)
+            .await?;
 
-        ok!(EmailRegisterResp {
-            uid: uid,
-            generated_username: username,
-            token,
-        })
-    } else {
-        err!("invalid_verify_code", "Invalid verify code!")
-    }
+    ok!(EmailRegisterResp {
+        uid,
+        generated_username: username,
+        token,
+    })
 }
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
@@ -179,7 +194,8 @@ async fn email_login(
                 err!("2fa_required", "2FA is required!")
             }*/
 
-            let user = if let Some(user) = UserDao::get_by_email(&state.sql_pool, &req.email).await? {
+            let email = req.email.trim();
+            let user = if let Some(user) = UserDao::get_by_email(&state.sql_pool, email).await? {
                 user
             } else {
                 err!("password_not_match", "Password not match!")
@@ -314,22 +330,39 @@ pub struct SendVerificationReq {
 #[async_backtrace::framed]
 async fn send_email_code(
     State(state): State<AppState>,
+    XRealIP(ip): XRealIP,
     Json(req): Json<SendVerificationReq>,
 ) -> WebResult<()> {
+    let email = req.email.trim();
+    if !email_change::is_valid_email(email) {
+        err!("invalid_email", "Invalid email pattern");
+    }
+    if verification_code::is_disposable_email(email) {
+        err!("disposable_email", "Disposable email addresses are not supported");
+    }
+
     let mut redis = state.redis_conn;
 
-    let limit_absent: bool = verification_code::set_limit_nx(&mut redis, &req.email).await?;
-
+    let limit_absent: bool = verification_code::set_limit_nx(&mut redis, email).await?;
     if !limit_absent {
-        err!("too_many_requests","Too many requests, please try again later!");
+        err!("too_many_requests", "Too many requests, please try again later!");
+    }
+
+    if !verification_code::check_and_incr_send_quota(&mut redis, email, &ip).await? {
+        let _ = verification_code::clear_limit_and_code(&mut redis, email).await;
+        err!("too_many_requests", "Too many requests, please try again later!");
     }
 
     let code = verification_code::generate_verify_code();
-
     let email_cfg: EmailConfig = state.config.get_and_parse("email")?;
-    mailer::send_verification_code(&email_cfg, &req.email, &code).await?;
+    // Persist the code before SMTP delivery so recipients can verify immediately;
+    // roll back the cooldown and code if SMTP returns an error.
+    verification_code::set_code(&mut redis, email, &code).await?;
+    if let Err(e) = mailer::send_verification_code(&email_cfg, email, &code).await {
+        let _ = verification_code::clear_limit_and_code(&mut redis, email).await;
+        return Err(e.into());
+    }
 
-    verification_code::set_code(&mut redis, &req.email, &code).await?;
     ok!(())
 }
 
@@ -429,18 +462,21 @@ async fn reset_password(
     mut state: State<AppState>,
     req: Json<ResetPasswordReq>,
 ) -> WebResult<()> {
+    let email = req.email.trim();
+    let code = req.code.trim();
+
     // Verify captcha BEFORE verification_code so a failed captcha never burns the user's OTP
     let captcha_pass = verify_captcha(&mut state.redis_conn, req.captcha_key.as_str()).await?;
     if !captcha_pass {
         err!("invalid_captcha", "Invalid captcha")
     }
 
-    if !verification_code::verify_code(&mut state.redis_conn, req.email.as_str(), req.code.as_str()).await? {
+    if !verification_code::verify_code(&mut state.redis_conn, email, code).await? {
         err!("invalid_verify_code", "Invalid verify code!")
     }
 
     let mut tx = state.sql_pool.begin().await?;
-    let mut user = if let Some(user) = UserDao::get_by_email(&mut *tx, req.email.as_str()).await? {
+    let mut user = if let Some(user) = UserDao::get_by_email(&mut *tx, email).await? {
         user
     } else {
         err!("invalid_user", "Invalid user")
