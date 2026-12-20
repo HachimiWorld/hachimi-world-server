@@ -4,8 +4,13 @@ use crate::common::auth::{generate_pass_captcha_key, generate_pass_verification_
 use crate::common::{assert_is_err, assert_is_ok, CommonParse};
 use chrono::{Duration, Utc};
 use common::with_test_environment;
+use hachimi_world_server::db::moment::MomentId;
+use hachimi_world_server::db::song::SongId;
+use hachimi_world_server::db::user::{UserDao, UserId};
+use hachimi_world_server::db::CrudDao;
+use hachimi_world_server::service::auth_source::AppAuthSourceExtra;
 use hachimi_world_server::web::jwt::{generate_access_token, generate_refresh_token_with_exp};
-use hachimi_world_server::web::routes::auth::{DeviceListResp, DeviceLogoutReq, EmailRegisterReq, LoginReq, LoginResp, RefreshTokenReq, ResetPasswordReq, TokenPair};
+use hachimi_world_server::web::routes::auth::{DeviceListResp, DeviceLogoutReq, EmailRegisterReq, EmailRegisterResp, GenerateCaptchaResp, LoginReq, LoginResp, RefreshTokenReq, ResetPasswordReq, TokenPair};
 use hachimi_world_server::{service, web};
 use reqwest::StatusCode;
 use web::routes::auth::SendVerificationReq;
@@ -19,6 +24,8 @@ async fn test_send_verification_code() {
                 "/auth/send_email_code",
                 &SendVerificationReq {
                     email: "test@example.com".to_string(),
+                    flow: None,
+                    source: None,
                 },
             ).await;
         assert_is_ok(resp).await;
@@ -43,6 +50,8 @@ async fn test_register_and_login() {
                 code,
                 device_info: "test".to_string(),
                 captcha_key,
+                source: None,
+                source_extra: None,
             },
         ).await;
         assert_is_ok(resp).await;
@@ -57,6 +66,7 @@ async fn test_register_and_login() {
                 device_info: "test".to_string(),
                 code: None,
                 captcha_key,
+                source: None,
             },
         ).await;
         assert_is_err(resp).await;
@@ -71,6 +81,7 @@ async fn test_register_and_login() {
                 device_info: "test".to_string(),
                 code: None,
                 captcha_key,
+                source: None,
             },
         ).await.parse_resp::<LoginResp>().await.unwrap();
         assert!(!resp.token.access_token.is_empty());
@@ -124,6 +135,7 @@ async fn test_device_management() {
                 device_info: "test-device-2".to_string(),
                 code: None,
                 captcha_key,
+                source: None,
             },
         ).await.parse_resp::<LoginResp>().await.unwrap();
 
@@ -179,6 +191,7 @@ async fn test_reset_password() {
             device_info: "test".to_string(),
             code: None,
             captcha_key,
+            source: None,
         }).await;
         assert_is_err(resp).await;
 
@@ -189,6 +202,7 @@ async fn test_reset_password() {
             device_info: "test".to_string(),
             code: None,
             captcha_key,
+            source: None,
         }).await;
         assert_is_ok(resp).await;
     }).await;
@@ -216,6 +230,8 @@ async fn test_max_verification_code_retries() {
                     code: "000000".to_string(),
                     device_info: "test".to_string(),
                     captcha_key,
+                    source: None,
+                    source_extra: None,
                 },
             ).await;
             assert_is_err(resp).await;
@@ -231,6 +247,8 @@ async fn test_max_verification_code_retries() {
                 code: "12345678".to_string(),
                 device_info: "test".to_string(),
                 captcha_key,
+                source: None,
+                source_extra: None,
             },
         ).await;
         assert_is_err(resp).await;
@@ -313,6 +331,7 @@ async fn test_login_consumes_captcha_once_and_reset_preserves_otp_on_bad_captcha
                     device_info: "test".to_string(),
                     code: None,
                     captcha_key: login_captcha.clone(),
+                    source: None,
                 },
             )
             .await
@@ -331,6 +350,7 @@ async fn test_login_consumes_captcha_once_and_reset_preserves_otp_on_bad_captcha
                     device_info: "test".to_string(),
                     code: None,
                     captcha_key: login_captcha,
+                    source: None,
                 },
             )
             .await
@@ -452,6 +472,8 @@ async fn test_disposable_email_blocked_on_send_code_and_register() {
                 "/auth/send_email_code",
                 &SendVerificationReq {
                     email: email.clone(),
+                    flow: None,
+                    source: None,
                 },
             )
             .await
@@ -472,6 +494,8 @@ async fn test_disposable_email_blocked_on_send_code_and_register() {
                     code,
                     device_info: "test".to_string(),
                     captcha_key,
+                    source: None,
+                    source_extra: None,
                 },
             )
             .await
@@ -493,6 +517,8 @@ async fn test_send_email_code_validates_format_and_enforces_cooldown_and_clear()
                 "/auth/send_email_code",
                 &SendVerificationReq {
                     email: "not-an-email".to_string(),
+                    flow: None,
+                    source: None,
                 },
             )
             .await
@@ -509,6 +535,8 @@ async fn test_send_email_code_validates_format_and_enforces_cooldown_and_clear()
                 "/auth/send_email_code",
                 &SendVerificationReq {
                     email: format!("  {email}  "),
+                    flow: None,
+                    source: None,
                 },
             )
             .await;
@@ -520,6 +548,8 @@ async fn test_send_email_code_validates_format_and_enforces_cooldown_and_clear()
                 "/auth/send_email_code",
                 &SendVerificationReq {
                     email: email.clone(),
+                    flow: None,
+                    source: None,
                 },
             )
             .await
@@ -536,7 +566,11 @@ async fn test_send_email_code_validates_format_and_enforces_cooldown_and_clear()
             .api
             .post(
                 "/auth/send_email_code",
-                &SendVerificationReq { email },
+                &SendVerificationReq {
+                    email,
+                    flow: None,
+                    source: None,
+                },
             )
             .await;
         assert_is_ok(after_clear).await;
@@ -561,6 +595,8 @@ async fn test_register_prevalidates_format_and_preserves_captcha_on_bad_code() {
                     code: "000000".to_string(),
                     device_info: "test".to_string(),
                     captcha_key: captcha_key.clone(),
+                    source: None,
+                    source_extra: None,
                 },
             )
             .await
@@ -581,6 +617,8 @@ async fn test_register_prevalidates_format_and_preserves_captcha_on_bad_code() {
                     code: "999999".to_string(),
                     device_info: "test".to_string(),
                     captcha_key: captcha_key.clone(),
+                    source: None,
+                    source_extra: None,
                 },
             )
             .await
@@ -600,10 +638,125 @@ async fn test_register_prevalidates_format_and_preserves_captcha_on_bad_code() {
                     code: format!("  {real_code}  "),
                     device_info: "test".to_string(),
                     captcha_key,
+                    source: None,
+                    source_extra: None,
                 },
             )
             .await;
         assert_is_ok(ok_resp).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_register_persists_typed_source_and_prunes_extra() {
+    with_test_environment(|mut env| async move {
+        // 1. App scene with whitelisted song_id + inviter_uid (unrelated moment_id must be pruned)
+        let email_app = format!("src_app_{}@example.com", uuid::Uuid::new_v4());
+        let code_app = generate_pass_verification_code(&mut env.redis, &email_app).await;
+        let captcha_app: GenerateCaptchaResp = env
+            .api
+            .get("/auth/captcha/generate?flow=register&source=song_like")
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+        let resp_app: EmailRegisterResp = env
+            .api
+            .post(
+                "/auth/register/email",
+                &EmailRegisterReq {
+                    email: email_app,
+                    password: "valid-password-123".to_string(),
+                    code: code_app,
+                    device_info: "Xiaomi 14".to_string(),
+                    captcha_key: captcha_app.captcha_key,
+                    source: Some("song_like".to_string()),
+                    source_extra: Some(AppAuthSourceExtra {
+                        song_id: Some(SongId(42)),
+                        moment_id: Some(MomentId(99)), // unrelated to song_like -> pruned
+                        inviter_uid: Some(UserId(7)),
+                        ..Default::default()
+                    }),
+                },
+            )
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+
+        let user_app = UserDao::get_by_id(&env.pool, resp_app.uid)
+            .await
+            .unwrap()
+            .expect("registered user should exist");
+        assert_eq!(user_app.register_source.as_deref(), Some("app.song_like"));
+        assert_eq!(
+            user_app.register_source_extra,
+            Some(serde_json::json!({ "song_id": 42, "inviter_uid": 7 }))
+        );
+
+        // 2. Website channel + unknown scene gracefully falls back without rejecting signup
+        let email_web = format!("src_web_{}@example.com", uuid::Uuid::new_v4());
+        let code_web = generate_pass_verification_code(&mut env.redis, &email_web).await;
+        let captcha_web = generate_pass_captcha_key(&env.api).await;
+        let resp_web: EmailRegisterResp = env
+            .api
+            .post(
+                "/auth/register/email",
+                &EmailRegisterReq {
+                    email: email_web,
+                    password: "valid-password-123".to_string(),
+                    code: code_web,
+                    device_info: "Chrome on macOS".to_string(),
+                    captcha_key: captcha_web,
+                    source: Some("website.song_page".to_string()),
+                    source_extra: Some(AppAuthSourceExtra {
+                        song_id: Some(SongId(0)), // non-positive -> dropped -> SQL NULL
+                        ..Default::default()
+                    }),
+                },
+            )
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+
+        let user_web = UserDao::get_by_id(&env.pool, resp_web.uid)
+            .await
+            .unwrap()
+            .expect("website user should exist");
+        assert_eq!(user_web.register_source.as_deref(), Some("website.song_page"));
+        assert_eq!(user_web.register_source_extra, None);
+
+        // 3. Unrecognized client source falls back to app.unknown without blocking signup
+        let email_unk = format!("src_unk_{}@example.com", uuid::Uuid::new_v4());
+        let code_unk = generate_pass_verification_code(&mut env.redis, &email_unk).await;
+        let captcha_unk = generate_pass_captcha_key(&env.api).await;
+        let resp_unk: EmailRegisterResp = env
+            .api
+            .post(
+                "/auth/register/email",
+                &EmailRegisterReq {
+                    email: email_unk,
+                    password: "valid-password-123".to_string(),
+                    code: code_unk,
+                    device_info: "test".to_string(),
+                    captcha_key: captcha_unk,
+                    source: Some("arbitrary_untrusted_input".to_string()),
+                    source_extra: None,
+                },
+            )
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+
+        let user_unk = UserDao::get_by_id(&env.pool, resp_unk.uid)
+            .await
+            .unwrap()
+            .expect("fallback user should exist");
+        assert_eq!(user_unk.register_source.as_deref(), Some("app.unknown"));
+        assert_eq!(user_unk.register_source_extra, None);
     })
     .await;
 }

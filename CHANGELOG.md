@@ -4,6 +4,10 @@
 
 ### New
 
+- Registration source attribution and server-side auth funnel metrics (`service::auth_source`)
+  - New nullable `users.register_source` (`TEXT`, namespaced `<channel>.<scene>` such as `app.song_like`, `app.topbar`, `website.song_page`, falling back to `app.unknown` / `website.unknown`) and `users.register_source_extra` (`JSONB`, scene-pruned positive entity IDs plus optional `inviter_uid`)
+  - `/auth/register/email` (POST), `/auth/login/email` (POST), `/auth/send_email_code` (POST), and `/auth/captcha/generate` (GET) accept optional attribution fields (`source`, `source_extra`, `flow`, `@since 261217`) with full backward compatibility for existing clients
+  - Emits low-cardinality Prometheus counter `auth_funnel_events_total{stage,flow,source,platform,outcome}` across `/auth/*` steps and adds Auth Funnel & OTP latency panels to `monitoring/dashboards/hachimi-world-service.json`
 - Embedded & auto-return CAPTCHA support (`/auth/captcha/*`)
   - `/auth/captcha/generate` (GET): now also returns `site_key` and `already_passed` (`@since 261217`) so Web clients can embed Turnstile inline and mock environments can skip redundant challenge dialogs
   - `/auth/captcha/status` (GET, `@since 261217`): polls `captcha_key` lifecycle status (`pending` | `passed` | `failed` | `expired`) for Desktop / external-browser fallback flows

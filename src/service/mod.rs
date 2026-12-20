@@ -32,6 +32,7 @@ pub mod origin;
 pub mod publish;
 pub mod song_publish_check;
 pub mod analytics;
+pub mod auth_source;
 pub mod creator;
 pub mod creator_recommend;
 pub mod vrc;
