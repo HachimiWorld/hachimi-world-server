@@ -1,3 +1,4 @@
+use crate::db::creator::CreatorDao;
 use crate::db::user::{IUserDao, UserDao, UserId};
 use crate::service::connection_account;
 use crate::service::connection_account::ConnectionAccount;
@@ -6,7 +7,7 @@ use redis::aio::ConnectionManager;
 use redis::{AsyncTypedCommands, MSetOptions, SetExpiry};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Shared user profile model — returned by all APIs that include user info.
 /// `is_following` / `is_followed_by` are `None` unless enriched via `get_user_profile`.
@@ -28,6 +29,8 @@ pub struct PublicUserProfile {
     pub is_following: Option<bool>,
     /// @since 260619 — None when viewing own profile or unauthenticated, or when caller uses `get_common_user_profile`
     pub is_followed_by: Option<bool>,
+    /// @since 261218 — true iff not banned and has at least one public, non-hidden song
+    pub is_creator: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
@@ -62,20 +65,103 @@ pub async fn get_public_profile(
     Ok(profiles)
 }
 
-/// Internal: fetch profiles from DB + Redis cache, without enrichments.
+/// Minimal user info shared across social feeds (comments, moments, mentions, likes).
+/// `is_creator` already enforces `!user.is_banned && public_song_count > 0`.
+pub(crate) struct UserSummary {
+    pub uid: UserId,
+    pub username: String,
+    pub avatar_url: Option<String>,
+    pub is_creator: bool,
+}
+
+async fn load_public_creator_uids(
+    pool: &PgPool,
+    uids: &[UserId],
+) -> sqlx::Result<HashSet<UserId>> {
+    if uids.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let creators = CreatorDao::list_by_user_ids(pool, uids).await?;
+    Ok(creators
+        .into_iter()
+        .filter(|c| c.is_public_creator())
+        .map(|c| c.user_id)
+        .collect())
+}
+
+/// Batch-loads minimal user info + fresh `is_creator` (blanked for banned users) in parallel.
+/// Deduplicates `uids` and skips DB queries on empty input.
+/// @since 261218
+pub(crate) async fn load_user_summaries(
+    pool: &PgPool,
+    uids: &[UserId],
+) -> sqlx::Result<HashMap<UserId, UserSummary>> {
+    let mut unique_uids = uids.to_vec();
+    unique_uids.sort_unstable();
+    unique_uids.dedup();
+    if unique_uids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let (users, creator_uids) = tokio::try_join!(
+        UserDao::list_by_ids(pool, &unique_uids),
+        load_public_creator_uids(pool, &unique_uids),
+    )?;
+    Ok(users
+        .into_iter()
+        .map(|u| {
+            let is_creator = !u.is_banned && creator_uids.contains(&u.id);
+            (
+                u.id,
+                UserSummary {
+                    uid: u.id,
+                    username: u.username,
+                    avatar_url: u.avatar_url,
+                    is_creator,
+                },
+            )
+        })
+        .collect())
+}
+
+/// Internal: fetch profiles from DB + Redis cache, enriched with fresh `is_creator` (not cached).
 pub(crate) async fn get_common_user_profile(
     redis: ConnectionManager,
     sql_pool: &PgPool,
     user_ids: &[UserId],
 ) -> anyhow::Result<HashMap<UserId, PublicUserProfile>> {
-    if user_ids.is_empty() { 
+    if user_ids.is_empty() {
         return Ok(HashMap::new());
     }
-    
-    let unique_uids = user_ids.iter().copied().unique().collect_vec();
-    let mut cached_profiles = get_from_cache(redis.clone(), &unique_uids).await?;
 
-    let missed_ids = unique_uids.into_iter().filter(|uid| !cached_profiles.contains_key(uid)).collect_vec();
+    let unique_uids = user_ids.iter().copied().unique().collect_vec();
+    let (mut profiles, creator_uids) = tokio::try_join!(
+        get_base_user_profiles(redis, sql_pool, &unique_uids),
+        async {
+            load_public_creator_uids(sql_pool, &unique_uids)
+                .await
+                .map_err(anyhow::Error::from)
+        },
+    )?;
+
+    for (&uid, profile) in profiles.iter_mut() {
+        profile.is_creator = !profile.is_banned && creator_uids.contains(&uid);
+    }
+
+    Ok(profiles)
+}
+
+async fn get_base_user_profiles(
+    redis: ConnectionManager,
+    sql_pool: &PgPool,
+    unique_uids: &[UserId],
+) -> anyhow::Result<HashMap<UserId, PublicUserProfile>> {
+    let mut cached_profiles = get_from_cache(redis.clone(), unique_uids).await?;
+
+    let missed_ids = unique_uids
+        .iter()
+        .copied()
+        .filter(|uid| !cached_profiles.contains_key(uid))
+        .collect_vec();
     if missed_ids.is_empty() {
         return Ok(cached_profiles);
     }
@@ -110,6 +196,7 @@ pub(crate) async fn get_common_user_profile(
             following_count: u.following_count.unwrap_or(0),
             is_following: None,
             is_followed_by: None,
+            is_creator: false,
         })
         .into_iter()
         .map(|x| (x.uid, x))

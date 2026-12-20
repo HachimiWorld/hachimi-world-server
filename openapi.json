@@ -12975,6 +12975,10 @@
               "null"
             ]
           },
+          "is_creator": {
+            "description": "@since 261218",
+            "type": "boolean"
+          },
           "uid": {
             "type": "integer",
             "format": "int64"
@@ -12985,7 +12989,8 @@
         },
         "required": [
           "uid",
-          "username"
+          "username",
+          "is_creator"
         ]
       },
       "CommonError": {
@@ -15015,6 +15020,10 @@
               "null"
             ]
           },
+          "is_creator": {
+            "description": "@since 261218",
+            "type": "boolean"
+          },
           "uid": {
             "type": "integer",
             "format": "int64"
@@ -15025,7 +15034,8 @@
         },
         "required": [
           "uid",
-          "username"
+          "username",
+          "is_creator"
         ]
       },
       "ListByUserReq": {
@@ -15478,6 +15488,10 @@
               "null"
             ]
           },
+          "is_creator": {
+            "description": "@since 261218",
+            "type": "boolean"
+          },
           "uid": {
             "type": "integer",
             "format": "int64"
@@ -15488,7 +15502,8 @@
         },
         "required": [
           "uid",
-          "username"
+          "username",
+          "is_creator"
         ]
       },
       "MentionInput": {
@@ -15853,6 +15868,10 @@
               "null"
             ]
           },
+          "is_creator": {
+            "description": "@since 261218",
+            "type": "boolean"
+          },
           "uid": {
             "type": "integer",
             "format": "int64"
@@ -15863,7 +15882,8 @@
         },
         "required": [
           "uid",
-          "username"
+          "username",
+          "is_creator"
         ]
       },
       "MyLikeItem": {
@@ -16993,6 +17013,10 @@
           "is_banned": {
             "type": "boolean"
           },
+          "is_creator": {
+            "description": "@since 261218 — true iff not banned and has at least one public, non-hidden song",
+            "type": "boolean"
+          },
           "is_followed_by": {
             "description": "@since 260619 — None when viewing own profile or unauthenticated, or when caller uses `get_common_user_profile`",
             "type": [
@@ -17021,7 +17045,8 @@
           "is_banned",
           "connected_accounts",
           "follower_count",
-          "following_count"
+          "following_count",
+          "is_creator"
         ]
       },
       "PublishContentCheckStatus": {

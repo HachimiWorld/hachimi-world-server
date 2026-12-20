@@ -90,6 +90,8 @@ pub struct MentionActor {
     pub uid: UserId,
     pub username: String,
     pub avatar_url: Option<String>,
+    /// @since 261218
+    pub is_creator: bool,
 }
 
 /// A comment that mentioned the viewer, and what the comment is on.
@@ -385,13 +387,11 @@ pub async fn received_mentions(
         return Ok((vec![], next_cursor));
     }
 
-    let mut actor_ids: Vec<UserId> = rows.iter().map(|x| x.actor_uid).collect();
-    actor_ids.sort();
-    actor_ids.dedup();
-    let actors: HashMap<UserId, MentionActor> = UserDao::list_by_ids(pool, &actor_ids)
+    let actor_ids: Vec<UserId> = rows.iter().map(|x| x.actor_uid).collect();
+    let actors: HashMap<UserId, MentionActor> = crate::service::user::load_user_summaries(pool, &actor_ids)
         .await?
         .into_iter()
-        .map(|u| (u.id, MentionActor { uid: u.id, username: u.username, avatar_url: u.avatar_url }))
+        .map(|(uid, u)| (uid, MentionActor { uid: u.uid, username: u.username, avatar_url: u.avatar_url, is_creator: u.is_creator }))
         .collect();
 
     let mut views: HashMap<(MentionSource, i64), MentionSourceView> = HashMap::new();
