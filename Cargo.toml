@@ -64,6 +64,7 @@ strum = { version = "0.28.0", features = ["derive"] }
 aide = { version = "0.15.1", features = ["axum", "axum-json", "axum-query", "axum-multipart"] }
 schemars = { version = "0.9", features = ["chrono04", "uuid1"] }
 icu_properties = "2.3.0"
+disposable-emails = "0.1.1"
 
 [target.'cfg(not(target_env = "msvc"))'.dependencies]
 tikv-jemallocator = "0.7"

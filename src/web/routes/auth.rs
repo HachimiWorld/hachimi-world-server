@@ -74,6 +74,10 @@ async fn email_register(
     ClientUserAgent(ua): ClientUserAgent,
     req: Json<EmailRegisterReq>,
 ) -> WebResult<EmailRegisterResp> {
+    if verification_code::is_disposable_email(&req.email) {
+        err!("disposable_email", "Disposable email addresses are not supported")
+    }
+
     let captcha = consume_captcha(&mut state.redis_conn, &req.captcha_key).await?;
     if !captcha {
         err!("invalid_captcha", "Invalid captcha")
@@ -316,6 +320,10 @@ async fn send_email_code(
     State(state): State<AppState>,
     Json(req): Json<SendVerificationReq>,
 ) -> WebResult<()> {
+    if verification_code::is_disposable_email(&req.email) {
+        err!("disposable_email", "Disposable email addresses are not supported")
+    }
+
     let mut redis = state.redis_conn;
 
     let limit_absent: bool = verification_code::set_limit_nx(&mut redis, &req.email).await?;
