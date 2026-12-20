@@ -483,3 +483,128 @@ async fn test_disposable_email_blocked_on_send_code_and_register() {
     .await;
 }
 
+#[tokio::test]
+async fn test_send_email_code_validates_format_and_enforces_cooldown_and_clear() {
+    with_test_environment(|mut env| async move {
+        // Invalid format rejected before touching cooldown
+        let bad_fmt = env
+            .api
+            .post(
+                "/auth/send_email_code",
+                &SendVerificationReq {
+                    email: "not-an-email".to_string(),
+                },
+            )
+            .await
+            .parse_resp::<()>()
+            .await
+            .unwrap_err();
+        assert_eq!("invalid_email", bad_fmt.code);
+
+        // Trimmed normal email succeeds and triggers 60s cooldown on immediate resend
+        let email = format!("otp_{}@example.com", uuid::Uuid::new_v4());
+        let first = env
+            .api
+            .post(
+                "/auth/send_email_code",
+                &SendVerificationReq {
+                    email: format!("  {email}  "),
+                },
+            )
+            .await;
+        assert_is_ok(first).await;
+
+        let second = env
+            .api
+            .post(
+                "/auth/send_email_code",
+                &SendVerificationReq {
+                    email: email.clone(),
+                },
+            )
+            .await
+            .parse_resp::<()>()
+            .await
+            .unwrap_err();
+        assert_eq!("too_many_requests", second.code);
+
+        // Clear cooldown & code helper works cleanly
+        service::verification_code::clear_limit_and_code(&mut env.redis, &email)
+            .await
+            .unwrap();
+        let after_clear = env
+            .api
+            .post(
+                "/auth/send_email_code",
+                &SendVerificationReq { email },
+            )
+            .await;
+        assert_is_ok(after_clear).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_register_prevalidates_format_and_preserves_captcha_on_bad_code() {
+    with_test_environment(|mut env| async move {
+        let email = format!("reg_preval_{}@example.com", uuid::Uuid::new_v4());
+        let captcha_key = generate_pass_captcha_key(&env.api).await;
+
+        // Short password fails before consuming captcha
+        let short_pw = env
+            .api
+            .post(
+                "/auth/register/email",
+                &EmailRegisterReq {
+                    email: email.clone(),
+                    password: "short".to_string(),
+                    code: "000000".to_string(),
+                    device_info: "test".to_string(),
+                    captcha_key: captcha_key.clone(),
+                },
+            )
+            .await
+            .parse_resp::<hachimi_world_server::web::routes::auth::EmailRegisterResp>()
+            .await
+            .unwrap_err();
+        assert_eq!("invalid_password", short_pw.code);
+
+        // Wrong verification code preserves solved captcha for retry
+        let real_code = generate_pass_verification_code(&mut env.redis, &email).await;
+        let bad_code = env
+            .api
+            .post(
+                "/auth/register/email",
+                &EmailRegisterReq {
+                    email: format!("  {email}  "),
+                    password: "valid-password-123".to_string(),
+                    code: "999999".to_string(),
+                    device_info: "test".to_string(),
+                    captcha_key: captcha_key.clone(),
+                },
+            )
+            .await
+            .parse_resp::<hachimi_world_server::web::routes::auth::EmailRegisterResp>()
+            .await
+            .unwrap_err();
+        assert_eq!("invalid_verify_code", bad_code.code);
+
+        // Same captcha_key still succeeds once the right code (with spaces) is supplied
+        let ok_resp = env
+            .api
+            .post(
+                "/auth/register/email",
+                &EmailRegisterReq {
+                    email: format!("  {email}  "),
+                    password: "valid-password-123".to_string(),
+                    code: format!("  {real_code}  "),
+                    device_info: "test".to_string(),
+                    captcha_key,
+                },
+            )
+            .await;
+        assert_is_ok(ok_resp).await;
+    })
+    .await;
+}
+

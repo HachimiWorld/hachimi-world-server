@@ -29,6 +29,10 @@
 
 ### Changed
 
+- Hardened verification-code email delivery and registration validation:
+  - Verification-code emails now place the 6-digit code at the start of the subject (`{code} 是你的基米天堂验证码`), run SMTP via `spawn_blocking` with a 10-second timeout, and record `auth_email_send_duration_seconds` (`provider_bucket`, `outcome`) with explicit Prometheus buckets.
+  - `POST /auth/send_email_code` trims and pre-validates email syntax, enforces atomic per-IP (10m) and per-email (24h) quotas via `EXPIRE ... NX`, persists the code before SMTP delivery, and rolls back the cooldown + code if SMTP returns an error.
+  - `POST /auth/register/email`, `/auth/login/email`, and `/auth/reset_password` trim email/code inputs; registration runs format checks before touching CAPTCHA/OTP, preserves a solved CAPTCHA until user creation commits, and retries generated usernames on collision.
 - Blocked disposable / temporary email domains (backed by the `disposable-emails` 72k-domain blocklist with subdomain walking and allowlist protection for mainstream providers) on `POST /auth/send_email_code` and `POST /auth/register/email`, returning error code `disposable_email`.
 - `POST /auth/refresh_token` now updates non-empty `device_info` labels in place (trimmed and capped at 128 characters; blank values preserve the stored label) instead of rejecting with `inconsistent_device`, so client upgrades migrating to real device models never invalidate active sessions.
 - Completed Step 2 of `creators` table materialization (requires Step 1 deployed on all running instances first):

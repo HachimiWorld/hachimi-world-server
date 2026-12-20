@@ -1,4 +1,4 @@
-use crate::service::{content_check, creator};
+use crate::service::{content_check, creator, mailer};
 use crate::util::client_ua::parse_user_agent;
 use crate::web::activity::RequestClientContext;
 use crate::web::jwt::try_extract_bearer_uid;
@@ -120,6 +120,11 @@ fn prometheus_builder() -> PrometheusBuilder {
             DB_QUERY_SECONDS,
         )
         .unwrap()
+        .set_buckets_for_metric(
+            Matcher::Full(mailer::METRIC_AUTH_EMAIL_SEND_DURATION.to_string()),
+            mailer::AUTH_EMAIL_DURATION_BUCKETS,
+        )
+        .unwrap()
 }
 
 /// Ensures business error codes used as Prometheus labels are strictly bounded snake_case tokens.
@@ -238,6 +243,7 @@ mod tests {
             "recommend_get_from_db_duration_seconds",
             "recommend_random_get_from_db_duration_seconds",
             "creator_recommend_pool_build_duration_seconds",
+            "auth_email_send_duration_seconds",
         ];
         let recorder = prometheus_builder().build_recorder();
         metrics::with_local_recorder(&recorder, || {
