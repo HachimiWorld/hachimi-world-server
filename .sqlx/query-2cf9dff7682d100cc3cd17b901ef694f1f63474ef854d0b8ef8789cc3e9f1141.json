@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM song_play_daily_stats WHERE stat_date >= $1 AND stat_date <= $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Date",
+        "Date"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2cf9dff7682d100cc3cd17b901ef694f1f63474ef854d0b8ef8789cc3e9f1141"
+}

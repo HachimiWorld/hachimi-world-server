@@ -1,0 +1,32 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT\n                (source_extra->>'playlist_id')::bigint AS \"playlist_id!: PlaylistId\",\n                COUNT(*) AS \"plays!\"\n            FROM song_plays\n            WHERE song_id = ANY($1)\n              AND source_type = 'app.playlist'\n              AND source_extra ? 'playlist_id'\n              AND (source_extra->>'playlist_id') ~ '^[1-9][0-9]{0,17}$'\n              AND ($2::timestamptz IS NULL OR create_time >= $2)\n              AND create_time < $3\n            GROUP BY 1\n            ORDER BY 2 DESC, 1 ASC\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "playlist_id!: PlaylistId",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "plays!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8Array",
+        "Timestamptz",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "f728e05ff11ff737c27ec48f0d236106901b4709b0acf8ca3d5a053cf7bca383"
+}

@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            INSERT INTO song_play_daily_rollup_dates (stat_date, rolled_up_at)\n            SELECT d, $2 FROM UNNEST($1::date[]) AS d\n            ON CONFLICT (stat_date) DO UPDATE SET rolled_up_at = EXCLUDED.rolled_up_at\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "DateArray",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1834064bb7a4631f44865799ad26ff9d40b350a2d3daf636305164bff6b0d613"
+}

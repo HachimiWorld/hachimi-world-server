@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            INSERT INTO song_play_daily_source_stats (\n                stat_date,\n                song_id,\n                source_type,\n                play_count,\n                computed_at\n            )\n            SELECT\n                (create_time AT TIME ZONE $3)::date AS stat_date,\n                song_id,\n                COALESCE(NULLIF(btrim(source_type), ''), $5) AS source_type,\n                COUNT(*) AS play_count,\n                $4::timestamptz AS computed_at\n            FROM song_plays\n            WHERE create_time >= $1\n              AND create_time < $2\n            GROUP BY (create_time AT TIME ZONE $3)::date, song_id, COALESCE(NULLIF(btrim(source_type), ''), $5)\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Timestamptz",
+        "Text",
+        "Timestamptz",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8b4749a988d25e99c0f5b5164ad9dafb0fd660433b89980d868f0b376a39fc25"
+}
