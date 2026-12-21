@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT stat_date\n            FROM song_play_daily_rollup_dates\n            WHERE ($1::date IS NULL OR stat_date >= $1)\n              AND stat_date <= $2\n            ORDER BY stat_date ASC\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "stat_date",
+        "type_info": "Date",
+        "origin": {
+          "Table": {
+            "table": "song_play_daily_rollup_dates",
+            "name": "stat_date"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Date",
+        "Date"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "4bf5becb425696cc3edb5dab2354d85073cf9db6599272068c95b4447fc34952"
+}

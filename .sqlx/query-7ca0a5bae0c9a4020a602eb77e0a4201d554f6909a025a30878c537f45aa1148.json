@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM song_play_daily_source_stats WHERE stat_date = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Date"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7ca0a5bae0c9a4020a602eb77e0a4201d554f6909a025a30878c537f45aa1148"
+}

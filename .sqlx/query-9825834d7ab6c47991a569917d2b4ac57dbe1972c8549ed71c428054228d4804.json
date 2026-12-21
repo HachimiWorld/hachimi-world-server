@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            INSERT INTO song_play_daily_stats (\n                stat_date,\n                song_id,\n                total_plays,\n                signed_plays,\n                anonymous_plays,\n                manual_plays,\n                auto_plays,\n                computed_at\n            )\n            SELECT\n                (create_time AT TIME ZONE $3)::date AS stat_date,\n                song_id,\n                COUNT(*) AS total_plays,\n                COUNT(*) FILTER (WHERE user_id IS NOT NULL) AS signed_plays,\n                COUNT(*) FILTER (WHERE user_id IS NULL AND anonymous_uid IS NOT NULL) AS anonymous_plays,\n                COUNT(*) FILTER (WHERE source_extra->>'trigger' = 'manual') AS manual_plays,\n                COUNT(*) FILTER (WHERE source_extra->>'trigger' = 'auto') AS auto_plays,\n                $4::timestamptz AS computed_at\n            FROM song_plays\n            WHERE create_time >= $1\n              AND create_time < $2\n            GROUP BY (create_time AT TIME ZONE $3)::date, song_id\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Timestamptz",
+        "Text",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "9825834d7ab6c47991a569917d2b4ac57dbe1972c8549ed71c428054228d4804"
+}

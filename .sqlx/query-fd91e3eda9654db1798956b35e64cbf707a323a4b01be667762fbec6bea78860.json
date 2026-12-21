@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            INSERT INTO song_play_daily_rollup_dates (stat_date, rolled_up_at)\n            VALUES ($1, $2)\n            ON CONFLICT (stat_date) DO UPDATE SET rolled_up_at = EXCLUDED.rolled_up_at\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Date",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "fd91e3eda9654db1798956b35e64cbf707a323a4b01be667762fbec6bea78860"
+}

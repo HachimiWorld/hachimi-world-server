@@ -15,6 +15,7 @@
 //! - **Explicit dependencies**: Core functions take `&PgPool`, `&ConnectionManager`,
 //!   `&DailySeenCache`, and `&RedLock` rather than the full `AppState`.
 
+use crate::db::creator_analytics::SongPlayDailyRollupDao;
 use crate::db::daily_activity::{DailyMetric, DailyMetricDao, UserDailyActivityDao};
 use crate::db::user::UserId;
 use crate::util::client_ua::{ClientInfo, ClientPlatform};
@@ -408,7 +409,9 @@ pub async fn reconcile_and_rollup_day(pool: &PgPool, date: NaiveDate) -> anyhow:
     let (start_utc, end_utc) = shanghai_day_bounds(date);
     UserDailyActivityDao::backfill_from_song_plays(pool, start_utc, end_utc, SHANGHAI_TZ_NAME)
         .await?;
-    rollup_day(pool, date).await
+    let metric = rollup_day(pool, date).await?;
+    crate::service::creator_analytics::rollup_day(pool, date).await?;
+    Ok(metric)
 }
 
 /// Reconciles and rolls up `date` under the shared distributed lock.
@@ -453,14 +456,25 @@ pub async fn start_daily_rollup_job(
     let catchup_lock = state.red_lock.clone();
     tokio::spawn(async move {
         let yesterday = yesterday_shanghai(Utc::now());
-        match DailyMetricDao::get_by_date(&catchup_pool, yesterday).await {
-            Ok(None) => {
-                if let Err(e) = run_rollup_for_date(&catchup_pool, &catchup_lock, yesterday).await {
-                    error!("Startup daily metrics catch-up failed: {e:?}");
-                }
+        let needs_daily_metrics = match DailyMetricDao::get_by_date(&catchup_pool, yesterday).await {
+            Ok(None) => true,
+            Ok(Some(_)) => false,
+            Err(e) => {
+                warn!("Failed to check yesterday's daily_metrics on startup: {e:#}");
+                false
             }
-            Ok(Some(_)) => {}
-            Err(e) => warn!("Failed to check yesterday's daily_metrics on startup: {e:#}"),
+        };
+        let needs_creator_rollup = match SongPlayDailyRollupDao::has_date(&catchup_pool, yesterday).await {
+            Ok(exists) => !exists,
+            Err(e) => {
+                warn!("Failed to check yesterday's song_play_daily_rollup_dates on startup: {e:#}");
+                false
+            }
+        };
+        if needs_daily_metrics || needs_creator_rollup {
+            if let Err(e) = run_rollup_for_date(&catchup_pool, &catchup_lock, yesterday).await {
+                error!("Startup daily metrics catch-up failed: {e:?}");
+            }
         }
     });
 

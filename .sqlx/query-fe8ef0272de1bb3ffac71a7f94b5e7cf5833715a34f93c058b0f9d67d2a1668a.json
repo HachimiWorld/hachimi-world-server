@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT MIN(create_time) AS min_time, MAX(create_time) AS max_time FROM song_plays",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "min_time",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "max_time",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "fe8ef0272de1bb3ffac71a7f94b5e7cf5833715a34f93c058b0f9d67d2a1668a"
+}

@@ -1,0 +1,114 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT\n                stat_date,\n                song_id as \"song_id: _\",\n                total_plays,\n                signed_plays,\n                anonymous_plays,\n                manual_plays,\n                auto_plays,\n                computed_at\n            FROM song_play_daily_stats\n            WHERE song_id = ANY($1) AND ($2::date IS NULL OR stat_date >= $2) AND stat_date <= $3 ORDER BY stat_date ASC, song_id ASC",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "stat_date",
+        "type_info": "Date",
+        "origin": {
+          "Table": {
+            "table": "song_play_daily_stats",
+            "name": "stat_date"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "song_id: _",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "song_play_daily_stats",
+            "name": "song_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "total_plays",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "song_play_daily_stats",
+            "name": "total_plays"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "signed_plays",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "song_play_daily_stats",
+            "name": "signed_plays"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "anonymous_plays",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "song_play_daily_stats",
+            "name": "anonymous_plays"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "manual_plays",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "song_play_daily_stats",
+            "name": "manual_plays"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "auto_plays",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "song_play_daily_stats",
+            "name": "auto_plays"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "computed_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "song_play_daily_stats",
+            "name": "computed_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8Array",
+        "Date",
+        "Date"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "502f3b9528c11803531cc4e21776fc1aee7bde4a9570d581a8fb58bdcf4c72e4"
+}
