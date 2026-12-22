@@ -729,6 +729,8 @@ where
 pub struct SongSitemapEntry {
     pub display_id: String,
     pub update_time: DateTime<Utc>,
+    /// @since 261221
+    pub cover_art_url: String,
 }
 
 impl<'e> SongDao {
@@ -781,7 +783,10 @@ impl<'e> SongDao {
     /// Public songs for the sitemap, oldest first so sitemap file boundaries stay stable.
     /// @since 261002
     pub async fn list_sitemap_entries(executor: impl PgExecutor<'e>) -> sqlx::Result<Vec<SongSitemapEntry>> {
-        sqlx::query_as!(SongSitemapEntry, "SELECT display_id, update_time FROM songs WHERE is_private = false AND is_hidden = false ORDER BY id")
+        sqlx::query_as!(
+            SongSitemapEntry,
+            "SELECT display_id, update_time, cover_art_url FROM songs WHERE is_private = false AND is_hidden = false ORDER BY id"
+        )
             .fetch_all(executor)
             .await
     }

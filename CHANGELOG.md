@@ -34,6 +34,7 @@
 
 ### Changed
 
+- Extended song sitemap generation (`src/service/sitemap.rs`) with Google Image Sitemap entries (`xmlns:image="http://www.google.com/schemas/sitemap-image/1.1"` and `<image:image><image:loc>...</image:loc></image:image>`): `SongDao::list_sitemap_entries` now selects `cover_art_url`, `.webp` covers are mapped to their companion `.webp.jpg` via `service::upload::derived_jpeg_key` (matching the website's `og:image`, `<img src>`, and JSON-LD `primaryImageOfPage`), XML text is escaped before writing, and `pages_changed_at` is bumped to `2026-12-27` so existing song pages are recrawled after deploying the website SEO updates.
 - VRChat gateway: `GET /vrc/channel/list` now re-selects the `hot` and `recent` channels by itself once their list is older than `vrc.channel_auto_refresh_secs` (default 1800, `0` turns it off), so worlds no longer depend on visitors calling `/vrc/channel/refresh`. If the selection has not changed, the bank, `list_rev` and covers stay as they are. `recommend` is only replaced on request.
 - Hardened verification-code email delivery and registration validation:
   - Verification-code emails now place the 6-digit code at the start of the subject (`{code} 是你的基米天堂验证码`), run SMTP via `spawn_blocking` with a 10-second timeout, and record `auth_email_send_duration_seconds` (`provider_bucket`, `outcome`) with explicit Prometheus buckets.
