@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            SELECT\n                id,\n                version_name,\n                version_number,\n                changelog,\n                variant,\n                url,\n                size,\n                sha256,\n                release_time,\n                create_time,\n                update_time\n            FROM version\n            ORDER BY release_time DESC LIMIT $1 OFFSET $2",
+  "query": "\n            SELECT\n                id,\n                version_name,\n                version_number,\n                changelog,\n                variant,\n                url,\n                size,\n                sha256,\n                public_metadata,\n                release_time,\n                create_time,\n                update_time\n            FROM version\n            WHERE variant = $1 AND release_time <= $2 ORDER BY release_time DESC LIMIT 1",
   "describe": {
     "columns": [
       {
@@ -93,6 +93,17 @@
       },
       {
         "ordinal": 8,
+        "name": "public_metadata",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "version",
+            "name": "public_metadata"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
         "name": "release_time",
         "type_info": "Timestamptz",
         "origin": {
@@ -103,7 +114,7 @@
         }
       },
       {
-        "ordinal": 9,
+        "ordinal": 10,
         "name": "create_time",
         "type_info": "Timestamptz",
         "origin": {
@@ -114,7 +125,7 @@
         }
       },
       {
-        "ordinal": 10,
+        "ordinal": 11,
         "name": "update_time",
         "type_info": "Timestamptz",
         "origin": {
@@ -127,8 +138,8 @@
     ],
     "parameters": {
       "Left": [
-        "Int8",
-        "Int8"
+        "Text",
+        "Timestamptz"
       ]
     },
     "nullable": [
@@ -140,10 +151,11 @@
       false,
       true,
       true,
+      true,
       false,
       false,
       false
     ]
   },
-  "hash": "e76e60f76b1605511dbcb247fe94947f8c6d88ce6b7545989ade426fd5bc8978"
+  "hash": "7b4a50fac4584a30f984b5fe44ae212a578d658ec6c862208c3cffc9c4b4ea9e"
 }

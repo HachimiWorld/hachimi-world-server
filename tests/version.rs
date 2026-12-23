@@ -29,6 +29,7 @@ async fn test_publish_version() {
             url: "https://test.example.com/android/latest.apk".to_string(),
             size: None,
             sha256: None,
+            public_metadata: None,
             release_time: now,
         }).await.parse_resp::<PublishVersionResp>().await.unwrap();
         let resp = env.api.get_query("/version/latest", &LatestVersionReq {
@@ -55,6 +56,7 @@ async fn test_publish_version_without_token_should_fail() {
             url: "https://test.example.com/android/latest.apk".to_string(),
             size: None,
             sha256: None,
+            public_metadata: None,
             release_time: now,
         }).await;
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED)
@@ -76,6 +78,7 @@ async fn test_get_version_batch() {
                 url: "".to_string(),
                 size: None,
                 sha256: None,
+                public_metadata: None,
                 release_time: now,
             }).await.parse_resp::<PublishVersionResp>().await.unwrap();
         }
@@ -125,6 +128,7 @@ async fn test_get_latest_version_returns_latest_released_version_for_same_varian
             url: "https://test.example.com/android/v1.apk".to_string(),
             size: None,
             sha256: None,
+            public_metadata: None,
             release_time: first_release,
         }).await.parse_resp::<PublishVersionResp>().await.unwrap();
 
@@ -136,6 +140,7 @@ async fn test_get_latest_version_returns_latest_released_version_for_same_varian
             url: "https://test.example.com/android/v2.apk".to_string(),
             size: None,
             sha256: None,
+            public_metadata: None,
             release_time: latest_release,
         }).await.parse_resp::<PublishVersionResp>().await.unwrap();
 
@@ -166,6 +171,7 @@ async fn test_get_latest_version_skips_future_release() {
             url: "https://test.example.com/android/v1.apk".to_string(),
             size: None,
             sha256: None,
+            public_metadata: None,
             release_time: released_at,
         }).await.parse_resp::<PublishVersionResp>().await.unwrap();
 
@@ -177,6 +183,7 @@ async fn test_get_latest_version_skips_future_release() {
             url: "https://test.example.com/android/v2.apk".to_string(),
             size: None,
             sha256: None,
+            public_metadata: None,
             release_time: future_release,
         }).await.parse_resp::<PublishVersionResp>().await.unwrap();
 
@@ -205,6 +212,7 @@ async fn test_publish_version_clears_latest_cache() {
             url: "https://test.example.com/android/v1.apk".to_string(),
             size: None,
             sha256: None,
+            public_metadata: None,
             release_time: first_release,
         }).await.parse_resp::<PublishVersionResp>().await.unwrap();
 
@@ -221,6 +229,7 @@ async fn test_publish_version_clears_latest_cache() {
             url: "https://test.example.com/android/v2.apk".to_string(),
             size: None,
             sha256: None,
+            public_metadata: None,
             release_time: latest_release,
         }).await.parse_resp::<PublishVersionResp>().await.unwrap();
 
@@ -247,6 +256,7 @@ async fn test_get_version_batch_ignores_missing_variants() {
             url: "".to_string(),
             size: None,
             sha256: None,
+            public_metadata: None,
             release_time: now,
         }).await.parse_resp::<PublishVersionResp>().await.unwrap();
 
@@ -287,6 +297,7 @@ async fn test_get_version_batch_applies_latest_selection_rules() {
             url: "".to_string(),
             size: None,
             sha256: None,
+            public_metadata: None,
             release_time: old_release,
         }).await.parse_resp::<PublishVersionResp>().await.unwrap();
         env.api.post("/version/publish", &PublishVersionReq {
@@ -297,6 +308,7 @@ async fn test_get_version_batch_applies_latest_selection_rules() {
             url: "".to_string(),
             size: None,
             sha256: None,
+            public_metadata: None,
             release_time: future_release,
         }).await.parse_resp::<PublishVersionResp>().await.unwrap();
         env.api.post("/version/publish", &PublishVersionReq {
@@ -307,6 +319,7 @@ async fn test_get_version_batch_applies_latest_selection_rules() {
             url: "".to_string(),
             size: None,
             sha256: None,
+            public_metadata: None,
             release_time: old_release,
         }).await.parse_resp::<PublishVersionResp>().await.unwrap();
         env.api.post("/version/publish", &PublishVersionReq {
@@ -317,6 +330,7 @@ async fn test_get_version_batch_applies_latest_selection_rules() {
             url: "".to_string(),
             size: None,
             sha256: None,
+            public_metadata: None,
             release_time: latest_release,
         }).await.parse_resp::<PublishVersionResp>().await.unwrap();
 
@@ -346,6 +360,7 @@ async fn test_page_versions_returns_desc_order_and_total() {
             url: "".to_string(),
             size: None,
             sha256: None,
+            public_metadata: None,
             release_time: first_release,
         }).await.parse_resp::<PublishVersionResp>().await.unwrap();
         env.api.post("/version/publish", &PublishVersionReq {
@@ -356,6 +371,7 @@ async fn test_page_versions_returns_desc_order_and_total() {
             url: "".to_string(),
             size: None,
             sha256: None,
+            public_metadata: None,
             release_time: second_release,
         }).await.parse_resp::<PublishVersionResp>().await.unwrap();
         env.api.post("/version/publish", &PublishVersionReq {
@@ -366,6 +382,7 @@ async fn test_page_versions_returns_desc_order_and_total() {
             url: "".to_string(),
             size: None,
             sha256: None,
+            public_metadata: None,
             release_time: third_release,
         }).await.parse_resp::<PublishVersionResp>().await.unwrap();
 
@@ -399,6 +416,7 @@ async fn test_page_versions_filters_by_variant() {
             url: "".to_string(),
             size: None,
             sha256: None,
+            public_metadata: None,
             release_time: first_release,
         }).await.parse_resp::<PublishVersionResp>().await.unwrap();
         env.api.post("/version/publish", &PublishVersionReq {
@@ -409,6 +427,7 @@ async fn test_page_versions_filters_by_variant() {
             url: "".to_string(),
             size: None,
             sha256: None,
+            public_metadata: None,
             release_time: third_release,
         }).await.parse_resp::<PublishVersionResp>().await.unwrap();
         env.api.post("/version/publish", &PublishVersionReq {
@@ -419,6 +438,7 @@ async fn test_page_versions_filters_by_variant() {
             url: "".to_string(),
             size: None,
             sha256: None,
+            public_metadata: None,
             release_time: second_release,
         }).await.parse_resp::<PublishVersionResp>().await.unwrap();
 
@@ -451,6 +471,7 @@ async fn test_page_versions_clamps_page_index_and_page_size() {
             url: "".to_string(),
             size: None,
             sha256: None,
+            public_metadata: None,
             release_time: first_release,
         }).await.parse_resp::<PublishVersionResp>().await.unwrap();
         env.api.post("/version/publish", &PublishVersionReq {
@@ -461,6 +482,7 @@ async fn test_page_versions_clamps_page_index_and_page_size() {
             url: "".to_string(),
             size: None,
             sha256: None,
+            public_metadata: None,
             release_time: second_release,
         }).await.parse_resp::<PublishVersionResp>().await.unwrap();
 
@@ -497,6 +519,7 @@ async fn test_delete_version_without_token_should_fail() {
             url: "".to_string(),
             size: None,
             sha256: None,
+            public_metadata: None,
             release_time: Utc::now() - Duration::hours(1),
         }).await.parse_resp::<PublishVersionResp>().await.unwrap().id;
 
@@ -521,6 +544,7 @@ async fn test_delete_version_removes_data_from_latest_batch_and_page() {
             url: "".to_string(),
             size: None,
             sha256: None,
+            public_metadata: None,
             release_time: first_release,
         }).await.parse_resp::<PublishVersionResp>().await.unwrap().id;
         env.api.post("/version/publish", &PublishVersionReq {
@@ -531,6 +555,7 @@ async fn test_delete_version_removes_data_from_latest_batch_and_page() {
             url: "".to_string(),
             size: None,
             sha256: None,
+            public_metadata: None,
             release_time: second_release,
         }).await.parse_resp::<PublishVersionResp>().await.unwrap();
 
@@ -575,6 +600,7 @@ async fn test_delete_version_clears_latest_cache_and_falls_back() {
             url: "".to_string(),
             size: None,
             sha256: None,
+            public_metadata: None,
             release_time: old_release,
         }).await.parse_resp::<PublishVersionResp>().await.unwrap();
         let latest_id = env.api.post("/version/publish", &PublishVersionReq {
@@ -585,6 +611,7 @@ async fn test_delete_version_clears_latest_cache_and_falls_back() {
             url: "".to_string(),
             size: None,
             sha256: None,
+            public_metadata: None,
             release_time: latest_release,
         }).await.parse_resp::<PublishVersionResp>().await.unwrap().id;
 
@@ -620,6 +647,7 @@ async fn test_publish_version_with_package_metadata() {
             url: "https://test.example.com/windows/v1.msi".to_string(),
             size: Some(123_456_789),
             sha256: Some(hash.to_string()),
+            public_metadata: None,
             release_time: Utc::now() - Duration::hours(1),
         }).await.parse_resp::<PublishVersionResp>().await.unwrap();
 
@@ -673,6 +701,7 @@ async fn test_publish_version_rejects_invalid_package_metadata() {
             url: "".to_string(),
             size,
             sha256: sha256.map(|s| s.to_string()),
+            public_metadata: None,
             release_time: Utc::now(),
         };
 
@@ -703,6 +732,7 @@ async fn test_page_versions_skips_future_release() {
                 url: "".to_string(),
                 size: None,
                 sha256: None,
+                public_metadata: None,
                 release_time,
             }).await.parse_resp::<PublishVersionResp>().await.unwrap();
         }
@@ -716,5 +746,91 @@ async fn test_page_versions_skips_future_release() {
             assert_eq!(page.total, 1);
             assert_eq!(page.data.iter().map(|v| v.version_number).collect_vec(), vec![1]);
         }
+    }).await
+}
+
+
+#[tokio::test]
+async fn test_publish_and_read_public_metadata_on_latest_and_page() {
+    with_test_environment(|mut env| async move {
+        env.api.set_token("12345678".to_string());
+        let base = Utc::now() - Duration::hours(10);
+
+        env.api.post("/version/publish", &PublishVersionReq {
+            version_name: "1.9.4".to_string(),
+            version_number: 250,
+            changelog: "legacy".to_string(),
+            variant: "custom-ios".to_string(),
+            url: "https://storage.hachimi.world/legacy.ipa".to_string(),
+            size: Some(20_000_000),
+            sha256: None,
+            public_metadata: None,
+            release_time: base,
+        }).await.parse_resp::<PublishVersionResp>().await.unwrap();
+
+        let meta = serde_json::json!({
+            "bundle_id": "any.arbitrary.id",
+            "min_os_version": "16.0"
+        });
+        env.api.post("/version/publish", &PublishVersionReq {
+            version_name: "1.10.1".to_string(),
+            version_number: 266,
+            changelog: "with meta".to_string(),
+            variant: "custom-ios".to_string(),
+            url: "https://storage.hachimi.world/1.10.1.ipa".to_string(),
+            size: Some(23_200_000),
+            sha256: None,
+            public_metadata: Some(meta.clone()),
+            release_time: base + Duration::hours(1),
+        }).await.parse_resp::<PublishVersionResp>().await.unwrap();
+
+        let latest = env.api.get_query("/version/latest", &LatestVersionReq {
+            variant: "custom-ios".to_string(),
+        }).await.parse_resp::<Option<LatestVersionResp>>().await.unwrap().unwrap();
+        assert_eq!(latest.public_metadata, Some(meta.clone()));
+
+        let page = env.api.get_query("/version/page", &PageVersionsReq {
+            variant: Some("custom-ios".to_string()),
+            page_index: 0,
+            page_size: 50,
+        }).await.parse_resp::<PageVersionsResp>().await.unwrap();
+        assert_eq!(page.total, 2);
+        assert_eq!(page.data[0].version_number, 266);
+        assert_eq!(page.data[0].public_metadata, Some(meta));
+        assert_eq!(page.data[1].version_number, 250);
+        assert!(page.data[1].public_metadata.is_none());
+    }).await
+}
+
+#[tokio::test]
+async fn test_publish_version_validates_public_metadata() {
+    with_test_environment(|mut env| async move {
+        env.api.set_token("12345678".to_string());
+
+        let non_object = env.api.post("/version/publish", &PublishVersionReq {
+            version_name: "1.0.0".to_string(),
+            version_number: 1,
+            changelog: "".to_string(),
+            variant: "release-android".to_string(),
+            url: "https://storage.hachimi.world/a.apk".to_string(),
+            size: Some(100),
+            sha256: None,
+            public_metadata: Some(serde_json::json!(["not", "an", "object"])),
+            release_time: Utc::now() - Duration::hours(1),
+        }).await.parse_resp::<PublishVersionResp>().await.unwrap_err();
+        assert_eq!(non_object.code, "invalid_public_metadata");
+
+        let oversized = env.api.post("/version/publish", &PublishVersionReq {
+            version_name: "1.0.0".to_string(),
+            version_number: 1,
+            changelog: "".to_string(),
+            variant: "release-android".to_string(),
+            url: "https://storage.hachimi.world/a.apk".to_string(),
+            size: Some(100),
+            sha256: None,
+            public_metadata: Some(serde_json::json!({ "blob": "x".repeat(17 * 1024) })),
+            release_time: Utc::now() - Duration::hours(1),
+        }).await.parse_resp::<PublishVersionResp>().await.unwrap_err();
+        assert_eq!(oversized.code, "invalid_public_metadata");
     }).await
 }
