@@ -15485,6 +15485,9 @@
           "changelog": {
             "type": "string"
           },
+          "public_metadata": {
+            "description": "Optional structured public package metadata (safe to expose publicly). `None` for legacy rows.\n @since 261222"
+          },
           "release_time": {
             "type": "string",
             "format": "date-time"
@@ -17935,6 +17938,10 @@
         "properties": {
           "changelog": {
             "type": "string"
+          },
+          "public_metadata": {
+            "description": "Optional structured public package metadata (JSON object, max 16 KB).\n Only non-sensitive values safe to expose on public `/version/*` endpoints belong here.\n @since 261222",
+            "default": null
           },
           "release_time": {
             "type": "string",
