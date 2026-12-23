@@ -56,6 +56,9 @@ pub struct LatestVersionResp {
     /// Lowercase hex SHA-256 of the package. `None` for versions published without it.
     /// @since 261001
     pub sha256: Option<String>,
+    /// Optional structured public package metadata (safe to expose publicly). `None` for legacy rows.
+    /// @since 261222
+    pub public_metadata: Option<serde_json::Value>,
     pub release_time: DateTime<Utc>,
 }
 
@@ -69,6 +72,7 @@ impl From<Version> for LatestVersionResp {
             url: v.url,
             size: v.size,
             sha256: v.sha256,
+            public_metadata: v.public_metadata,
             release_time: v.release_time,
         }
     }
@@ -150,6 +154,11 @@ pub struct PublishVersionReq {
     /// @since 261001
     #[serde(default)]
     pub sha256: Option<String>,
+    /// Optional structured public package metadata (JSON object, max 16 KB).
+    /// Only non-sensitive values safe to expose on public `/version/*` endpoints belong here.
+    /// @since 261222
+    #[serde(default)]
+    pub public_metadata: Option<serde_json::Value>,
     pub release_time: DateTime<Utc>,
 }
 
@@ -171,6 +180,11 @@ async fn publish_version(
         Some(_) => err!("invalid_sha256", "SHA-256 must be 64 hex characters"),
         None => None,
     };
+    if let Some(public_metadata) = &req.public_metadata {
+        if let Err(msg) = validate_public_metadata(public_metadata) {
+            err!("invalid_public_metadata", "{}", msg)
+        }
+    }
 
     let entity = Version {
         id: 0,
@@ -181,6 +195,7 @@ async fn publish_version(
         url: req.url.clone(),
         size: req.size,
         sha256,
+        public_metadata: req.public_metadata.clone(),
         release_time: req.release_time,
         create_time: Utc::now(),
         update_time: Utc::now(),
@@ -204,6 +219,24 @@ async fn delete_version(
     VersionDao::delete_by_id(&state.sql_pool, req.id).await?;
     clear_cache(state.redis_conn.clone()).await?;
     ok!(())
+}
+
+const MAX_PUBLIC_METADATA_BYTES: usize = 16 * 1024;
+
+fn validate_public_metadata(metadata: &serde_json::Value) -> Result<(), String> {
+    if !metadata.is_object() {
+        return Err("public_metadata must be a JSON object".to_string());
+    }
+    let encoded_len = serde_json::to_vec(metadata)
+        .map_err(|_| "public_metadata could not be serialized".to_string())?
+        .len();
+    if encoded_len > MAX_PUBLIC_METADATA_BYTES {
+        return Err(format!(
+            "public_metadata exceeds {} bytes",
+            MAX_PUBLIC_METADATA_BYTES
+        ));
+    }
+    Ok(())
 }
 
 async fn get_from_cache_or_db(

@@ -16,6 +16,7 @@ macro_rules! query_versions {
                 url,
                 size,
                 sha256,
+                public_metadata,
                 release_time,
                 create_time,
                 update_time
@@ -35,6 +36,7 @@ macro_rules! query_versions {
                 url,
                 size,
                 sha256,
+                public_metadata,
                 release_time,
                 create_time,
                 update_time
@@ -60,6 +62,9 @@ pub struct Version {
     /// Lowercase hex SHA-256 of the package. `None` for versions published before 261001.
     /// @since 261001
     pub sha256: Option<String>,
+    /// Optional structured public package metadata (safe to expose publicly). `None` for legacy rows.
+    /// @since 261222
+    pub public_metadata: Option<serde_json::Value>,
     pub release_time: DateTime<Utc>,
     pub create_time: DateTime<Utc>,
     pub update_time: DateTime<Utc>,
@@ -99,9 +104,10 @@ where
                 url = $5,
                 size = $6,
                 sha256 = $7,
-                release_time = $8,
-                update_time = $9
-            WHERE id = $10",
+                public_metadata = $8,
+                release_time = $9,
+                update_time = $10
+            WHERE id = $11",
             value.version_name, 
             value.version_number, 
             value.changelog, 
@@ -109,6 +115,7 @@ where
             value.url, 
             value.size,
             value.sha256,
+            value.public_metadata,
             value.release_time, 
             value.update_time, 
             value.id
@@ -125,10 +132,11 @@ where
                 url,
                 size,
                 sha256,
+                public_metadata,
                 release_time,
                 create_time,
                 update_time
-            ) VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id",
+            ) VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id",
             value.version_name,
             value.version_number,
             value.changelog,
@@ -136,6 +144,7 @@ where
             value.url,
             value.size,
             value.sha256,
+            value.public_metadata,
             value.release_time,
             value.create_time,
             value.update_time
@@ -175,7 +184,7 @@ impl<'e> VersionDao {
         page_size: i64,
     ) -> sqlx::Result<Vec<Version>> {
         query_versions!(
-            "WHERE ($1::TEXT IS NULL OR variant = $1) AND release_time <= $2 ORDER BY release_time DESC LIMIT $3 OFFSET $4",
+            "WHERE ($1::TEXT IS NULL OR variant = $1) AND release_time <= $2 ORDER BY release_time DESC, version_number DESC, id DESC LIMIT $3 OFFSET $4",
             variant, end_time, page_size, page_index * page_size
         )
             .fetch_all(executor)
