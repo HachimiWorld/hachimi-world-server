@@ -30,6 +30,7 @@
 
 ### Changed
 
+- VRChat gateway: `GET /vrc/channel/list` now re-selects the `hot` and `recent` channels by itself once their list is older than `vrc.channel_auto_refresh_secs` (default 1800, `0` turns it off), so worlds no longer depend on visitors calling `/vrc/channel/refresh`. If the selection has not changed, the bank, `list_rev` and covers stay as they are. `recommend` is only replaced on request.
 - Hardened verification-code email delivery and registration validation:
   - Verification-code emails now place the 6-digit code at the start of the subject (`{code} 是你的基米天堂验证码`), run SMTP via `spawn_blocking` with a 10-second timeout, and record `auth_email_send_duration_seconds` (`provider_bucket`, `outcome`) with explicit Prometheus buckets.
   - `POST /auth/send_email_code` trims and pre-validates email syntax, enforces atomic per-IP (10m) and per-email (24h) quotas via `EXPIRE ... NX`, persists the code before SMTP delivery, and rolls back the cooldown + code if SMTP returns an error.
