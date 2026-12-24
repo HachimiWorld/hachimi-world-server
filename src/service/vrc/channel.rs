@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use rand::seq::SliceRandom;
-use redis::AsyncCommands;
+use redis::{AsyncCommands, ExistenceCheck, SetExpiry, SetOptions};
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
@@ -26,6 +26,20 @@ use crate::service::vrc::{
 use crate::web::state::AppState;
 
 const CHANNEL_STATE_TTL_SECS: u64 = 24 * 3600;
+/// Pause between two automatic attempts per `(world, channel)`, so a failing database or file host
+/// is not asked again by every poll of every VRChat client.
+const AUTO_REFRESH_RETRY_SECS: u64 = 60;
+
+/// Why [populate_or_refresh] runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RefreshMode {
+    /// Fill a channel that has no stored list yet.
+    ColdStart,
+    /// Somebody asked for a new selection: always rotate into the next bank.
+    Forced,
+    /// The stored list is old: rotate only if the selection has really changed.
+    Auto,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct ChannelMeta {
@@ -89,6 +103,14 @@ fn slot_key(world: VrcWorld, channel: VrcChannel, slot: usize) -> String {
         world.as_str(),
         channel.as_str(),
         slot
+    )
+}
+
+fn auto_refresh_key(world: VrcWorld, channel: VrcChannel) -> String {
+    format!(
+        "vrc:{}:ch:{}:auto_refresh",
+        world.as_str(),
+        channel.as_str()
     )
 }
 
@@ -189,7 +211,54 @@ pub async fn list_channels(state: &AppState, world: VrcWorld) -> Result<VrcChann
     })
 }
 
+/// Whether `channel` follows data that changes by itself. `recommend` is a random sample: replacing
+/// it unasked would only swap songs under the visitors who are looking at them.
+fn follows_live_data(channel: VrcChannel) -> bool {
+    matches!(channel, VrcChannel::Hot | VrcChannel::Recent)
+}
+
+fn is_auto_refresh_due(
+    channel: VrcChannel,
+    last_refresh_epoch: i64,
+    now_epoch: i64,
+    max_age_secs: i64,
+) -> bool {
+    max_age_secs > 0 && follows_live_data(channel) && now_epoch - last_refresh_epoch >= max_age_secs
+}
+
+/// Same songs, files and covers in the same order. Titles and counters may differ.
+fn is_same_selection(stored: &[StoredSlot], fresh: &[StoredSlot]) -> bool {
+    stored.len() == fresh.len()
+        && stored.iter().zip(fresh).all(|(a, b)| {
+            a.slot == b.slot
+                && a.song_id == b.song_id
+                && a.audio_url == b.audio_url
+                && a.cover_url == b.cover_url
+        })
+}
+
+/// Lets one caller per [AUTO_REFRESH_RETRY_SECS] try the automatic refresh.
+async fn claim_auto_refresh(
+    state: &AppState,
+    world: VrcWorld,
+    channel: VrcChannel,
+) -> Result<bool, VrcError> {
+    let mut redis = state.redis_conn.clone();
+    let opts = SetOptions::default()
+        .conditional_set(ExistenceCheck::NX)
+        .with_expiration(SetExpiry::EX(AUTO_REFRESH_RETRY_SECS));
+    let claimed: Option<String> = redis
+        .set_options(auto_refresh_key(world, channel), 1, opts)
+        .await
+        .map_err(anyhow::Error::from)?;
+    Ok(claimed.is_some())
+}
+
 /// Returns the active buffer bank for `(world, channel)`, initializing bank `a` on cold start.
+///
+/// The hot and recent channels are re-selected here once their list is older than
+/// `channel_auto_refresh_secs`. The caller who finds it old waits for the new one; everybody else
+/// keeps getting the stored list, and so does this caller if the refresh fails.
 pub async fn get_channel_list(
     state: &AppState,
     world: VrcWorld,
@@ -197,10 +266,26 @@ pub async fn get_channel_list(
 ) -> Result<VrcChannelListResp, VrcError> {
     if let Some(meta) = read_meta(state, world, channel).await? {
         if let Some(slots) = read_bank(state, world, channel, meta.active_bank).await? {
+            let due = is_auto_refresh_due(
+                channel,
+                meta.last_refresh_epoch,
+                Utc::now().timestamp(),
+                state.vrc.cfg.channel_auto_refresh_secs,
+            );
+            if due && claim_auto_refresh(state, world, channel).await? {
+                match populate_or_refresh(state, world, channel, RefreshMode::Auto).await {
+                    Ok(resp) => return Ok(resp),
+                    Err(err) => warn!(
+                        error = ?err,
+                        channel = channel.as_str(),
+                        "Automatic VRC channel refresh failed; serving the stored list"
+                    ),
+                }
+            }
             return Ok(build_list_resp(world, channel, &meta, &slots, false));
         }
     }
-    populate_or_refresh(state, world, channel, false).await
+    populate_or_refresh(state, world, channel, RefreshMode::ColdStart).await
 }
 
 /// Rotates `(world, channel)` into the next ring-buffer bank unless another refresh is in-flight
@@ -210,17 +295,57 @@ pub async fn refresh_channel(
     world: VrcWorld,
     channel: VrcChannel,
 ) -> Result<VrcChannelListResp, VrcError> {
-    populate_or_refresh(state, world, channel, true).await
+    populate_or_refresh(state, world, channel, RefreshMode::Forced).await
+}
+
+/// Writes a bank, its slots and then the pointer to it. The pointer goes last so that readers never
+/// see a bank that is not complete.
+async fn store_bank(
+    state: &AppState,
+    world: VrcWorld,
+    channel: VrcChannel,
+    meta: &ChannelMeta,
+    slots: &[StoredSlot],
+) -> Result<(), VrcError> {
+    let mut redis = state.redis_conn.clone();
+    let bank_json = serde_json::to_string(slots).map_err(anyhow::Error::from)?;
+    let _: () = redis
+        .set_ex(
+            bank_key(world, channel, meta.active_bank),
+            bank_json,
+            CHANNEL_STATE_TTL_SECS,
+        )
+        .await
+        .map_err(anyhow::Error::from)?;
+
+    for entry in slots {
+        let entry_json = serde_json::to_string(entry).map_err(anyhow::Error::from)?;
+        let _: () = redis
+            .set_ex(
+                slot_key(world, channel, entry.slot),
+                entry_json,
+                CHANNEL_STATE_TTL_SECS,
+            )
+            .await
+            .map_err(anyhow::Error::from)?;
+    }
+
+    let meta_json = serde_json::to_string(meta).map_err(anyhow::Error::from)?;
+    let _: () = redis
+        .set_ex(meta_key(world, channel), meta_json, CHANNEL_STATE_TTL_SECS)
+        .await
+        .map_err(anyhow::Error::from)?;
+    Ok(())
 }
 
 async fn populate_or_refresh(
     state: &AppState,
     world: VrcWorld,
     channel: VrcChannel,
-    force_rotate: bool,
+    mode: RefreshMode,
 ) -> Result<VrcChannelListResp, VrcError> {
     let lock_key = refresh_lock_key(world, channel);
-    let guard = if force_rotate {
+    let guard = if mode != RefreshMode::ColdStart {
         state
             .red_lock
             .try_lock(&lock_key)
@@ -256,7 +381,7 @@ async fn populate_or_refresh(
     };
 
     if let Some(ref meta) = existing_meta {
-        if !force_rotate {
+        if mode == RefreshMode::ColdStart {
             if let Some(slots) = read_bank(state, world, channel, meta.active_bank).await? {
                 return Ok(build_list_resp(world, channel, meta, &slots, false));
             }
@@ -280,8 +405,30 @@ async fn populate_or_refresh(
     }
 
     let wall_size = world.wall_size();
-    let offset = next_bank * wall_size;
     let primary_len = candidates.len().min(wall_size);
+
+    // Nothing new: keep the bank, so clients do not download 20 covers again for the same wall.
+    // Its keys are still written once more, for fresh titles and counters and a new expiry.
+    if let (RefreshMode::Auto, Some(meta)) = (mode, existing_meta.as_ref()) {
+        if let Some(stored) = read_bank(state, world, channel, meta.active_bank).await? {
+            let bank_offset = meta.active_bank * wall_size;
+            let fresh: Vec<StoredSlot> = candidates[..primary_len]
+                .iter()
+                .enumerate()
+                .map(|(i, song)| song_to_stored_slot(song, bank_offset + i, Some(i), now_epoch))
+                .collect();
+            if is_same_selection(&stored, &fresh) {
+                let kept_meta = ChannelMeta {
+                    last_refresh_epoch: now_epoch,
+                    ..meta.clone()
+                };
+                store_bank(state, world, channel, &kept_meta, &fresh).await?;
+                return Ok(build_list_resp(world, channel, &kept_meta, &fresh, false));
+            }
+        }
+    }
+
+    let offset = next_bank * wall_size;
     let mut selected: Vec<PublicSongDetail> = candidates[..primary_len].to_vec();
     let mut spares: std::collections::VecDeque<PublicSongDetail> =
         candidates[primary_len..].iter().cloned().collect();
@@ -312,7 +459,12 @@ async fn populate_or_refresh(
     for (wall_index, (song, status)) in selected.drain(..).zip(statuses).enumerate() {
         let flat_slot = offset + wall_index;
         if status.is_ok() {
-            stored_slots.push(song_to_stored_slot(&song, flat_slot, Some(wall_index), now_epoch));
+            stored_slots.push(song_to_stored_slot(
+                &song,
+                flat_slot,
+                Some(wall_index),
+                now_epoch,
+            ));
             continue;
         }
         // Try spare candidates to fill this wall position with a verified cover.
@@ -356,29 +508,6 @@ async fn populate_or_refresh(
         *ts = now_epoch;
     }
 
-    let mut redis = state.redis_conn.clone();
-    let bank_json = serde_json::to_string(&stored_slots).map_err(anyhow::Error::from)?;
-    let _: () = redis
-        .set_ex(
-            bank_key(world, channel, next_bank),
-            bank_json,
-            CHANNEL_STATE_TTL_SECS,
-        )
-        .await
-        .map_err(anyhow::Error::from)?;
-
-    for entry in &stored_slots {
-        let entry_json = serde_json::to_string(entry).map_err(anyhow::Error::from)?;
-        let _: () = redis
-            .set_ex(
-                slot_key(world, channel, entry.slot),
-                entry_json,
-                CHANNEL_STATE_TTL_SECS,
-            )
-            .await
-            .map_err(anyhow::Error::from)?;
-    }
-
     let new_meta = ChannelMeta {
         active_bank: next_bank,
         list_rev: next_rev,
@@ -386,11 +515,7 @@ async fn populate_or_refresh(
         last_refresh_epoch: now_epoch,
         bank_populated_at,
     };
-    let meta_json = serde_json::to_string(&new_meta).map_err(anyhow::Error::from)?;
-    let _: () = redis
-        .set_ex(meta_key(world, channel), meta_json, CHANNEL_STATE_TTL_SECS)
-        .await
-        .map_err(anyhow::Error::from)?;
+    store_bank(state, world, channel, &new_meta, &stored_slots).await?;
 
     Ok(build_list_resp(
         world,
@@ -565,4 +690,63 @@ async fn supplement_with_recent(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn slot(slot: usize, song: i64, cover: &str, plays: i64) -> StoredSlot {
+        StoredSlot {
+            slot,
+            wall_index: Some(slot % 20),
+            song_id: SongId(song),
+            display_id: format!("JM-TEST-{song:03}"),
+            title: format!("Song {song}"),
+            artist: "Artist".to_string(),
+            origin_title: String::new(),
+            duration_secs: 120,
+            play_count: plays,
+            like_count: 0,
+            tags: vec![],
+            audio_format: "mp3".to_string(),
+            audio_url: format!("https://storage.hachimi.world/songs/{song}.mp3"),
+            cover_url: cover.to_string(),
+            cover_rev: String::new(),
+            replay_gain: None,
+            bound_at: 0,
+        }
+    }
+
+    #[test]
+    fn only_old_lists_of_live_channels_are_due() {
+        assert!(!is_auto_refresh_due(VrcChannel::Hot, 1_000, 2_799, 1_800));
+        assert!(is_auto_refresh_due(VrcChannel::Hot, 1_000, 2_800, 1_800));
+        assert!(is_auto_refresh_due(VrcChannel::Recent, 1_000, 9_999, 1_800));
+        assert!(!is_auto_refresh_due(
+            VrcChannel::Recommend,
+            1_000,
+            9_999,
+            1_800
+        ));
+        assert!(!is_auto_refresh_due(VrcChannel::Hot, 1_000, 9_999, 0));
+    }
+
+    #[test]
+    fn selection_ignores_counters_but_not_order_or_cover() {
+        let stored = [slot(0, 1, "a", 10), slot(1, 2, "b", 5)];
+        assert!(is_same_selection(
+            &stored,
+            &[slot(0, 1, "a", 99), slot(1, 2, "b", 6)]
+        ));
+        assert!(!is_same_selection(
+            &stored,
+            &[slot(0, 2, "b", 5), slot(1, 1, "a", 10)]
+        ));
+        assert!(!is_same_selection(
+            &stored,
+            &[slot(0, 1, "new", 10), slot(1, 2, "b", 5)]
+        ));
+        assert!(!is_same_selection(&stored, &stored[..1]));
+    }
 }

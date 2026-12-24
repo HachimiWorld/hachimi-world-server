@@ -41,6 +41,9 @@ pub struct VrcCfg {
     pub mp3_only: bool,
     /// Minimum seconds between two refreshes of the same `(world, channel)`.
     pub channel_refresh_cooldown_secs: i64,
+    /// Age in seconds after which `GET /vrc/channel/list` re-selects the hot and recent channels by
+    /// itself, so visitors never have to press refresh to see new songs. `0` turns this off.
+    pub channel_auto_refresh_secs: i64,
     /// Minimum seconds an older channel bank must stay intact before the ring buffer may
     /// overwrite it (prevents ABA stomp under rapid consecutive refreshes).
     pub channel_bank_min_residency_secs: i64,
@@ -78,6 +81,7 @@ impl Default for VrcCfg {
         Self {
             mp3_only: true,
             channel_refresh_cooldown_secs: 20,
+            channel_auto_refresh_secs: 1800,
             channel_bank_min_residency_secs: 180,
             random_lease_secs: 45,
             queue_room_ttl_secs: 900,
