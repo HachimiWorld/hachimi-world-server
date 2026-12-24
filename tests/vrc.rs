@@ -911,3 +911,105 @@ async fn test_vrc_queue_pin_lockout_advance_cooldown_and_slot_cleanup() {
     })
     .await;
 }
+
+async fn get_channel_list(client: &reqwest::Client, base: &str, channel: &str) -> Value {
+    client
+        .get(format!("{base}/api/vrc/channel/list?world=vinyl_lounge&channel={channel}"))
+        .header("X-Real-IP", "203.0.113.70")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap()
+}
+
+/// Makes the stored list look `age_secs` old and forgets that a refresh was tried recently.
+async fn age_channel(env: &mut TestEnvironment, channel: &str, age_secs: i64) {
+    let meta_key = format!("vrc:vinyl_lounge:ch:{channel}:meta");
+    let raw: String = env.redis.get(&meta_key).await.unwrap();
+    let mut meta: Value = serde_json::from_str(&raw).unwrap();
+    meta["last_refresh_epoch"] = json!(Utc::now().timestamp() - age_secs);
+    let _: () = env.redis.set(&meta_key, meta.to_string()).await.unwrap();
+    let _: () = env
+        .redis
+        .del(format!("vrc:vinyl_lounge:ch:{channel}:auto_refresh"))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn test_vrc_channel_list_refreshes_itself_when_old() {
+    let opts = TestOptions {
+        vrc_cfg: Some(VrcCfg {
+            channel_refresh_cooldown_secs: 0,
+            channel_bank_min_residency_secs: 0,
+            channel_auto_refresh_secs: 600,
+            ..VrcCfg::default()
+        }),
+        ..Default::default()
+    };
+
+    with_test_environment_with(opts, |mut env| async move {
+        let user = with_new_random_test_user(&mut env).await;
+        seed_song(&env, user.uid, 1, "mp3", None, false, None).await;
+        let client = no_redirect_client();
+        let base = env.api.base_url().to_string();
+
+        for channel in ["recent", "recommend"] {
+            let first = get_channel_list(&client, &base, channel).await;
+            assert_eq!(first["buffer"], "a", "{channel}");
+            assert_eq!(first["items"].as_array().unwrap().len(), 1, "{channel}");
+        }
+        let (new_song, jpeg) = seed_song(&env, user.uid, 2, "mp3", None, false, None).await;
+
+        // Still young: the stored list is served as it is.
+        age_channel(&mut env, "recent", 500).await;
+        let young = get_channel_list(&client, &base, "recent").await;
+        assert_eq!(young["buffer"], "a");
+        assert_eq!(young["items"].as_array().unwrap().len(), 1);
+
+        // Old, and there is a new song: rotates into the next bank with its cover.
+        tokio::time::sleep(Duration::from_millis(80)).await; // RedLock releases asynchronously
+        age_channel(&mut env, "recent", 601).await;
+        let fresh = get_channel_list(&client, &base, "recent").await;
+        assert_eq!(fresh["buffer"], "b");
+        assert_eq!(fresh["list_rev"], 2);
+        assert_eq!(fresh["refreshed"], true);
+        assert_eq!(fresh["items"].as_array().unwrap().len(), 2);
+        let slot = fresh["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["id"].as_i64() == Some(new_song.0))
+            .expect("the new song is on the wall")["slot"]
+            .as_u64()
+            .unwrap();
+        let copied = env
+            .file_host
+            .download(&format!("vrc/vinyl_lounge/channel/recent/slot-{slot}.jpg"))
+            .await
+            .expect("its cover has been copied");
+        assert_eq!(copied, jpeg);
+
+        // Old again, but nothing new: same bank and revision, and the list counts as fresh again.
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        age_channel(&mut env, "recent", 601).await;
+        let same = get_channel_list(&client, &base, "recent").await;
+        assert_eq!(same["buffer"], "b");
+        assert_eq!(same["list_rev"], 2);
+        assert_eq!(same["refreshed"], false);
+        assert_eq!(same["updated_at"], fresh["updated_at"]);
+        assert_eq!(same["items"], fresh["items"]);
+        let raw: String = env.redis.get("vrc:vinyl_lounge:ch:recent:meta").await.unwrap();
+        let meta: Value = serde_json::from_str(&raw).unwrap();
+        assert!(Utc::now().timestamp() - meta["last_refresh_epoch"].as_i64().unwrap() < 60);
+
+        // A random selection is never replaced unasked.
+        age_channel(&mut env, "recommend", 6000).await;
+        let random = get_channel_list(&client, &base, "recommend").await;
+        assert_eq!(random["buffer"], "a");
+        assert_eq!(random["items"].as_array().unwrap().len(), 1);
+    })
+    .await;
+}
