@@ -253,8 +253,7 @@ pub struct Song {
     /// @deprecated since 20250925
     pub like_count: i64,
     /// Marked private ("only visible to me") by its uploader; only [SongDao::set_private] mutates
-    /// it after insertion. Defaults to false for review snapshots saved without it.
-    #[serde(default)]
+    /// it after insertion.
     pub is_private: bool,
     /// Hidden by the platform: only the uploader can see it, and only [SongDao::set_hidden] changes
     /// it. Defaults to false for review snapshots saved before it existed.

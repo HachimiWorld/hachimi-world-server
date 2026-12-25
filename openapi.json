@@ -17548,8 +17548,7 @@
           },
           "is_private": {
             "description": "Marked private (\"only visible to me\") by its uploader. Only the uploader (or committee\n reviewers when a report case exists) gets it from the detail endpoints; public lists leave\n it out.\n @since 261222",
-            "type": "boolean",
-            "default": false
+            "type": "boolean"
           },
           "like_count": {
             "type": "integer",
@@ -17616,7 +17615,8 @@
           "like_count",
           "external_links",
           "create_time",
-          "release_time"
+          "release_time",
+          "is_private"
         ]
       },
       "PublicUserProfile": {

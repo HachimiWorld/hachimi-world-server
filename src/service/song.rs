@@ -53,7 +53,6 @@ pub struct PublicSongDetail {
     /// reviewers when a report case exists) gets it from the detail endpoints; public lists leave
     /// it out.
     /// @since 261222
-    #[serde(default)]
     pub is_private: bool,
     /// Hidden by the platform. Only its uploader gets it from the detail endpoints; lists leave
     /// it out.
