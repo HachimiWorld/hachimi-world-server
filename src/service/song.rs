@@ -192,9 +192,9 @@ pub async fn get_detail_with_cache(
                         Ok(x) => {
                             cached.insert(song_id, x);
                         }
-                        Err(_) => {
+                        Err(e) => {
                             // Written by another version of the server: read it from the database.
-                            warn!("Failed to parse cache for song id: {}", song_id);
+                            warn!("Failed to parse cache for song id {}, falling back to DB: {e:?}", song_id);
                             missed_ids.push(song_id);
                         }
                     }
@@ -260,41 +260,39 @@ pub async fn get_public_detail_with_cache_legacy(
 
     for (idx, x) in cache.iter().enumerate() {
         let song_id = song_id_list[idx];
-        match x {
-            Some(cache) => {
-                // Cached
-                if cache == "null" {
-                    result.push(None);
-                } else {
-                    match serde_json::from_str::<PublicSongDetail>(&cache) {
-                        Ok(x) => {
-                            result.push(x.is_public().then_some(x))
-                        }
-                        Err(_) => {
-                            result.push(None);
-                            warn!("Failed to parse cache for song id: {}", song_id);
-                        }
-                    }
+        let parsed = match x {
+            Some(raw) if raw == "null" => {
+                result.push(None);
+                continue;
+            }
+            Some(raw) => match serde_json::from_str::<PublicSongDetail>(raw) {
+                Ok(detail) => Some(detail),
+                Err(e) => {
+                    warn!("Failed to parse cache for song id {}, falling back to DB: {e:?}", song_id);
+                    None
                 }
+            },
+            None => None,
+        };
+
+        if let Some(detail) = parsed {
+            result.push(detail.is_public().then_some(detail));
+            continue;
+        }
+
+        // Not cached or failed to parse: fetch from database and refresh cache
+        let data = get_from_db_by_id(&redis, sql_pool, song_id).await?;
+        let cache_key = format!("song:detail:{}", song_id);
+        match data {
+            Some(data) => {
+                let cache_key_display_id = format!("song:detail:{}", data.display_id);
+                let _: () = redis.set_ex(cache_key, serde_json::to_string(&data)?, rand::random_range(30 * 60..40 * 60)).await?;
+                let _: () = redis.set_ex(cache_key_display_id, serde_json::to_string(&data)?, rand::random_range(30 * 60..40 * 60)).await?;
+                result.push(data.is_public().then_some(data))
             }
             None => {
-                // Not cached, fetch from database
-                // TODO: Batch fetch from database
-                let data = get_from_db_by_id(&redis, sql_pool, song_id).await?;
-                let cache_key = format!("song:detail:{}", song_id);
-                match data {
-                    Some(data) => {
-                        // Set cache both for id and display_id
-                        let cache_key_display_id = format!("song:detail:{}", data.display_id);
-                        let _: () = redis.set_ex(cache_key, serde_json::to_string(&data)?, rand::random_range(30 * 60..40 * 60)).await?;
-                        let _: () = redis.set_ex(cache_key_display_id, serde_json::to_string(&data)?, rand::random_range(30 * 60..40 * 60)).await?;
-                        result.push(data.is_public().then_some(data))
-                    }
-                    None => {
-                        let _: () = redis.set_ex(cache_key, "null", rand::random_range(30 * 60..40 * 60)).await?;
-                        result.push(None)
-                    }
-                }
+                let _: () = redis.set_ex(cache_key, "null", rand::random_range(30 * 60..40 * 60)).await?;
+                result.push(None)
             }
         }
     }
