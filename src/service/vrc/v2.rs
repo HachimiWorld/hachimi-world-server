@@ -179,7 +179,7 @@ async fn read_catalog(state: &AppState) -> Result<Option<(i64, String)>, VrcErro
 
 /// Starts a refresh unless one is running or has just failed on any instance. Only logs problems:
 /// they must not keep a caller from the catalog that is already there.
-async fn spawn_refresh(state: &AppState) {
+pub(crate) async fn spawn_refresh(state: &AppState) {
     let mut redis = state.redis_conn.clone();
     let opts = SetOptions::default()
         .conditional_set(ExistenceCheck::NX)
@@ -450,6 +450,7 @@ mod tests {
             release_time: Utc::now(),
             gain: Some(-7.85),
             explicit: None,
+            is_private: false,
             is_hidden: false,
         }
     }

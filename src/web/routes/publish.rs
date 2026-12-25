@@ -987,7 +987,7 @@ async fn change_jmid(
         err!("operation_in_progress", "Operation in progress")
     }
 
-    let mut song = SongDao::get_by_id(&state.sql_pool, req.song_id).await?
+    let song = SongDao::get_by_id(&state.sql_pool, req.song_id).await?
         .ok_or_else(|| common!("not_found", "Song not found"))?;
     if song.uploader_uid != claims.uid() {
         err!("permission_denied", "Permission denied")
@@ -1017,6 +1017,11 @@ async fn change_jmid(
     };
     // 5. Update the song's jmid, and the corresponding review id
     let mut tx = state.sql_pool.begin().await?;
+    let mut song = SongDao::get_by_id_for_update(&mut *tx, req.song_id).await?
+        .ok_or_else(|| common!("not_found", "Song not found"))?;
+    if song.uploader_uid != claims.uid() {
+        err!("permission_denied", "Permission denied")
+    }
 
     let old_jmid = song.display_id;
     song.display_id = req.new_jmid.clone();
@@ -1029,7 +1034,8 @@ async fn change_jmid(
 
     tx.commit().await?;
 
-    // 7. Update search index
+    // 7. Update search index & clear stale old JMID detail key
+    let _ = state.redis_conn.clone().del(format!("song:detail:{old_jmid}")).await;
     refresh_song_search_and_caches(&state, song.id).await;
     ok!(())
 }

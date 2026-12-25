@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT COUNT(*) FROM songs WHERE uploader_uid = $1 AND ($2 OR NOT is_hidden)",
+  "query": "SELECT COUNT(*) FROM songs WHERE uploader_uid = $1 AND ($2 OR (NOT is_private AND NOT is_hidden))",
   "describe": {
     "columns": [
       {
@@ -20,5 +20,5 @@
       null
     ]
   },
-  "hash": "6fd79e9e660cbf8514f1ccd43109dbbe36158ed0a3cfb6134ab7ccef86838b1f"
+  "hash": "2b5260fe4e1ba8b5d8451fd45fcc2c87b1ae924f3e349d8bad389a6f919266cd"
 }

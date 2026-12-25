@@ -268,9 +268,9 @@ pub async fn get_documents_batch(
     song_ids: &[SongId]
 ) -> anyhow::Result<Vec<SongDocument>> {
     let mut documents: Vec<SongDocument> = vec![];
-    // Hidden songs stay out of the index
+    // Non-public songs (private or hidden) stay out of the index
     let songs: HashMap<SongId, _> = SongDao::list_by_ids(pool, &song_ids).await?.into_iter()
-        .filter(|x| !x.is_hidden)
+        .filter(|x| x.is_public())
         .map(|x| (x.id, x))
         .collect();
     let mut crews: HashMap<SongId, _> = query!(

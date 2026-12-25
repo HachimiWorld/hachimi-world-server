@@ -312,3 +312,776 @@ async fn test_likes_validation() {
         assert_is_err(invalid_size).await;
     }).await;
 }
+
+#[tokio::test]
+async fn test_song_set_private_and_visibility_isolation() {
+    use crate::common::publish::publish_template;
+    use hachimi_world_server::service::user::PublicUserProfile;
+    use hachimi_world_server::web::routes::comment::{
+        CreateReq as CommentCreateReq, CreateResp as CommentCreateResp, ListReq as CommentListReq,
+        ListResp as CommentListResp,
+    };
+    use hachimi_world_server::web::routes::play_history::{CursorReq, CursorResp, TouchReq};
+    use hachimi_world_server::web::routes::playlist::{
+        AddSongReq, CreatePlaylistReq, CreatePlaylistResp, DetailReq as PlaylistDetailReq,
+        DetailResp as PlaylistDetailResp,
+    };
+    use hachimi_world_server::web::routes::publish::review::ApproveReviewReq;
+    use hachimi_world_server::web::routes::publish::{ModifyReq, ModifyResp};
+    use hachimi_world_server::web::routes::report::SubmitReq as ReportSubmitReq;
+    use hachimi_world_server::web::routes::song::{
+        DetailByIdReq, PageByUserResp, PreviewPlayReq, SetPrivateReq,
+    };
+    use hachimi_world_server::web::routes::user::GetProfileReq;
+
+    with_test_environment(|mut env| async move {
+        let (owner, contributor, song) = setup_song(&mut env).await;
+        let fan = with_new_random_test_user(&mut env).await;
+        let stranger = with_new_random_test_user(&mut env).await;
+
+        // Fan likes, adds to playlist, plays, and comments while public.
+        env.api.set_token(fan.token.access_token.clone());
+        assert_is_ok(
+            env.api
+                .post(
+                    "/song/likes/like",
+                    &LikeReq {
+                        song_id: song.id,
+                        playback_position_secs: Some(10),
+                    },
+                )
+                .await,
+        )
+        .await;
+        let playlist: CreatePlaylistResp = env
+            .api
+            .post(
+                "/playlist/create",
+                &CreatePlaylistReq {
+                    name: "Favorites".into(),
+                    description: None,
+                    is_public: true,
+                },
+            )
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+        assert_is_ok(
+            env.api
+                .post(
+                    "/playlist/add_song",
+                    &AddSongReq {
+                        playlist_id: playlist.id,
+                        song_id: song.id,
+                    },
+                )
+                .await,
+        )
+        .await;
+        assert_is_ok(
+            env.api
+                .post(
+                    "/play_history/touch",
+                    &TouchReq {
+                        song_id: song.id,
+                        source: None,
+                        source_extra: None,
+                    },
+                )
+                .await,
+        )
+        .await;
+        let _: CommentCreateResp = env
+            .api
+            .post(
+                "/comment/create",
+                &CommentCreateReq {
+                    target_type: "song".into(),
+                    target_id: song.id.0,
+                    content: "好听".into(),
+                    reply_to_id: None,
+                    mentions: vec![],
+                },
+            )
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+
+        // Warm visitor page_by_user cache before making the song private.
+        let public_before: PageByUserResp = env
+            .api
+            .get_query(
+                "/song/page_by_user",
+                &PageByUserReq {
+                    user_id: owner.uid,
+                    page: Some(0),
+                    size: Some(20),
+                },
+            )
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+        assert_eq!(public_before.total, 1);
+        assert_eq!(public_before.songs.len(), 1);
+        assert!(!public_before.songs[0].is_private);
+
+        let profile_before: PublicUserProfile = env
+            .api
+            .get_query("/user/profile", &GetProfileReq { uid: owner.uid })
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+        assert!(profile_before.is_creator);
+
+        // Non-owner cannot toggle is_private; non-existent song returns not_found.
+        let denied = env
+            .api
+            .post(
+                "/song/set_private",
+                &SetPrivateReq {
+                    song_id: song.id,
+                    is_private: true,
+                },
+            )
+            .await
+            .parse_resp::<DetailResp>()
+            .await
+            .unwrap_err();
+        assert_eq!(denied.code, "permission_denied");
+
+        env.api.set_token(owner.token.access_token.clone());
+        let missing = env
+            .api
+            .post(
+                "/song/set_private",
+                &SetPrivateReq {
+                    song_id: SongId(999_999),
+                    is_private: true,
+                },
+            )
+            .await
+            .parse_resp::<DetailResp>()
+            .await
+            .unwrap_err();
+        assert_eq!(missing.code, "not_found");
+
+        // Owner marks song as private ("only visible to me").
+        let priv_detail: DetailResp = env
+            .api
+            .post(
+                "/song/set_private",
+                &SetPrivateReq {
+                    song_id: song.id,
+                    is_private: true,
+                },
+            )
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+        assert!(priv_detail.is_private);
+        assert!(!priv_detail.is_hidden);
+
+        // Owner still reads detail, own page_by_user, and historical comments.
+        let owner_detail: DetailResp = env
+            .api
+            .get_query("/song/detail", &DetailReq { id: song.jmid.clone() })
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+        assert!(owner_detail.is_private);
+        let owner_page: PageByUserResp = env
+            .api
+            .get_query(
+                "/song/page_by_user",
+                &PageByUserReq {
+                    user_id: owner.uid,
+                    page: Some(0),
+                    size: Some(20),
+                },
+            )
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+        assert_eq!(owner_page.total, 1);
+        assert_eq!(owner_page.songs.len(), 1);
+        assert!(owner_page.songs[0].is_private);
+        let owner_comments: CommentListResp = env
+            .api
+            .get_query(
+                "/comment/list",
+                &CommentListReq {
+                    target_type: "song".into(),
+                    target_id: song.id.0,
+                    order: None,
+                    after_time: None,
+                    after_comment_id: None,
+                    limit: None,
+                },
+            )
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+        assert_eq!(owner_comments.threads.len(), 1);
+
+        // Creator badge drops when the user's only song becomes private.
+        let profile_private: PublicUserProfile = env
+            .api
+            .get_query("/user/profile", &GetProfileReq { uid: owner.uid })
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+        assert!(!profile_private.is_creator);
+
+        // Anonymous & other users cannot read detail, discover, search, comment, like, report, or touch play.
+        env.api.clear_token();
+        assert_eq!(
+            env.api
+                .get_query("/song/detail", &DetailReq { id: song.jmid.clone() })
+                .await
+                .parse_resp::<DetailResp>()
+                .await
+                .unwrap_err()
+                .code,
+            "not_found"
+        );
+        assert_eq!(
+            env.api
+                .get_query("/song/detail_by_id", &DetailByIdReq { id: song.id })
+                .await
+                .parse_resp::<DetailResp>()
+                .await
+                .unwrap_err()
+                .code,
+            "not_found"
+        );
+        let anon_page: PageByUserResp = env
+            .api
+            .get_query(
+                "/song/page_by_user",
+                &PageByUserReq {
+                    user_id: owner.uid,
+                    page: Some(0),
+                    size: Some(20),
+                },
+            )
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+        assert_eq!(anon_page.total, 0);
+        assert!(anon_page.songs.is_empty());
+
+        let recent: RecentResp = env
+            .api
+            .get_query(
+                "/song/recent_v2",
+                &RecentReq {
+                    cursor: None,
+                    limit: None,
+                    after: None,
+                },
+            )
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+        assert!(recent.songs.iter().all(|s| s.id != song.id));
+
+        // Wait briefly for Meilisearch delete task to settle, then verify search omits it.
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        let search: SearchResp = env
+            .api
+            .get_query(
+                "/song/search",
+                &SearchReq {
+                    q: "Test Song".into(),
+                    limit: Some(10),
+                    offset: Some(0),
+                    filter: None,
+                    sort_by: None,
+                },
+            )
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+        assert!(search.hits.iter().all(|s| s.id != song.id));
+
+        assert_is_err(
+            env.api
+                .post_raw("/song/preview_play")
+                .header("X-Real-IP", "198.51.100.7")
+                .json(&PreviewPlayReq {
+                    song_id: song.id,
+                    referrer_kind: None,
+                })
+                .send()
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_is_err(
+            env.api
+                .post_raw("/play_history/touch_anonymous")
+                .header("X-Real-IP", "198.51.100.7")
+                .json(&TouchReq {
+                    song_id: song.id,
+                    source: None,
+                    source_extra: None,
+                })
+                .send()
+                .await
+                .unwrap(),
+        )
+        .await;
+
+        // Fan sees unavailable placeholders in playlist & likes, and play history omits it.
+        env.api.set_token(fan.token.access_token.clone());
+        let pl_detail: PlaylistDetailResp = env
+            .api
+            .get_query("/playlist/detail", &PlaylistDetailReq { id: playlist.id })
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+        assert!(pl_detail.songs.is_empty());
+        assert_eq!(pl_detail.unavailable_songs.len(), 1);
+        assert_eq!(pl_detail.unavailable_songs[0].song_id, song.id);
+
+        let likes_page: MyLikesResp = env
+            .api
+            .get_query(
+                "/song/likes/page_my_likes",
+                &MyLikesReq {
+                    page_index: 0,
+                    page_size: 20,
+                },
+            )
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+        assert!(likes_page.data.is_empty());
+        assert_eq!(likes_page.unavailable.len(), 1);
+        assert_eq!(likes_page.unavailable[0].song_id, song.id);
+
+        let history: CursorResp = env
+            .api
+            .get_query("/play_history/cursor", &CursorReq { cursor: None, size: 20 })
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+        assert!(history.list.iter().all(|h| h.song_info.id != song.id));
+
+        // Stranger cannot like, add to playlist, comment, list comments, touch play, or report.
+        env.api.set_token(stranger.token.access_token.clone());
+        assert_is_err(
+            env.api
+                .post(
+                    "/song/likes/like",
+                    &LikeReq {
+                        song_id: song.id,
+                        playback_position_secs: None,
+                    },
+                )
+                .await,
+        )
+        .await;
+        assert_is_err(
+            env.api
+                .post(
+                    "/play_history/touch",
+                    &TouchReq {
+                        song_id: song.id,
+                        source: None,
+                        source_extra: None,
+                    },
+                )
+                .await,
+        )
+        .await;
+        assert_is_err(
+            env.api
+                .get_query(
+                    "/comment/list",
+                    &CommentListReq {
+                        target_type: "song".into(),
+                        target_id: song.id.0,
+                        order: None,
+                        after_time: None,
+                        after_comment_id: None,
+                        limit: None,
+                    },
+                )
+                .await,
+        )
+        .await;
+        assert_is_err(
+            env.api
+                .post(
+                    "/comment/create",
+                    &CommentCreateReq {
+                        target_type: "song".into(),
+                        target_id: song.id.0,
+                        content: "偷听".into(),
+                        reply_to_id: None,
+                        mentions: vec![],
+                    },
+                )
+                .await,
+        )
+        .await;
+        assert_is_err(
+            env.api
+                .post(
+                    "/report/submit",
+                    &ReportSubmitReq {
+                        target_type: "song".into(),
+                        target_id: song.id.0,
+                        reason: "spam".into(),
+                        detail: None,
+                    },
+                )
+                .await,
+        )
+        .await;
+
+        // Modifying a private song preserves `is_private = true` after review approval.
+        env.api.set_token(owner.token.access_token.clone());
+        let template = publish_template(&env).await;
+        let modified: ModifyResp = env
+            .api
+            .post(
+                "/publish/modify",
+                &ModifyReq {
+                    song_id: song.id,
+                    song_temp_id: None,
+                    cover_temp_id: None,
+                    title: template.title.clone(),
+                    subtitle: "Updated While Private".into(),
+                    description: template.description.clone(),
+                    lyrics: template.lyrics.clone(),
+                    tag_ids: template.tag_ids.clone(),
+                    creation_info: template.creation_info.clone(),
+                    production_crew: template.production_crew.clone(),
+                    external_links: template.external_links.clone(),
+                    explicit: false,
+                    comment: None,
+                },
+            )
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+        env.api.set_token(contributor.token.access_token.clone());
+        assert_is_ok(
+            env.api
+                .post(
+                    "/publish/review/approve",
+                    &ApproveReviewReq {
+                        review_id: modified.review_id,
+                        comment: None,
+                    },
+                )
+                .await,
+        )
+        .await;
+
+        env.api.clear_token();
+        assert_is_err(
+            env.api
+                .get_query("/song/detail", &DetailReq { id: song.jmid.clone() })
+                .await,
+        )
+        .await;
+        env.api.set_token(owner.token.access_token.clone());
+        let after_modify: DetailResp = env
+            .api
+            .get_query("/song/detail", &DetailReq { id: song.jmid.clone() })
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+        assert!(after_modify.is_private);
+        assert_eq!(after_modify.subtitle, "Updated While Private");
+
+        // Restoring public visibility makes everything immediately visible again.
+        let restored: DetailResp = env
+            .api
+            .post(
+                "/song/set_private",
+                &SetPrivateReq {
+                    song_id: song.id,
+                    is_private: false,
+                },
+            )
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+        assert!(!restored.is_private);
+
+        env.api.clear_token();
+        let pub_detail: DetailResp = env
+            .api
+            .get_query("/song/detail", &DetailReq { id: song.jmid.clone() })
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+        assert!(!pub_detail.is_private);
+
+        let profile_restored: PublicUserProfile = env
+            .api
+            .get_query("/user/profile", &GetProfileReq { uid: owner.uid })
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+        assert!(profile_restored.is_creator);
+
+        env.api.set_token(fan.token.access_token.clone());
+        let pl_restored: PlaylistDetailResp = env
+            .api
+            .get_query("/playlist/detail", &PlaylistDetailReq { id: playlist.id })
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+        assert_eq!(pl_restored.songs.len(), 1);
+        assert!(pl_restored.unavailable_songs.is_empty());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_song_private_and_moderation_hide_orthogonality() {
+    use crate::common::publish::publish_template;
+    use hachimi_world_server::web::routes::committee::MemberReq;
+    use hachimi_world_server::web::routes::publish::review::ApproveReviewReq;
+    use hachimi_world_server::web::routes::publish::{ModifyReq, ModifyResp};
+    use hachimi_world_server::web::routes::report::{
+        ResolveReq, ResolveResp, SubmitReq as ReportSubmitReq, SubmitResp as ReportSubmitResp,
+    };
+    use hachimi_world_server::web::routes::song::{DetailByIdReq, SetPrivateReq};
+
+    with_test_environment(|mut env| async move {
+        let (owner, contributor, song) = setup_song(&mut env).await;
+        let reporter = with_new_random_test_user(&mut env).await;
+        let committee_member = with_new_random_test_user(&mut env).await;
+        let bystander = with_new_random_test_user(&mut env).await;
+
+        // Appoint a committee member.
+        env.api.set_token(contributor.token.access_token.clone());
+        assert_is_ok(
+            env.api
+                .post("/committee/appoint", &MemberReq { uid: committee_member.uid })
+                .await,
+        )
+        .await;
+
+        // Reporter submits a report while the song is still public.
+        env.api.set_token(reporter.token.access_token.clone());
+        let report: ReportSubmitResp = env
+            .api
+            .post(
+                "/report/submit",
+                &ReportSubmitReq {
+                    target_type: "song".into(),
+                    target_id: song.id.0,
+                    reason: "copyright".into(),
+                    detail: None,
+                },
+            )
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+
+        // Owner panics and sets `is_private = true` before moderation handles the case.
+        env.api.set_token(owner.token.access_token.clone());
+        let priv_resp: DetailResp = env
+            .api
+            .post(
+                "/song/set_private",
+                &SetPrivateReq {
+                    song_id: song.id,
+                    is_private: true,
+                },
+            )
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+        assert!(priv_resp.is_private);
+
+        // Bystander gets not_found, but committee member & contributor CAN still fetch detail to inspect evidence!
+        env.api.set_token(bystander.token.access_token.clone());
+        assert_is_err(
+            env.api
+                .get_query("/song/detail", &DetailReq { id: song.jmid.clone() })
+                .await,
+        )
+        .await;
+
+        env.api.set_token(committee_member.token.access_token.clone());
+        let member_view: DetailResp = env
+            .api
+            .get_query("/song/detail", &DetailReq { id: song.jmid.clone() })
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+        assert_eq!(member_view.id, song.id);
+        assert!(member_view.is_private);
+
+        // Contributor upholds the report and applies platform `hide`.
+        env.api.set_token(contributor.token.access_token.clone());
+        let _: ResolveResp = env
+            .api
+            .post(
+                "/report/resolve",
+                &ResolveReq {
+                    target_type: "song".into(),
+                    target_id: song.id.0,
+                    verdict: "agree".into(),
+                    note: Some("confirmed".into()),
+                    content_actions: vec!["hide".into()],
+                    author_reason: Some("侵权内容需修改".into()),
+                    ignore_reports: false,
+                    up_to_report_id: report.report_id,
+                },
+            )
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+
+        // While hidden by platform moderation, owner cannot toggle `is_private` to bypass or confuse state.
+        env.api.set_token(owner.token.access_token.clone());
+        let blocked_toggle = env
+            .api
+            .post(
+                "/song/set_private",
+                &SetPrivateReq {
+                    song_id: song.id,
+                    is_private: false,
+                },
+            )
+            .await
+            .parse_resp::<DetailResp>()
+            .await
+            .unwrap_err();
+        assert_eq!(blocked_toggle.code, "song_is_hidden");
+
+        // Owner submits a modification and contributor approves: platform `is_hidden` lifts,
+        // while uploader's `is_private` remains `true` (never forcibly exposed!).
+        let template = publish_template(&env).await;
+        let modified: ModifyResp = env
+            .api
+            .post(
+                "/publish/modify",
+                &ModifyReq {
+                    song_id: song.id,
+                    song_temp_id: None,
+                    cover_temp_id: None,
+                    title: template.title.clone(),
+                    subtitle: "Fixed Copyright".into(),
+                    description: template.description.clone(),
+                    lyrics: template.lyrics.clone(),
+                    tag_ids: template.tag_ids.clone(),
+                    creation_info: template.creation_info.clone(),
+                    production_crew: template.production_crew.clone(),
+                    external_links: template.external_links.clone(),
+                    explicit: false,
+                    comment: None,
+                },
+            )
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+        env.api.set_token(contributor.token.access_token.clone());
+        assert_is_ok(
+            env.api
+                .post(
+                    "/publish/review/approve",
+                    &ApproveReviewReq {
+                        review_id: modified.review_id,
+                        comment: None,
+                    },
+                )
+                .await,
+        )
+        .await;
+
+        // Still private to outsiders!
+        env.api.set_token(bystander.token.access_token.clone());
+        assert_is_err(
+            env.api
+                .get_query("/song/detail_by_id", &DetailByIdReq { id: song.id })
+                .await,
+        )
+        .await;
+
+        // Owner sees `is_hidden == false && is_private == true`, accurate notification, and can now restore public!
+        env.api.set_token(owner.token.access_token.clone());
+        let after_lift: DetailResp = env
+            .api
+            .get_query("/song/detail_by_id", &DetailByIdReq { id: song.id })
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+        assert!(!after_lift.is_hidden);
+        assert!(after_lift.is_private);
+
+        let notif_body: String = sqlx::query_scalar(
+            "SELECT body FROM notifications WHERE recipient_uid = $1 AND notification_type = 'publish.modify_approved' ORDER BY create_time DESC LIMIT 1",
+        )
+        .bind(owner.uid)
+        .fetch_one(&env.pool)
+        .await
+        .unwrap();
+        assert!(
+            notif_body.ends_with("作品平台隐藏已解除，当前仍为仅自己可见。"),
+            "unexpected notification body: {notif_body}"
+        );
+
+        let now_public: DetailResp = env
+            .api
+            .post(
+                "/song/set_private",
+                &SetPrivateReq {
+                    song_id: song.id,
+                    is_private: false,
+                },
+            )
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+        assert!(!now_public.is_private);
+        assert!(!now_public.is_hidden);
+
+        env.api.clear_token();
+        assert_is_ok(
+            env.api
+                .get_query("/song/detail_by_id", &DetailByIdReq { id: song.id })
+                .await,
+        )
+        .await;
+    })
+    .await;
+}

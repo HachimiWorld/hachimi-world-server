@@ -252,6 +252,9 @@ pub struct Song {
     /// Like count is deprecated because it should be got from like history
     /// @deprecated since 20250925
     pub like_count: i64,
+    /// Marked private ("only visible to me") by its uploader; only [SongDao::set_private] mutates
+    /// it after insertion. Defaults to false for review snapshots saved without it.
+    #[serde(default)]
     pub is_private: bool,
     /// Hidden by the platform: only the uploader can see it, and only [SongDao::set_hidden] changes
     /// it. Defaults to false for review snapshots saved before it existed.
@@ -265,6 +268,13 @@ pub struct Song {
     pub explicit: Option<bool>,
     // Since 251105
     pub gain: Option<f32>,
+}
+
+impl Song {
+    /// Publicly visible iff neither marked private by its uploader nor hidden by platform moderation.
+    pub const fn is_public(&self) -> bool {
+        !self.is_private && !self.is_hidden
+    }
 }
 
 /// Values of `song_origin_info.origin_type`.
@@ -347,8 +357,8 @@ where
     fn list_by_create_time_after(executor: E, create_time: DateTime<Utc>, limit: i64) -> impl Future<Output=sqlx::Result<Vec<Self::Entity>>>;
     fn list_by_create_time_before(executor: E, create_time: DateTime<Utc>, limit: i64) -> impl Future<Output=sqlx::Result<Vec<Self::Entity>>>;
     fn list_random(executor: E, limit: i64) -> impl Future<Output=sqlx::Result<Vec<SongId>>>;
-    fn page_by_user(executor: E, user_id: UserId, include_hidden: bool, page: i64, size: i64) -> impl Future<Output=sqlx::Result<Vec<Self::Entity>>>;
-    fn count_by_user(executor: E, user_id: UserId, include_hidden: bool) -> impl Future<Output=sqlx::Result<i64>>;
+    fn page_by_user(executor: E, user_id: UserId, include_non_public: bool, page: i64, size: i64) -> impl Future<Output=sqlx::Result<Vec<Self::Entity>>>;
+    fn count_by_user(executor: E, user_id: UserId, include_non_public: bool) -> impl Future<Output=sqlx::Result<i64>>;
     fn count_likes(executor: E, song_id: SongId) -> impl Future<Output=sqlx::Result<i64>>;
     fn count_likes_batch(executor: E, song_ids: &[SongId]) -> impl Future<Output=sqlx::Result<HashMap<SongId, i64>>>;
     fn count_likes_by_user(executor: E, user_id: UserId) -> impl Future<Output=sqlx::Result<i64>>;
@@ -402,13 +412,12 @@ where
                 creation_type = $11,
                 play_count = $12,
                 like_count = $13,
-                is_private = $14,
-                release_time = $15,
-                create_time = $16,
-                update_time = $17,
-                explicit = $18,
-                gain = $19
-            WHERE id = $20",
+                release_time = $14,
+                create_time = $15,
+                update_time = $16,
+                explicit = $17,
+                gain = $18
+            WHERE id = $19",
             value.display_id,
             value.title,
             value.subtitle,
@@ -422,7 +431,6 @@ where
             value.creation_type,
             value.play_count,
             value.like_count,
-            value.is_private,
             value.release_time,
             value.create_time,
             value.update_time,
@@ -564,17 +572,17 @@ where
         Ok(rows.into_iter().map(|x| x.id).collect_vec())
     }
 
-    async fn page_by_user(executor: E, user_id: UserId, include_hidden: bool, page: i64, size: i64) -> sqlx::Result<Vec<Self::Entity>> {
+    async fn page_by_user(executor: E, user_id: UserId, include_non_public: bool, page: i64, size: i64) -> sqlx::Result<Vec<Self::Entity>> {
         query_songs!(
-            "WHERE uploader_uid = $1 AND ($2 OR NOT is_hidden) ORDER BY id DESC LIMIT $3 OFFSET $4",
-            user_id as UserId, include_hidden, size, page * size
+            "WHERE uploader_uid = $1 AND ($2 OR (NOT is_private AND NOT is_hidden)) ORDER BY id DESC LIMIT $3 OFFSET $4",
+            user_id as UserId, include_non_public, size, page * size
         ).fetch_all(executor).await
     }
 
-    async fn count_by_user(executor: E, user_id: UserId, include_hidden: bool) -> sqlx::Result<i64> {
+    async fn count_by_user(executor: E, user_id: UserId, include_non_public: bool) -> sqlx::Result<i64> {
         sqlx::query!(
-            "SELECT COUNT(*) FROM songs WHERE uploader_uid = $1 AND ($2 OR NOT is_hidden)",
-            user_id as UserId, include_hidden
+            "SELECT COUNT(*) FROM songs WHERE uploader_uid = $1 AND ($2 OR (NOT is_private AND NOT is_hidden))",
+            user_id as UserId, include_non_public
         ).fetch_one(executor).await.map(|r| r.count.unwrap_or(0))
     }
 
@@ -722,6 +730,25 @@ impl<'e> SongDao {
         query_songs!("WHERE id = $1 FOR UPDATE", id as SongId)
             .fetch_optional(executor)
             .await
+    }
+
+    /// Returns whether the song exists.
+    /// @since 261222
+    pub async fn set_private(
+        executor: impl PgExecutor<'e>,
+        id: SongId,
+        private: bool,
+        update_time: DateTime<Utc>,
+    ) -> sqlx::Result<bool> {
+        sqlx::query!(
+            "UPDATE songs SET is_private = $2, update_time = $3 WHERE id = $1",
+            id as SongId,
+            private,
+            update_time,
+        )
+        .execute(executor)
+        .await
+        .map(|x| x.rows_affected() > 0)
     }
 
     /// Returns whether the song exists.

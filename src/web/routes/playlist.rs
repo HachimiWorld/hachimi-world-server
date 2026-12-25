@@ -430,7 +430,7 @@ async fn add_song(
     let mut playlist = check_ownership_for_update(&claims, &mut tx, req.playlist_id).await?;
 
     let song = SongDao::get_by_id(&mut *tx, req.song_id).await?
-        .filter(|x| !x.is_hidden || x.uploader_uid == claims.uid())
+        .filter(|x| x.is_public() || x.uploader_uid == claims.uid())
         .ok_or_else(|| common!("song_not_found", "Song not found"))?;
 
     let songs = PlaylistDao::list_songs(&mut *tx, playlist.id).await?;

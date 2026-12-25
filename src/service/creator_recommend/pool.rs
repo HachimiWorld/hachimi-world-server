@@ -296,3 +296,10 @@ async fn save_to_cache(
         .await?;
     Ok(())
 }
+
+/// Clears the cached creator recommendation snapshot so catalog visibility changes take effect immediately.
+pub async fn invalidate_snapshot_cache(mut redis: ConnectionManager) {
+    if let Err(e) = redis.del(SNAPSHOT_CACHE_KEY).await {
+        warn!("Failed to invalidate creator recommendation snapshot cache: {e:?}");
+    }
+}
