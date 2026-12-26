@@ -83,6 +83,7 @@ origin:
 #   mp3_only: true
 #   channel_refresh_cooldown_secs: 20
 #   channel_auto_refresh_secs: 1800
+#   v2_catalog_refresh_secs: 300
 #   channel_bank_min_residency_secs: 180
 #   random_lease_secs: 45
 #   queue_room_ttl_secs: 900

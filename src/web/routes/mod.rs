@@ -29,6 +29,7 @@ pub mod feed;
 pub mod origin;
 pub mod recommend;
 pub mod vrc;
+pub mod vrc_v2;
 pub mod creator;
 
 use crate::web::state::AppState;

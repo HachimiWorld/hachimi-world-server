@@ -115,7 +115,7 @@ struct QueueAudioQuery {
     v: Option<u8>,
 }
 
-fn record_http_metric(world: Option<VrcWorld>, endpoint: &'static str, status: StatusCode) {
+pub(super) fn record_http_metric(world: Option<VrcWorld>, endpoint: &'static str, status: StatusCode) {
     let world_label = world.map_or("unknown", VrcWorld::as_str);
     metrics::counter!(
         METRIC_VRC_HTTP_REQUESTS_TOTAL,
@@ -165,10 +165,10 @@ fn is_safe_redirect_url(raw: &str) -> bool {
         && parsed.password().is_none()
 }
 
-fn redirect_response(world: VrcWorld, endpoint: &'static str, audio_url: &str) -> Response {
+pub(super) fn redirect_response(world: Option<VrcWorld>, endpoint: &'static str, audio_url: &str) -> Response {
     if !is_safe_redirect_url(audio_url) {
         return error_response(
-            Some(world),
+            world,
             endpoint,
             VrcError::Internal(anyhow::anyhow!("Rejected unsafe audio redirect target")),
         );
@@ -179,18 +179,18 @@ fn redirect_response(world: VrcWorld, endpoint: &'static str, audio_url: &str) -
             resp.headers_mut().insert(LOCATION, loc);
             resp.headers_mut()
                 .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
-            record_http_metric(Some(world), endpoint, StatusCode::FOUND);
+            record_http_metric(world, endpoint, StatusCode::FOUND);
             resp
         }
         Err(err) => error_response(
-            Some(world),
+            world,
             endpoint,
             VrcError::Internal(anyhow::anyhow!("Invalid audio URL header: {err}")),
         ),
     }
 }
 
-fn error_response(world: Option<VrcWorld>, endpoint: &'static str, err: VrcError) -> Response {
+pub(super) fn error_response(world: Option<VrcWorld>, endpoint: &'static str, err: VrcError) -> Response {
     let (status, code, msg) = match &err {
         VrcError::InvalidWorld => (StatusCode::BAD_REQUEST, "invalid_world", err.to_string()),
         VrcError::InvalidChannel => (StatusCode::BAD_REQUEST, "invalid_channel", err.to_string()),
@@ -209,6 +209,7 @@ fn error_response(world: Option<VrcWorld>, endpoint: &'static str, err: VrcError
             err.to_string(),
         ),
         VrcError::RoomNotFound => (StatusCode::NOT_FOUND, "room_not_found", err.to_string()),
+        VrcError::InvalidSongId => (StatusCode::BAD_REQUEST, "invalid_song_id", err.to_string()),
         VrcError::SongNotFound => (StatusCode::NOT_FOUND, "song_not_found", err.to_string()),
         VrcError::SongNotEligible => (
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -344,16 +345,16 @@ async fn get_channel_audio(
             ip.0,
             slot.song_id,
             VrchatPlaySource {
-                world,
+                world: world.as_str(),
                 scene: ch.play_scene(),
-                slot: slot.slot,
+                slot: Some(slot.slot),
                 room: None,
             },
             state.vrc.cfg.play_cooldown_secs,
         );
     }
 
-    redirect_response(world, EP, &slot.audio_url)
+    redirect_response(Some(world), EP, &slot.audio_url)
 }
 
 async fn get_random_next(
@@ -395,16 +396,16 @@ async fn get_random_audio(
             ip.0,
             slot.song_id,
             VrchatPlaySource {
-                world,
+                world: world.as_str(),
                 scene: VrchatPlayScene::Random,
-                slot: slot.slot,
+                slot: Some(slot.slot),
                 room: None,
             },
             state.vrc.cfg.play_cooldown_secs,
         );
     }
 
-    redirect_response(world, EP, &slot.audio_url)
+    redirect_response(Some(world), EP, &slot.audio_url)
 }
 
 async fn alloc_queue_room(
@@ -493,16 +494,16 @@ async fn get_queue_audio(
             ip.0,
             slot.song_id,
             VrchatPlaySource {
-                world,
+                world: world.as_str(),
                 scene: VrchatPlayScene::Queue,
-                slot: slot.slot,
+                slot: Some(slot.slot),
                 room: Some(q.room),
             },
             state.vrc.cfg.play_cooldown_secs,
         );
     }
 
-    redirect_response(world, EP, &slot.audio_url)
+    redirect_response(Some(world), EP, &slot.audio_url)
 }
 
 async fn get_contributors(

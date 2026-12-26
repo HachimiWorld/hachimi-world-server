@@ -13,6 +13,7 @@ pub mod cover;
 pub mod play;
 pub mod queue;
 pub mod random;
+pub mod v2;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -44,6 +45,8 @@ pub struct VrcCfg {
     /// Age in seconds after which `GET /vrc/channel/list` re-selects the hot and recent channels by
     /// itself, so visitors never have to press refresh to see new songs. `0` turns this off.
     pub channel_auto_refresh_secs: i64,
+    /// Age in seconds after which the catalog of `/vrc/v2` is built again. `0` means always.
+    pub v2_catalog_refresh_secs: i64,
     /// Minimum seconds an older channel bank must stay intact before the ring buffer may
     /// overwrite it (prevents ABA stomp under rapid consecutive refreshes).
     pub channel_bank_min_residency_secs: i64,
@@ -82,6 +85,7 @@ impl Default for VrcCfg {
             mp3_only: true,
             channel_refresh_cooldown_secs: 20,
             channel_auto_refresh_secs: 1800,
+            v2_catalog_refresh_secs: 300,
             channel_bank_min_residency_secs: 180,
             random_lease_secs: 45,
             queue_room_ttl_secs: 900,
@@ -276,6 +280,8 @@ pub enum VrcError {
     QueueFull,
     #[error("Resource is busy, please retry")]
     LockBusy,
+    #[error("Invalid song id")]
+    InvalidSongId,
     #[error("Song not found")]
     SongNotFound,
     #[error("Song is not eligible for VRChat playback")]
@@ -380,10 +386,15 @@ pub fn extract_audio_format(audio_url: &str) -> String {
 
 /// Returns whether a song is safe and playable in VRChat under the active `mp3_only` policy.
 pub fn is_eligible_song(song: &PublicSongDetail, mp3_only: bool) -> bool {
-    if song.is_hidden || song.explicit == Some(true) || song.audio_url.trim().is_empty() {
+    !song.is_hidden && song.explicit != Some(true) && is_playable_file(&song.audio_url, mp3_only)
+}
+
+/// Whether VRChat's players can open this file under the active `mp3_only` policy.
+pub fn is_playable_file(audio_url: &str, mp3_only: bool) -> bool {
+    if audio_url.trim().is_empty() {
         return false;
     }
-    let fmt = extract_audio_format(&song.audio_url);
+    let fmt = extract_audio_format(audio_url);
     if mp3_only {
         fmt == "mp3"
     } else {
@@ -489,15 +500,10 @@ pub async fn get_eligible_catalog_ids(state: &AppState) -> Result<Vec<SongId>, V
     let ids: Vec<i64> = songs
         .into_iter()
         .filter(|s| {
-            if s.is_private || s.is_hidden || s.explicit == Some(true) || s.file_url.trim().is_empty() {
-                return false;
-            }
-            let fmt = extract_audio_format(&s.file_url);
-            if mp3_only {
-                fmt == "mp3"
-            } else {
-                matches!(fmt.as_str(), "mp3" | "flac" | "aac" | "m4a")
-            }
+            !s.is_private
+                && !s.is_hidden
+                && s.explicit != Some(true)
+                && is_playable_file(&s.file_url, mp3_only)
         })
         .map(|s| s.id.0)
         .collect();
