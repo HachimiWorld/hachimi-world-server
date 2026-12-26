@@ -1450,6 +1450,112 @@ async fn test_song_private_and_moderation_hide_orthogonality() {
                 .await,
         )
         .await;
+
+        // Public-song moderation unhide flow (`is_private == false` throughout):
+        // report -> uphold hide -> submit modification -> approve -> restores public visibility
+        // and sends the `"作品已恢复显示。"` notification branch.
+        env.api.set_token(reporter.token.access_token.clone());
+        let public_report: ReportSubmitResp = env
+            .api
+            .post(
+                "/report/submit",
+                &ReportSubmitReq {
+                    target_type: "song".into(),
+                    target_id: song.id.0,
+                    reason: "other".into(),
+                    detail: Some("audio glitch".into()),
+                },
+            )
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+
+        env.api.set_token(contributor.token.access_token.clone());
+        let _: ResolveResp = env
+            .api
+            .post(
+                "/report/resolve",
+                &ResolveReq {
+                    target_type: "song".into(),
+                    target_id: song.id.0,
+                    verdict: "agree".into(),
+                    note: Some("hide while public".into()),
+                    content_actions: vec!["hide".into()],
+                    author_reason: Some("音频爆音需替换".into()),
+                    ignore_reports: false,
+                    up_to_report_id: public_report.report_id,
+                },
+            )
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+
+        env.api.set_token(owner.token.access_token.clone());
+        let public_fix: ModifyResp = env
+            .api
+            .post(
+                "/publish/modify",
+                &ModifyReq {
+                    song_id: song.id,
+                    song_temp_id: None,
+                    cover_temp_id: None,
+                    title: template.title.clone(),
+                    subtitle: "Restored Public Audio".into(),
+                    description: template.description.clone(),
+                    lyrics: template.lyrics.clone(),
+                    tag_ids: template.tag_ids.clone(),
+                    creation_info: template.creation_info.clone(),
+                    production_crew: template.production_crew.clone(),
+                    external_links: template.external_links.clone(),
+                    explicit: false,
+                    comment: None,
+                },
+            )
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+
+        env.api.set_token(contributor.token.access_token.clone());
+        assert_is_ok(
+            env.api
+                .post(
+                    "/publish/review/approve",
+                    &ApproveReviewReq {
+                        review_id: public_fix.review_id,
+                        comment: None,
+                    },
+                )
+                .await,
+        )
+        .await;
+
+        let restored_notif_body: String = sqlx::query_scalar(
+            "SELECT body FROM notifications WHERE recipient_uid = $1 AND notification_type = 'publish.modify_approved' ORDER BY id DESC LIMIT 1",
+        )
+        .bind(owner.uid)
+        .fetch_one(&env.pool)
+        .await
+        .unwrap();
+        assert!(
+            restored_notif_body.ends_with("作品已恢复显示。"),
+            "unexpected restored public notification body: {restored_notif_body}"
+        );
+
+        env.api.clear_token();
+        let public_again: DetailResp = env
+            .api
+            .get_query("/song/detail_by_id", &DetailByIdReq { id: song.id })
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+        assert!(!public_again.is_hidden);
+        assert!(!public_again.is_private);
+        assert_eq!(public_again.subtitle, "Restored Public Audio");
     })
     .await;
 }
@@ -1555,6 +1661,125 @@ async fn test_legacy_redis_cache_without_is_private_falls_back_to_db() {
         let healed_private_raw: String = env.redis.get(&key_id).await.unwrap();
         let healed_private: DetailResp = serde_json::from_str(&healed_private_raw).unwrap();
         assert!(healed_private.is_private);
+
+        // 4. Direct cache-hit, `"null"` sentinel, non-existent ID miss, and display_id public reader contracts:
+        let empty_legacy =
+            song_service::get_public_detail_with_cache_legacy(env.redis.clone(), &env.pool, &[])
+                .await
+                .unwrap();
+        assert!(empty_legacy.is_empty());
+
+        // Warm cache HIT while private -> `get_public_detail_with_cache_legacy` & `by_display_id` return `None`.
+        let warm_private_legacy = song_service::get_public_detail_with_cache_legacy(
+            env.redis.clone(),
+            &env.pool,
+            &[song.id],
+        )
+        .await
+        .unwrap();
+        assert!(matches!(warm_private_legacy.as_slice(), [None]));
+        assert!(
+            song_service::get_public_detail_with_cache_by_display_id(
+                env.redis.clone(),
+                &env.pool,
+                &song.jmid,
+            )
+            .await
+            .unwrap()
+            .is_none()
+        );
+
+        // Non-existent song ID miss writes `"null"` sentinel, and subsequent read hits `"null"` sentinel cleanly.
+        let missing_id = SongId(999_999);
+        let missing_key = format!("song:detail:{missing_id}");
+        let _: () = env.redis.del(&missing_key).await.unwrap();
+        let first_miss = song_service::get_public_detail_with_cache_legacy(
+            env.redis.clone(),
+            &env.pool,
+            &[missing_id],
+        )
+        .await
+        .unwrap();
+        assert!(matches!(first_miss.as_slice(), [None]));
+        let sentinel: String = env.redis.get(&missing_key).await.unwrap();
+        assert_eq!(sentinel, "null");
+        let second_hit_null = song_service::get_public_detail_with_cache_legacy(
+            env.redis.clone(),
+            &env.pool,
+            &[missing_id],
+        )
+        .await
+        .unwrap();
+        assert!(matches!(second_hit_null.as_slice(), [None]));
+
+        // Idempotent `set_private(true)` when already private + `not_found` on unknown song ID:
+        env.api.set_token(owner.token.access_token.clone());
+        let idempotent_priv: DetailResp = env
+            .api
+            .post(
+                "/song/set_private",
+                &SetPrivateReq {
+                    song_id: song.id,
+                    is_private: true,
+                },
+            )
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+        assert!(idempotent_priv.is_private);
+
+        let missing_err = env
+            .api
+            .post(
+                "/song/set_private",
+                &SetPrivateReq {
+                    song_id: missing_id,
+                    is_private: true,
+                },
+            )
+            .await
+            .parse_resp::<DetailResp>()
+            .await
+            .unwrap_err();
+        assert_eq!(missing_err.code, "not_found");
+
+        // Restore public and verify warm cache HIT on `get_public_detail_with_cache_legacy` & `by_display_id`.
+        let restored_pub: DetailResp = env
+            .api
+            .post(
+                "/song/set_private",
+                &SetPrivateReq {
+                    song_id: song.id,
+                    is_private: false,
+                },
+            )
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+        assert!(!restored_pub.is_private);
+
+        // Prime cache via `by_display_id` after injecting legacy JSON on `key_jmid`, then verify warm hits.
+        let _: () = env.redis.set(&key_jmid, &legacy_json).await.unwrap();
+        let by_jmid = song_service::get_public_detail_with_cache_by_display_id(
+            env.redis.clone(),
+            &env.pool,
+            &song.jmid,
+        )
+        .await
+        .unwrap();
+        assert_eq!(by_jmid.as_ref().map(|s| s.id), Some(song.id));
+
+        let warm_pub_legacy = song_service::get_public_detail_with_cache_legacy(
+            env.redis.clone(),
+            &env.pool,
+            &[song.id],
+        )
+        .await
+        .unwrap();
+        assert_eq!(warm_pub_legacy.len(), 1);
+        assert_eq!(warm_pub_legacy[0].as_ref().map(|s| s.id), Some(song.id));
     })
     .await;
 }
