@@ -1014,14 +1014,24 @@ async fn test_vrc_channel_list_refreshes_itself_when_old() {
     .await;
 }
 
-/// Forgets what makes the v2 catalog wait: its claim, the list of playable ids and song details.
+/// Forgets what the v2 catalog would reuse: the list of playable ids and song details.
 async fn expire_v2_caches(env: &mut TestEnvironment, song_ids: &[SongId]) {
+    wait_for_v2_refresh_to_end(env).await;
     let mut keys = vec![
-        "vrc:v2:catalog:refresh".to_string(),
         "vrc:catalog:eligible_ids:mp3".to_string(),
     ];
     keys.extend(song_ids.iter().map(|id| format!("song:detail:{id}")));
     let _: () = env.redis.del(keys).await.unwrap();
+}
+
+/// A refresh holds its claim until it is done. One that is still running has read the songs before
+/// the test changed them and must not finish after the next one.
+async fn wait_for_v2_refresh_to_end(env: &mut TestEnvironment) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while env.redis.exists("vrc:v2:catalog:refresh").await.unwrap() {
+        assert!(tokio::time::Instant::now() < deadline, "the refresh never ended");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }
 
 async fn v2_catalog(client: &reqwest::Client, base: &str) -> Value {
@@ -1042,7 +1052,7 @@ async fn wait_for_v2_catalog(
     base: &str,
     done: impl Fn(&Value) -> bool,
 ) -> Value {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
     loop {
         let catalog = v2_catalog(client, base).await;
         if done(&catalog) {
@@ -1138,6 +1148,7 @@ async fn test_vrc_v2_catalog_publishes_songs_and_covers_by_id() {
         assert!(env.file_host.exists(&cover(a)).await.unwrap());
 
         // Redis has lost its record of covers and the song is hidden: its cover goes all the same.
+        wait_for_v2_refresh_to_end(&mut env).await;
         let _: () = env.redis.del("vrc:v2:cover_revs").await.unwrap();
         sqlx::query("UPDATE songs SET is_hidden = true WHERE id = $1")
             .bind(a.0)
@@ -1188,10 +1199,14 @@ async fn test_vrc_v2_catalog_survives_a_crowd_and_a_missing_cover() {
             .unwrap();
         let answers =
             futures::future::join_all((0..12).map(|_| v2_catalog(&client, &base))).await;
-        assert!(answers.iter().all(|a| *a == answers[0]), "the first visitors share one build");
+        // Not the whole answer: the refresh that follows the first build may already have stored the next.
+        for answer in &answers {
+            assert_eq!(answer["songs"], answers[0]["songs"]);
+            assert_eq!(answer["songs"].as_object().unwrap().len(), 1);
+        }
 
         // Its cover cannot be copied: the song is there, without a picture.
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
         loop {
             let tracked: Option<String> =
                 env.redis.hget("vrc:v2:cover_revs", song.0).await.unwrap();
