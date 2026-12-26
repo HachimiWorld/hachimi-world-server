@@ -70,7 +70,7 @@ pub async fn start_main_server(
     // `/api/<path>`) exposes `https://api.hachimi.world/vrc/*` without custom proxy rules,
     // while keeping `/vrc/*` outside `routes::api_router()` and `openapi.json`.
     let api = Router::new()
-        .nest("/api", routes::router().nest("/vrc", routes::vrc::router()))
+        .nest("/api", routes::router().nest("/vrc", routes::vrc::router().nest("/v2", routes::vrc_v2::router())))
         .route_layer(axum::middleware::from_fn_with_state(
             app_state.clone(),
             activity::track_user_activity,

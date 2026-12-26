@@ -73,6 +73,18 @@ pub async fn copy_slot_cover(
     cover_url: &str,
     dest_key: &str,
 ) -> CoverCopyStatus {
+    copy_cover(file_host, world.as_str(), kind, cover_url, dest_key, VRC_COVER_CACHE_CONTROL).await
+}
+
+/// Copies a song's derived JPEG cover to `dest_key`. `world` and `kind` are metrics labels.
+pub async fn copy_cover(
+    file_host: &dyn FileHost,
+    world: &'static str,
+    kind: &'static str,
+    cover_url: &str,
+    dest_key: &str,
+    cache_control: &str,
+) -> CoverCopyStatus {
     if cover_url.trim().is_empty() {
         return CoverCopyStatus::NoCover;
     }
@@ -80,7 +92,7 @@ pub async fn copy_slot_cover(
     let Some(primary_key) = file_host.key_from_public_url(cover_url) else {
         metrics::counter!(
             METRIC_VRC_COVER_COPY_TOTAL,
-            "world" => world.as_str(),
+            "world" => world,
             "kind" => kind,
             "outcome" => "skipped_no_key",
         )
@@ -92,14 +104,14 @@ pub async fn copy_slot_cover(
     // into publicly readable `vrc/` paths.
     if !primary_key.starts_with("images/cover/") || primary_key.contains("..") {
         warn!(
-            world = world.as_str(),
+            world = world,
             kind,
             primary_key = %primary_key,
             "Refusing to copy non-cover R2 object into VRChat slot"
         );
         metrics::counter!(
             METRIC_VRC_COVER_COPY_TOTAL,
-            "world" => world.as_str(),
+            "world" => world,
             "kind" => kind,
             "outcome" => "skipped_disallowed_prefix",
         )
@@ -112,14 +124,14 @@ pub async fn copy_slot_cover(
         &source_key,
         dest_key,
         VRC_COVER_CONTENT_TYPE,
-        VRC_COVER_CACHE_CONTROL,
+        cache_control,
     );
 
     match tokio::time::timeout(Duration::from_secs(PER_OBJECT_COPY_TIMEOUT_SECS), copy_fut).await {
         Ok(Ok(())) => {
             metrics::counter!(
                 METRIC_VRC_COVER_COPY_TOTAL,
-                "world" => world.as_str(),
+                "world" => world,
                 "kind" => kind,
                 "outcome" => "ok",
             )
@@ -128,7 +140,7 @@ pub async fn copy_slot_cover(
         }
         Ok(Err(err)) => {
             warn!(
-                world = world.as_str(),
+                world = world,
                 kind,
                 source_key = %source_key,
                 dest_key = %dest_key,
@@ -137,7 +149,7 @@ pub async fn copy_slot_cover(
             );
             metrics::counter!(
                 METRIC_VRC_COVER_COPY_TOTAL,
-                "world" => world.as_str(),
+                "world" => world,
                 "kind" => kind,
                 "outcome" => "error",
             )
@@ -146,7 +158,7 @@ pub async fn copy_slot_cover(
         }
         Err(_) => {
             warn!(
-                world = world.as_str(),
+                world = world,
                 kind,
                 source_key = %source_key,
                 dest_key = %dest_key,
@@ -154,7 +166,7 @@ pub async fn copy_slot_cover(
             );
             metrics::counter!(
                 METRIC_VRC_COVER_COPY_TOTAL,
-                "world" => world.as_str(),
+                "world" => world,
                 "kind" => kind,
                 "outcome" => "timeout",
             )

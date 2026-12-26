@@ -4,6 +4,10 @@
 
 ### New
 
+- VRChat gateway v2 (`/vrc/v2/*`, `@since 261227`): songs are addressed by id instead of by shared, rotating slots, so an address always means the same song. The first generation is unchanged; published worlds use it.
+  - `/vrc/v2/catalog` (GET): all playable songs as compact lists keyed by id, plus the order of the `hot` and `recent` lists (up to 50 ids). Rebuilt in the background once older than `vrc.v2_catalog_refresh_secs` (default 300)
+  - `/vrc/v2/audio?id=` (GET): `302` to the audio file; `404` as soon as a song is hidden, private or explicit. Plays are recorded as `vrchat.song`; an unknown `world` is counted as `other` instead of being rejected
+  - `vrc/v2/cover/{id}.jpg` on the file host: a copy of each song's JPEG cover, updated when the cover changes and deleted when the song is no longer public. Only maintained by servers with `vrc.v2_publish_covers: true`; set it in production before worlds use v2
 - Added `is_creator` (`bool`, `@since 261218`) to `PublicUserProfile`, `CommentUser`, `MomentUser`, `MentionActor`, and `message_center::Liker`, true iff the user is not banned and currently has `creators.public_song_count > 0` (hydrated live in parallel without caching creator status in `user_profile:uid=*`)
 - Embedded & auto-return CAPTCHA support (`/auth/captcha/*`)
   - `/auth/captcha/generate` (GET): now also returns `site_key` and `already_passed` (`@since 261217`) so Web clients can embed Turnstile inline and mock environments can skip redundant challenge dialogs

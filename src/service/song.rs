@@ -179,7 +179,9 @@ pub async fn get_detail_with_cache(
                             cached.insert(song_id, x);
                         }
                         Err(_) => {
+                            // Written by another version of the server: read it from the database.
                             warn!("Failed to parse cache for song id: {}", song_id);
+                            missed_ids.push(song_id);
                         }
                     }
                 }

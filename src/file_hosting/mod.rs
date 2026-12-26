@@ -32,6 +32,9 @@ pub trait FileHost: Send + Sync {
         content_type: &str,
         cache_control: &str,
     ) -> anyhow::Result<()>;
+    /// Deletes the object at `key`. Succeeds if there is none.
+    /// @since 261227
+    async fn delete(&self, key: &str) -> anyhow::Result<()>;
 }
 
 pub struct S3FileHost {
@@ -164,6 +167,17 @@ impl FileHost for S3FileHost {
             .send()
             .await
             .with_context(|| format!("Failed to copy {} to {}", source_key, dest_key))?;
+        Ok(())
+    }
+
+    async fn delete(&self, key: &str) -> anyhow::Result<()> {
+        self.client
+            .delete_object()
+            .bucket(self.bucket_name.clone())
+            .key(key)
+            .send()
+            .await
+            .with_context(|| format!("Failed to delete {}", key))?;
         Ok(())
     }
 }

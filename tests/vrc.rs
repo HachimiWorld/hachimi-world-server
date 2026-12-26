@@ -1013,3 +1013,266 @@ async fn test_vrc_channel_list_refreshes_itself_when_old() {
     })
     .await;
 }
+
+/// Forgets what makes the v2 catalog wait: its claim, the list of playable ids and song details.
+async fn expire_v2_caches(env: &mut TestEnvironment, song_ids: &[SongId]) {
+    let mut keys = vec![
+        "vrc:v2:catalog:refresh".to_string(),
+        "vrc:catalog:eligible_ids:mp3".to_string(),
+    ];
+    keys.extend(song_ids.iter().map(|id| format!("song:detail:{id}")));
+    let _: () = env.redis.del(keys).await.unwrap();
+}
+
+async fn v2_catalog(client: &reqwest::Client, base: &str) -> Value {
+    let resp = client
+        .get(format!("{base}/api/vrc/v2/catalog?world=vinyl_lounge"))
+        .header("X-Real-IP", "203.0.113.80")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert!(resp.headers()["content-type"].to_str().unwrap().starts_with("application/json"));
+    resp.json().await.unwrap()
+}
+
+/// The catalog is rebuilt in the background: polls until `done`.
+async fn wait_for_v2_catalog(
+    client: &reqwest::Client,
+    base: &str,
+    done: impl Fn(&Value) -> bool,
+) -> Value {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let catalog = v2_catalog(client, base).await;
+        if done(&catalog) {
+            return catalog;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "catalog did not change: {catalog}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+#[tokio::test]
+async fn test_vrc_v2_catalog_publishes_songs_and_covers_by_id() {
+    let opts = TestOptions {
+        vrc_cfg: Some(VrcCfg {
+            v2_catalog_refresh_secs: 0,
+            v2_publish_covers: true,
+            ..VrcCfg::default()
+        }),
+        ..Default::default()
+    };
+
+    with_test_environment_with(opts, |mut env| async move {
+        let user = with_new_random_test_user(&mut env).await;
+        let (a, jpeg_a) = seed_song(&env, user.uid, 1, "mp3", None, false, Some(-6.5)).await;
+        let (b, jpeg_b) = seed_song(&env, user.uid, 2, "mp3", None, false, None).await;
+        let (flac, _) = seed_song(&env, user.uid, 3, "flac", None, false, None).await;
+        let (explicit, _) = seed_song(&env, user.uid, 4, "mp3", Some(true), false, None).await;
+        let (hidden, _) = seed_song(&env, user.uid, 5, "mp3", None, true, None).await;
+        let (private, _) =
+            seed_song_with_visibility(&env, user.uid, 6, "mp3", None, true, false, None).await;
+        let client = no_redirect_client();
+        let base = env.api.base_url().to_string();
+        let key = |id: SongId| id.0.to_string();
+        let cover = |id: SongId| format!("vrc/v2/cover/{}.jpg", id.0);
+
+        // The first visitor gets the songs at once, covers follow.
+        let first = v2_catalog(&client, &base).await;
+        let songs = first["songs"].as_object().unwrap();
+        assert_eq!(songs.len(), 2);
+        assert_eq!(first["fields"].as_array().unwrap().len(), 8);
+        assert_eq!(first["fields"][1], "title");
+        assert_eq!(songs[&key(a)][1], "VRC Song 1");
+        assert_eq!(songs[&key(a)][5], -6.5);
+        assert_eq!(songs[&key(a)][6], "");
+        assert_eq!(first["recent"], json!([b.0, a.0]));
+        assert_eq!(first["hot"].as_array().unwrap().len(), 2);
+        assert!(first["songs"][key(b)][5].is_null());
+        assert!((Utc::now().timestamp() - first["updated_at"].as_i64().unwrap()).abs() < 60);
+
+        let ready = wait_for_v2_catalog(&client, &base, |c| {
+            [a, b].iter().all(|id| c["songs"][key(*id)][6] != "")
+        })
+        .await;
+        assert_eq!(env.file_host.download(&cover(a)).await.unwrap(), jpeg_a);
+        assert_eq!(env.file_host.download(&cover(b)).await.unwrap(), jpeg_b);
+        for id in [flac, explicit, hidden, private] {
+            assert!(!env.file_host.exists(&cover(id)).await.unwrap(), "{id}");
+        }
+
+        // A new cover replaces the old one under the same name; a hidden song disappears with its cover.
+        let new_jpeg = Bytes::from_static(b"NEW_COVER");
+        env.file_host
+            .upload(new_jpeg.clone(), "images/cover/vrc_test_new.webp.jpg")
+            .await
+            .unwrap();
+        sqlx::query("UPDATE songs SET cover_art_url = $1 WHERE id = $2")
+            .bind("https://mock-file-host/images/cover/vrc_test_new.webp")
+            .bind(a.0)
+            .execute(&env.pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE songs SET is_hidden = true WHERE id = $1")
+            .bind(b.0)
+            .execute(&env.pool)
+            .await
+            .unwrap();
+        expire_v2_caches(&mut env, &[a, b]).await;
+        let old_rev = ready["songs"][key(a)][6].clone();
+        let changed = wait_for_v2_catalog(&client, &base, |c| {
+            c["songs"][key(a)][6] != old_rev && c["songs"].get(key(b)).is_none()
+        })
+        .await;
+        assert_eq!(changed["recent"], json!([a.0]));
+        assert_eq!(env.file_host.download(&cover(a)).await.unwrap(), new_jpeg);
+        assert!(!env.file_host.exists(&cover(b)).await.unwrap());
+
+        // Unreadable cached details must cost neither the song nor its cover.
+        expire_v2_caches(&mut env, &[]).await;
+        let _: () = env.redis.set(format!("song:detail:{a}"), "{broken").await.unwrap();
+        let before = changed["updated_at"].as_i64().unwrap();
+        let same = wait_for_v2_catalog(&client, &base, |c| c["updated_at"].as_i64().unwrap() > before).await;
+        assert_eq!(same["songs"][key(a)], changed["songs"][key(a)]);
+        assert!(env.file_host.exists(&cover(a)).await.unwrap());
+
+        // Redis has lost its record of covers and the song is hidden: its cover goes all the same.
+        let _: () = env.redis.del("vrc:v2:cover_revs").await.unwrap();
+        sqlx::query("UPDATE songs SET is_hidden = true WHERE id = $1")
+            .bind(a.0)
+            .execute(&env.pool)
+            .await
+            .unwrap();
+        let (last, _) = seed_song(&env, user.uid, 7, "mp3", None, false, None).await;
+        expire_v2_caches(&mut env, &[a]).await;
+        wait_for_v2_catalog(&client, &base, |c| {
+            c["songs"].get(key(a)).is_none() && c["songs"][key(last)][6] != ""
+        })
+        .await;
+        assert!(!env.file_host.exists(&cover(a)).await.unwrap());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_vrc_v2_catalog_survives_a_crowd_and_a_missing_cover() {
+    let opts = TestOptions {
+        vrc_cfg: Some(VrcCfg {
+            v2_publish_covers: true,
+            ..VrcCfg::default()
+        }),
+        ..Default::default()
+    };
+
+    with_test_environment_with(opts, |mut env| async move {
+        let user = with_new_random_test_user(&mut env).await;
+        let client = no_redirect_client();
+        let base = env.api.base_url().to_string();
+
+        // No songs at all is an error, not an empty wall.
+        let resp = client
+            .get(format!("{base}/api/vrc/v2/catalog"))
+            .header("X-Real-IP", "203.0.113.82")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        let (song, _) = seed_song(&env, user.uid, 1, "mp3", None, false, None).await;
+        sqlx::query("UPDATE songs SET cover_art_url = $1 WHERE id = $2")
+            .bind("https://mock-file-host/images/cover/never_uploaded.webp")
+            .bind(song.0)
+            .execute(&env.pool)
+            .await
+            .unwrap();
+        let answers =
+            futures::future::join_all((0..12).map(|_| v2_catalog(&client, &base))).await;
+        assert!(answers.iter().all(|a| *a == answers[0]), "the first visitors share one build");
+
+        // Its cover cannot be copied: the song is there, without a picture.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let tracked: Option<String> =
+                env.redis.hget("vrc:v2:cover_revs", song.0).await.unwrap();
+            if tracked.is_some() {
+                assert_eq!(tracked.as_deref(), Some(""));
+                break;
+            }
+            assert!(tokio::time::Instant::now() < deadline, "the refresh never ran");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let catalog = v2_catalog(&client, &base).await;
+        assert_eq!(catalog["songs"][song.0.to_string()][6], "");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_vrc_v2_audio_by_song_id_and_attribution() {
+    with_test_environment_with(TestOptions::default(), |mut env| async move {
+        let user = with_new_random_test_user(&mut env).await;
+        let (song, _) = seed_song(&env, user.uid, 1, "mp3", None, false, None).await;
+        let (other, _) = seed_song(&env, user.uid, 2, "mp3", None, false, None).await;
+        let (flac, _) = seed_song(&env, user.uid, 3, "flac", None, false, None).await;
+        let (explicit, _) = seed_song(&env, user.uid, 4, "mp3", Some(true), false, None).await;
+        let (hidden, _) = seed_song(&env, user.uid, 5, "mp3", None, true, None).await;
+        let (private, _) =
+            seed_song_with_visibility(&env, user.uid, 6, "mp3", None, true, false, None).await;
+        let client = no_redirect_client();
+        let base = env.api.base_url().to_string();
+        let open = |method: reqwest::Method, query: String| {
+            client
+                .request(method, format!("{base}/api/vrc/v2/audio?{query}"))
+                .header("X-Real-IP", "203.0.113.81")
+                .send()
+        };
+        use reqwest::Method;
+
+        for id in [flac.0, explicit.0, hidden.0, private.0, 999_999, 0, -1] {
+            let resp = open(Method::GET, format!("id={id}")).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::NOT_FOUND, "id={id}");
+        }
+        for query in ["id=abc", "id=", ""] {
+            let resp = open(Method::GET, query.into()).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{query}");
+            assert_eq!(resp.json::<Value>().await.unwrap()["error"], "invalid_song_id");
+        }
+
+        // HEAD redirects without counting, GET counts once per listener.
+        let q = format!("id={}&world=vinyl_lounge", song.0);
+        assert_eq!(open(Method::HEAD, q.clone()).await.unwrap().status(), StatusCode::FOUND);
+        for _ in 0..2 {
+            let resp = open(Method::GET, q.clone()).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::FOUND);
+            assert_eq!(resp.headers()[LOCATION], "https://mock-file-host/songs/vrc_test_1.mp3");
+            assert_eq!(resp.headers()[CACHE_CONTROL], "no-store");
+        }
+        let plays = wait_for_play_count(&env.pool, song, 1).await;
+        assert_eq!(plays.len(), 1);
+        assert_eq!(plays[0].source_type.as_deref(), Some("vrchat.song"));
+        assert_eq!(plays[0].source_extra, Some(json!({ "world": "vinyl_lounge" })));
+
+        // A world this server has never heard of works as well.
+        let resp = open(Method::GET, format!("id={}&world=next_world", other.0)).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::FOUND);
+        let plays = wait_for_play_count(&env.pool, other, 1).await;
+        assert_eq!(plays[0].source_extra, Some(json!({ "world": "other" })));
+
+        // Unless told to, a server never touches covers: the bucket may belong to another database.
+        let before = v2_catalog(&client, &base).await;
+        wait_for_v2_catalog(&client, &base, |c| c["songs"].as_object().unwrap().len() == 2).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(before["songs"][song.0.to_string()][6], "");
+        assert!(!env.file_host.exists(&format!("vrc/v2/cover/{}.jpg", song.0)).await.unwrap());
+
+        // Hiding a song takes effect at once.
+        sqlx::query("UPDATE songs SET is_hidden = true WHERE id = $1")
+            .bind(song.0)
+            .execute(&env.pool)
+            .await
+            .unwrap();
+        assert_eq!(open(Method::GET, q).await.unwrap().status(), StatusCode::NOT_FOUND);
+    })
+    .await;
+}
