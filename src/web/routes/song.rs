@@ -1,14 +1,16 @@
+use crate::db::report::ReportCaseDao;
 use crate::db::song::{ISongDao, SongDao, SongId};
 use crate::db::song_tag::{ISongTagDao, SongTag, SongTagDao};
 use crate::db::CrudDao;
 use crate::db::user::UserId;
-use crate::service::song::PublicSongDetail;
+use crate::service::errors::ServiceError;
+use crate::service::song::{PublicSongDetail, SetPrivateError};
 use crate::service::song_play::{
     self, PlayActor, PlayChannel, PlayCooldown, PlaySourceSpec, RecordPlayOutcome,
     RecordPlayParams,
 };
 use crate::service::tag_recommend;
-use crate::service::{recommend_v2, song, song_like};
+use crate::service::{committee, recommend_v2, song, song_like};
 use crate::util::{self, IsBlank};
 use crate::web::extractors::XRealIP;
 use crate::web::jwt::{Claims, OptionalClaims};
@@ -38,6 +40,7 @@ pub fn router() -> ApiRouter<AppState> {
         .api_route("/upload_cover_image", post(publish::upload_cover_image).layer(DefaultBodyLimit::max(10 * 1024 * 1024)))
         .api_route("/delete", post(publish::delete))
         .api_route("/publish", post(publish::publish))
+        .api_route("/set_private", post_with(set_private, since("261222")))
         .api_route("/detail", get(detail))
         .api_route("/detail_by_id", get(detail_by_id))
         .api_route("/page_by_user", get(page_by_user))
@@ -69,8 +72,56 @@ pub struct DetailReq {
 
 pub type DetailResp = PublicSongDetail;
 
+/// @since 261222
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct SetPrivateReq {
+    pub song_id: SongId,
+    pub is_private: bool,
+}
+
+/// Sets or clears uploader-controlled `is_private` ("only visible to me") on a song.
+/// Blocked while the song is hidden by platform moderation (`is_hidden`).
+/// @since 261222
 #[framed]
-/// A hidden song is only returned to its uploader.
+async fn set_private(
+    claims: Claims,
+    state: State<AppState>,
+    Json(req): Json<SetPrivateReq>,
+) -> WebResult<DetailResp> {
+    let mut tx = state.sql_pool.begin().await?;
+    let (updated_song, changed) = match song::set_private(&mut tx, claims.uid(), req.song_id, req.is_private).await {
+        Ok(res) => res,
+        Err(ServiceError::BusinessError(SetPrivateError::NotFound)) => {
+            err!("not_found", "Song not found")
+        }
+        Err(ServiceError::BusinessError(SetPrivateError::PermissionDenied)) => {
+            err!("permission_denied", "You are not allowed to modify this song")
+        }
+        Err(ServiceError::BusinessError(SetPrivateError::SongHiddenByPlatform)) => {
+            err!("song_is_hidden", "This song is hidden by moderation; submit a modification to restore it first")
+        }
+        Err(ServiceError::Other(e)) => return Err(e.into()),
+    };
+    tx.commit().await?;
+
+    if changed {
+        song::refresh_after_visibility_change(&state, &updated_song).await;
+    }
+
+    let mut details = song::get_detail_with_cache(
+        state.redis_conn.clone(),
+        &state.sql_pool,
+        &[updated_song.id],
+    )
+    .await?;
+    match details.remove(&updated_song.id) {
+        Some(detail) => ok!(detail),
+        None => err!("not_found", "Song not found"),
+    }
+}
+
+#[framed]
+/// A non-public song is returned only to its uploader (or a committee reviewer when a report case exists).
 async fn detail(
     state: State<AppState>,
     claims: OptionalClaims,
@@ -81,14 +132,34 @@ async fn detail(
         &state.sql_pool,
         &params.id,
     ).await?;
-    match data.filter(|x| visible_to(x, &claims)) {
-        Some(x) => ok!(x),
-        None => err!("not_found", "Song not found")
+    match data {
+        Some(x) if can_view_song(&state, &x, &claims).await? => ok!(x),
+        _ => err!("not_found", "Song not found"),
     }
 }
 
-fn visible_to(song: &DetailResp, claims: &OptionalClaims) -> bool {
-    !song.is_hidden || claims.0.as_ref().is_some_and(|c| c.uid() == song.uploader_uid)
+async fn can_view_song(
+    state: &AppState,
+    song: &DetailResp,
+    claims: &OptionalClaims,
+) -> anyhow::Result<bool> {
+    if song.is_public() {
+        return Ok(true);
+    }
+    let Some(ref c) = claims.0 else {
+        return Ok(false);
+    };
+    if c.uid() == song.uploader_uid {
+        return Ok(true);
+    }
+    // Committee reviewers and contributors may inspect a non-public song when a report case exists,
+    // preventing authors from switching a reported song to `is_private` to block moderation playback.
+    if ReportCaseDao::get_by_target(&state.sql_pool, "song", song.id.0).await?.is_some()
+        && committee::access(state, c.uid()).await?.can_view
+    {
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
@@ -96,7 +167,7 @@ pub struct DetailByIdReq {
     pub id: SongId,
 }
 
-/// A hidden song is only returned to its uploader.
+/// A non-public song is returned only to its uploader (or a committee reviewer when a report case exists).
 async fn detail_by_id(
     state: State<AppState>,
     claims: OptionalClaims,
@@ -107,10 +178,9 @@ async fn detail_by_id(
         &state.sql_pool,
         &[params.id],
     ).await?;
-    let data = data.remove(&params.id).filter(|x| visible_to(x, &claims));
-    match data {
-        Some(x) => ok!(x),
-        None => err!("not_found", "Song not found")
+    match data.remove(&params.id) {
+        Some(x) if can_view_song(&state, &x, &claims).await? => ok!(x),
+        _ => err!("not_found", "Song not found"),
     }
 }
 
@@ -136,11 +206,30 @@ pub struct DeleteReq {
 #[framed]
 async fn page_by_user(
     state: State<AppState>,
+    claims: OptionalClaims,
     req: Query<PageByUserReq>,
 ) -> WebResult<PageByUserResp> {
     let page = req.page.unwrap_or(0).max(0);
     let size = req.size.unwrap_or(20).min(50);
+    let is_owner = claims.0.as_ref().is_some_and(|c| c.uid() == req.user_id);
 
+    if is_owner {
+        let songs = SongDao::page_by_user(&state.sql_pool, req.user_id, true, page, size).await?;
+        let song_ids = songs.iter().map(|x| x.id).collect::<Vec<SongId>>();
+        let total = SongDao::count_by_user(&state.sql_pool, req.user_id, true).await?;
+
+        let details = song::get_detail_with_cache(
+            state.redis_conn.clone(),
+            &state.sql_pool,
+            &song_ids,
+        )
+        .await?;
+        let songs: Vec<PublicSongDetail> = song_ids
+            .iter()
+            .filter_map(|id| details.get(id).cloned())
+            .collect();
+        ok!(PageByUserResp { songs, total, page, size })
+    }
 
     // Try to get from the cache first
     if let Some(cached) = page_by_user_cache(state.redis_conn.clone(), req.user_id, page, size).await? {
@@ -401,6 +490,19 @@ async fn like(
     state: State<AppState>,
     req: Json<LikeReq>,
 ) -> WebResult<()> {
+    let mut details = song::get_detail_with_cache(
+        state.redis_conn.clone(),
+        &state.sql_pool,
+        &[req.song_id],
+    )
+    .await?;
+    if let Some(song) = details.remove(&req.song_id)
+        && !song.is_public()
+        && song.uploader_uid != claims.uid()
+    {
+        err!("not_found", "Song not found");
+    }
+
     song_like::like(
         &state.redis_conn, &state.sql_pool,
         claims.uid(), req.song_id,
@@ -848,7 +950,7 @@ async fn preview_play(
     let Some(song) = SongDao::get_by_id(&state.sql_pool, req.song_id).await? else {
         err!("not_found", "Song not found");
     };
-    if song.is_private || song.is_hidden {
+    if !song.is_public() {
         err!("not_found", "Song not found");
     }
 

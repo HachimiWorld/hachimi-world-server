@@ -5,7 +5,6 @@ use crate::common::publish::create_approved_song;
 use crate::common::{assert_is_ok, with_test_environment, CommonParse, TestEnvironment};
 use chrono::Utc;
 use hachimi_world_server::db::song::{ISongDao, SongDao, SongId, SongPlay};
-use hachimi_world_server::db::CrudDao;
 use hachimi_world_server::service::song_play::{
     self, PlayActor, PlayChannel, PlayCooldown, PlaySourceSpec, RecordPlayOutcome, RecordPlayParams,
 };
@@ -672,9 +671,9 @@ async fn test_web_preview_play_rejects_missing_hidden_and_private_songs() {
         hachimi_world_server::service::song::set_hidden(&mut tx, hidden_id, true)
             .await
             .unwrap();
-        let mut priv_song = SongDao::get_by_id(&mut *tx, private_id).await.unwrap().unwrap();
-        priv_song.is_private = true;
-        SongDao::update_by_id(&mut *tx, &priv_song).await.unwrap();
+        SongDao::set_private(&mut *tx, private_id, true, Utc::now())
+            .await
+            .unwrap();
         tx.commit().await.unwrap();
 
         env.api.clear_token();

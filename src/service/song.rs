@@ -8,6 +8,7 @@ use crate::service::origin::{self, OriginWorkBrief};
 use crate::service::song_like;
 use crate::web::routes::song::TagItem;
 use chrono::{DateTime, Utc};
+use futures::TryStreamExt;
 use itertools::Itertools;
 use rand::RngExt;
 use redis::aio::ConnectionManager;
@@ -48,11 +49,23 @@ pub struct PublicSongDetail {
     pub gain: Option<f32>,
     /// @since 251105
     pub explicit: Option<bool>,
+    /// Marked private ("only visible to me") by its uploader. Only the uploader (or committee
+    /// reviewers when a report case exists) gets it from the detail endpoints; public lists leave
+    /// it out.
+    /// @since 261222
+    pub is_private: bool,
     /// Hidden by the platform. Only its uploader gets it from the detail endpoints; lists leave
     /// it out.
     /// @since 261008
     #[serde(default)]
     pub is_hidden: bool,
+}
+
+impl PublicSongDetail {
+    /// Publicly visible iff neither marked private by its uploader nor hidden by platform moderation.
+    pub const fn is_public(&self) -> bool {
+        !self.is_private && !self.is_hidden
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
@@ -95,13 +108,13 @@ impl CreationTypeInfo {
     }
 }
 
-/// The song unless it is hidden.
+/// The song unless it is private or hidden.
 pub async fn get_public_detail_with_cache_by_display_id(
     redis: ConnectionManager,
     sql_pool: &PgPool,
     song_display_id: &str,
 ) -> Result<Option<PublicSongDetail>, anyhow::Error> {
-    Ok(get_detail_with_cache_by_display_id(redis, sql_pool, song_display_id).await?.filter(|x| !x.is_hidden))
+    Ok(get_detail_with_cache_by_display_id(redis, sql_pool, song_display_id).await?.filter(|x| x.is_public()))
 }
 
 /// The song, hidden or not.
@@ -139,14 +152,14 @@ pub async fn get_detail_with_cache_by_display_id(
     }
 }
 
-/// The songs that exist and aren't hidden, by id.
+/// The songs that exist and are publicly visible, by id.
 pub async fn get_public_detail_with_cache(
     redis: ConnectionManager,
     sql_pool: &PgPool,
     song_id_list: &[SongId],
 ) -> Result<HashMap<SongId, PublicSongDetail>, anyhow::Error> {
     let mut songs = get_detail_with_cache(redis, sql_pool, song_id_list).await?;
-    songs.retain(|_, x| !x.is_hidden);
+    songs.retain(|_, x| x.is_public());
     Ok(songs)
 }
 
@@ -178,9 +191,9 @@ pub async fn get_detail_with_cache(
                         Ok(x) => {
                             cached.insert(song_id, x);
                         }
-                        Err(_) => {
+                        Err(e) => {
                             // Written by another version of the server: read it from the database.
-                            warn!("Failed to parse cache for song id: {}", song_id);
+                            warn!("Failed to parse cache for song id {}, falling back to DB: {e:?}", song_id);
                             missed_ids.push(song_id);
                         }
                     }
@@ -246,41 +259,39 @@ pub async fn get_public_detail_with_cache_legacy(
 
     for (idx, x) in cache.iter().enumerate() {
         let song_id = song_id_list[idx];
-        match x {
-            Some(cache) => {
-                // Cached
-                if cache == "null" {
-                    result.push(None);
-                } else {
-                    match serde_json::from_str::<PublicSongDetail>(&cache) {
-                        Ok(x) => {
-                            result.push(Some(x))
-                        }
-                        Err(_) => {
-                            result.push(None);
-                            warn!("Failed to parse cache for song id: {}", song_id);
-                        }
-                    }
+        let parsed = match x {
+            Some(raw) if raw == "null" => {
+                result.push(None);
+                continue;
+            }
+            Some(raw) => match serde_json::from_str::<PublicSongDetail>(raw) {
+                Ok(detail) => Some(detail),
+                Err(e) => {
+                    warn!("Failed to parse cache for song id {}, falling back to DB: {e:?}", song_id);
+                    None
                 }
+            },
+            None => None,
+        };
+
+        if let Some(detail) = parsed {
+            result.push(detail.is_public().then_some(detail));
+            continue;
+        }
+
+        // Not cached or failed to parse: fetch from database and refresh cache
+        let data = get_from_db_by_id(&redis, sql_pool, song_id).await?;
+        let cache_key = format!("song:detail:{}", song_id);
+        match data {
+            Some(data) => {
+                let cache_key_display_id = format!("song:detail:{}", data.display_id);
+                let _: () = redis.set_ex(cache_key, serde_json::to_string(&data)?, rand::random_range(30 * 60..40 * 60)).await?;
+                let _: () = redis.set_ex(cache_key_display_id, serde_json::to_string(&data)?, rand::random_range(30 * 60..40 * 60)).await?;
+                result.push(data.is_public().then_some(data))
             }
             None => {
-                // Not cached, fetch from database
-                // TODO: Batch fetch from database
-                let data = get_from_db_by_id(&redis, sql_pool, song_id).await?;
-                let cache_key = format!("song:detail:{}", song_id);
-                match data {
-                    Some(data) => {
-                        // Set cache both for id and display_id
-                        let cache_key_display_id = format!("song:detail:{}", data.display_id);
-                        let _: () = redis.set_ex(cache_key, serde_json::to_string(&data)?, rand::random_range(30 * 60..40 * 60)).await?;
-                        let _: () = redis.set_ex(cache_key_display_id, serde_json::to_string(&data)?, rand::random_range(30 * 60..40 * 60)).await?;
-                        result.push(Some(data))
-                    }
-                    None => {
-                        let _: () = redis.set_ex(cache_key, "null", rand::random_range(30 * 60..40 * 60)).await?;
-                        result.push(None)
-                    }
-                }
+                let _: () = redis.set_ex(cache_key, "null", rand::random_range(30 * 60..40 * 60)).await?;
+                result.push(None)
             }
         }
     }
@@ -474,6 +485,7 @@ async fn assemble_from_db_batch(
             release_time: song.release_time,
             gain: song.gain,
             explicit: song.explicit,
+            is_private: song.is_private,
             is_hidden: song.is_hidden,
         };
         data
@@ -559,6 +571,7 @@ async fn assemble_from_db(
         release_time: song.release_time,
         gain: song.gain,
         explicit: song.explicit,
+        is_private: song.is_private,
         is_hidden: song.is_hidden,
     };
 
@@ -580,6 +593,71 @@ pub fn generate_song_display_id() -> String {
 
     format!("JM-{}-{}", letters, numbers)
 }
+#[derive(Debug, thiserror::Error)]
+pub enum SetPrivateError {
+    #[error("song not found")]
+    NotFound,
+    #[error("you are not allowed to modify this song")]
+    PermissionDenied,
+    #[error("this song is hidden by moderation; submit a modification to restore it first")]
+    SongHiddenByPlatform,
+}
+
+async fn recompute_visibility_dependents_tx(
+    tx: &mut sqlx::PgTransaction<'_>,
+    song_id: SongId,
+    uploader_uid: UserId,
+    now: DateTime<Utc>,
+) -> anyhow::Result<()> {
+    crate::db::origin::SongOriginQueryDao::advisory_xact_lock_shared(tx, origin::ORIGIN_MERGE_LOCK_KEY).await?;
+    let origins = SongDao::list_origin_info_by_song_id(&mut **tx, song_id).await?;
+    let work_ids: Vec<OriginWorkId> = origins.into_iter().filter_map(|o| o.origin_work_id).collect();
+    if !work_ids.is_empty() {
+        origin::recount_cited_works_tx(tx, &work_ids).await?;
+    }
+    CreatorDao::recompute_song_stats_for_user(tx, uploader_uid, now).await?;
+    Ok(())
+}
+
+/// Toggles uploader-controlled `is_private` inside `tx`. Blocked while `is_hidden` is set so
+/// creator visibility and platform moderation never collide. Call [refresh_after_visibility_change]
+/// after committing when the second element (`changed`) is `true`.
+/// @since 261222
+pub async fn set_private(
+    tx: &mut sqlx::PgTransaction<'_>,
+    operator_uid: UserId,
+    song_id: SongId,
+    private: bool,
+) -> crate::service::errors::ServiceResult<(Song, bool), SetPrivateError> {
+    use crate::service::errors::ServiceError;
+
+    let Some(mut song) = SongDao::get_by_id_for_update(&mut **tx, song_id)
+        .await
+        .map_err(anyhow::Error::from)?
+    else {
+        return Err(ServiceError::BusinessError(SetPrivateError::NotFound));
+    };
+    if song.uploader_uid != operator_uid {
+        return Err(ServiceError::BusinessError(SetPrivateError::PermissionDenied));
+    }
+    if song.is_hidden {
+        return Err(ServiceError::BusinessError(SetPrivateError::SongHiddenByPlatform));
+    }
+    if song.is_private == private {
+        return Ok((song, false));
+    }
+
+    let now = Utc::now();
+    SongDao::set_private(&mut **tx, song_id, private, now)
+        .await
+        .map_err(anyhow::Error::from)?;
+    song.is_private = private;
+    song.update_time = now;
+
+    recompute_visibility_dependents_tx(tx, song_id, song.uploader_uid, now).await?;
+    Ok((song, true))
+}
+
 /// Hides or shows a song for everyone but its uploader, in the caller's transaction. Returns the
 /// song if it exists. Call [refresh_after_visibility_change] after committing.
 /// @since 261008
@@ -587,24 +665,36 @@ pub async fn set_hidden(tx: &mut sqlx::PgTransaction<'_>, song_id: SongId, hidde
     if !SongDao::set_hidden(&mut **tx, song_id, hidden).await? {
         return Ok(None);
     }
-    crate::db::origin::SongOriginQueryDao::advisory_xact_lock_shared(tx, origin::ORIGIN_MERGE_LOCK_KEY).await?;
-    let origins = SongDao::list_origin_info_by_song_id(&mut **tx, song_id).await?;
-    let work_ids: Vec<OriginWorkId> = origins.into_iter().filter_map(|o| o.origin_work_id).collect();
-    if !work_ids.is_empty() {
-        origin::recount_cited_works_tx(tx, &work_ids).await?;
-    }
     let song = SongDao::get_by_id(&mut **tx, song_id).await?;
     if let Some(ref s) = song {
-        CreatorDao::recompute_song_stats_for_user(tx, s.uploader_uid, Utc::now()).await?;
+        recompute_visibility_dependents_tx(tx, song_id, s.uploader_uid, Utc::now()).await?;
     }
     Ok(song)
 }
 
-/// Updates the search index and clears cached details and lists after [set_hidden] commits.
-/// Failures are logged: the database is already right, and caches expire on their own.
+/// Clears cached `/song/page_by_user` pages for `uploader_uid`.
+pub async fn clear_user_songs_cache(mut redis: ConnectionManager, uploader_uid: UserId) {
+    let pattern = format!("user_songs:{uploader_uid}:*");
+    let keys_res: Result<Vec<String>, _> = match redis.scan_match(&pattern).await {
+        Ok(iter) => iter.try_collect().await,
+        Err(e) => Err(e),
+    };
+    match keys_res {
+        Ok(keys) if !keys.is_empty() => {
+            if let Err(e) = redis.del(&keys).await {
+                warn!(uploader_uid = uploader_uid.0, "Failed to clear user_songs cache: {e:?}");
+            }
+        }
+        Ok(_) => {}
+        Err(e) => warn!(uploader_uid = uploader_uid.0, "Failed to scan user_songs cache: {e:?}"),
+    }
+}
+
+/// Updates the search index and clears cached details and lists after [set_hidden] or [set_private]
+/// commits. Failures are logged: the database is already right, and caches expire on their own.
 /// @since 261008
 pub async fn refresh_after_visibility_change(state: &crate::web::state::AppState, song: &Song) {
-    let index_result = if song.is_hidden {
+    let index_result = if !song.is_public() {
         crate::search::song::delete_song_document(&state.meilisearch, &[song.id]).await.map_err(anyhow::Error::from)
     } else {
         crate::search::song::add_or_replace_document(&state.meilisearch, &state.sql_pool, &[song.id]).await
@@ -623,10 +713,19 @@ pub async fn refresh_after_visibility_change(state: &crate::web::state::AppState
         }
     }
     let mut redis = state.redis_conn.clone();
-    let keys = [format!("song:detail:{}", song.id), format!("song:detail:{}", song.display_id)];
+    let keys = [
+        format!("song:detail:{}", song.id),
+        format!("song:detail:{}", song.display_id),
+        "vrc:catalog:eligible_ids:mp3".to_string(),
+        "vrc:catalog:eligible_ids:all".to_string(),
+        "vrc:v2:catalog".to_string(),
+    ];
     if let Err(e) = redis.del(&keys).await {
-        warn!(song_id = song.id.0, "Failed to clear the song detail cache: {e:?}");
+        warn!(song_id = song.id.0, "Failed to clear song detail/vrc caches: {e:?}");
     }
+    crate::service::vrc::v2::spawn_refresh(state).await;
+    clear_user_songs_cache(state.redis_conn.clone(), song.uploader_uid).await;
+    crate::service::creator_recommend::pool::invalidate_snapshot_cache(state.redis_conn.clone()).await;
     if let Err(e) = crate::service::recommend_v2::notify_update(song.id, state.redis_conn.clone()).await {
         warn!(song_id = song.id.0, "Failed to clear song list caches: {e:?}");
     }

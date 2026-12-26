@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE songs SET is_private = $2, update_time = $3 WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Bool",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "848dfcc2e127abcc822d27d197cd3b0e7bd459ffbb84c7b9b3a2e06f05ef1e8d"
+}

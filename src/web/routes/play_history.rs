@@ -291,12 +291,36 @@ pub struct TouchReq {
     pub source_extra: Option<AppPlaySourceExtra>,
 }
 
+async fn ensure_touch_allowed(
+    state: &AppState,
+    song_id: SongId,
+    viewer_uid: Option<UserId>,
+) -> anyhow::Result<bool> {
+    let mut details = song::get_detail_with_cache(
+        state.redis_conn.clone(),
+        &state.sql_pool,
+        &[song_id],
+    )
+    .await?;
+    if let Some(song) = details.remove(&song_id)
+        && !song.is_public()
+        && viewer_uid != Some(song.uploader_uid)
+    {
+        return Ok(false);
+    }
+    Ok(true)
+}
+
 async fn touch(
     claims: Claims,
     RequestClientInfo(client): RequestClientInfo,
     State(mut state): State<AppState>,
     Json(req): Json<TouchReq>,
 ) -> WebResult<()> {
+    if !ensure_touch_allowed(&state, req.song_id, Some(claims.uid())).await? {
+        err!("not_found", "Song not found");
+    }
+
     let source = AppPlaySource::from_request(req.source.as_deref(), req.source_extra);
     let outcome = song_play::record_play(
         &mut state.redis_conn,
@@ -333,6 +357,10 @@ async fn touch_anonymous(
     State(mut state): State<AppState>,
     Json(req): Json<TouchReq>,
 ) -> WebResult<()> {
+    if !ensure_touch_allowed(&state, req.song_id, None).await? {
+        err!("not_found", "Song not found");
+    }
+
     // Convert to anonymous uid
     let anonymous_uid = util::convert_ip_to_anonymous_uid(&ip.0)?;
 

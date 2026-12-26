@@ -210,7 +210,7 @@ fn pick_visible_songs(
     let visible: Vec<PublicSongDetail> = candidate_ids
         .iter()
         .filter_map(|id| public_songs.get(id).cloned())
-        .filter(|s| !s.is_hidden && s.uploader_uid == expected_uploader)
+        .filter(|s| s.is_public() && s.uploader_uid == expected_uploader)
         .collect();
     let visible_count = visible.len();
     let returned = visible

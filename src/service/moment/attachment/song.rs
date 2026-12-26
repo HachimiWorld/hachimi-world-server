@@ -25,13 +25,13 @@ impl AttachmentAdapter for SongAttachment {
         "song"
     }
 
-    /// Any song that isn't hidden.
+    /// Any publicly visible song.
     async fn prepare(&self, state: &AppState, _uid: UserId, data: &Value) -> anyhow::Result<Option<Value>> {
         let Ok(data) = serde_json::from_value::<SongData>(data.clone()) else {
             return Ok(None);
         };
         match SongDao::get_by_id(&state.sql_pool, data.id).await? {
-            Some(x) if !x.is_hidden => Ok(Some(serde_json::to_value(SongData { id: x.id })?)),
+            Some(x) if x.is_public() => Ok(Some(serde_json::to_value(SongData { id: x.id })?)),
             _ => Ok(None),
         }
     }

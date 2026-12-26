@@ -55,7 +55,7 @@ impl UgcAdapter for SongAdapter {
     async fn load(&self, pool: &PgPool, id: i64) -> sqlx::Result<Option<UgcTarget>> {
         Ok(SongDao::get_by_id(pool, SongId(id)).await?.map(|x| UgcTarget {
             owner_uid: x.uploader_uid,
-            is_public: !x.is_hidden,
+            is_public: x.is_public(),
             is_hidden: x.is_hidden,
             preview: preview(&x),
         }))

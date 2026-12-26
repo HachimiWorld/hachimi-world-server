@@ -2457,6 +2457,74 @@
         }
       }
     },
+    "/song/set_private": {
+      "post": {
+        "tags": [
+          "song"
+        ],
+        "description": "@since 261222",
+        "requestBody": {
+          "description": "@since 261222",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetPrivateReq"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/PublicSongDetail"
+                        },
+                        "ok": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "ok",
+                        "data"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/CommonError"
+                        },
+                        "ok": {
+                          "const": false
+                        }
+                      },
+                      "required": [
+                        "ok",
+                        "data"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "text/plain; charset=utf-8": {}
+            }
+          }
+        }
+      }
+    },
     "/song/detail": {
       "get": {
         "tags": [
@@ -17478,6 +17546,10 @@
             "type": "boolean",
             "default": false
           },
+          "is_private": {
+            "description": "Marked private (\"only visible to me\") by its uploader. Only the uploader (or committee\n reviewers when a report case exists) gets it from the detail endpoints; public lists leave\n it out.\n @since 261222",
+            "type": "boolean"
+          },
           "like_count": {
             "type": "integer",
             "format": "int64"
@@ -17543,7 +17615,8 @@
           "like_count",
           "external_links",
           "create_time",
-          "release_time"
+          "release_time",
+          "is_private"
         ]
       },
       "PublicUserProfile": {
@@ -19514,6 +19587,23 @@
         "required": [
           "version",
           "min_version"
+        ]
+      },
+      "SetPrivateReq": {
+        "description": "@since 261222",
+        "type": "object",
+        "properties": {
+          "is_private": {
+            "type": "boolean"
+          },
+          "song_id": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "required": [
+          "song_id",
+          "is_private"
         ]
       },
       "SitemapGenerationItem": {
