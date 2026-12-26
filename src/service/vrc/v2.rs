@@ -13,6 +13,9 @@
 //!
 //! These URLs are part of published worlds and must keep working unchanged.
 //!
+//! The `songs` table is the system of record. The catalog, the record of covers and the covers are
+//! derived from it: once the Redis keys `vrc:v2:*` are deleted, the next refresh writes all of them again.
+//!
 //! @since 261227
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -207,9 +210,7 @@ async fn refresh(state: &AppState) -> Result<(), VrcError> {
     let rows = SongDao::list(&state.sql_pool)
         .await
         .map_err(anyhow::Error::from)?;
-    if state.vrc.cfg.v2_publish_covers {
-        sync_covers(state, &rows).await?;
-    }
+    sync_covers(state, &rows).await?;
     let mp3_only = state.vrc.cfg.mp3_only;
     let public: Vec<Song> = rows.into_iter().filter(|s| may_play(s, mp3_only)).collect();
     build_and_store(state, &public).await?;
@@ -328,7 +329,8 @@ fn plan_covers(
 }
 
 /// Copies new and changed covers and removes those of songs that are no longer public: their names
-/// can be guessed, unlike the names of the originals.
+/// can be guessed, unlike the names of the originals. Song ids are only unique within one database, so
+/// servers with different databases must not share a bucket.
 async fn sync_covers(state: &AppState, rows: &[Song]) -> Result<(), VrcError> {
     if rows.is_empty() {
         return Ok(());

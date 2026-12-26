@@ -1068,7 +1068,6 @@ async fn test_vrc_v2_catalog_publishes_songs_and_covers_by_id() {
     let opts = TestOptions {
         vrc_cfg: Some(VrcCfg {
             v2_catalog_refresh_secs: 0,
-            v2_publish_covers: true,
             ..VrcCfg::default()
         }),
         ..Default::default()
@@ -1168,15 +1167,7 @@ async fn test_vrc_v2_catalog_publishes_songs_and_covers_by_id() {
 
 #[tokio::test]
 async fn test_vrc_v2_catalog_survives_a_crowd_and_a_missing_cover() {
-    let opts = TestOptions {
-        vrc_cfg: Some(VrcCfg {
-            v2_publish_covers: true,
-            ..VrcCfg::default()
-        }),
-        ..Default::default()
-    };
-
-    with_test_environment_with(opts, |mut env| async move {
+    with_test_environment_with(TestOptions::default(), |mut env| async move {
         let user = with_new_random_test_user(&mut env).await;
         let client = no_redirect_client();
         let base = env.api.base_url().to_string();
@@ -1273,13 +1264,6 @@ async fn test_vrc_v2_audio_by_song_id_and_attribution() {
         assert_eq!(resp.status(), StatusCode::FOUND);
         let plays = wait_for_play_count(&env.pool, other, 1).await;
         assert_eq!(plays[0].source_extra, Some(json!({ "world": "other" })));
-
-        // Unless told to, a server never touches covers: the bucket may belong to another database.
-        let before = v2_catalog(&client, &base).await;
-        wait_for_v2_catalog(&client, &base, |c| c["songs"].as_object().unwrap().len() == 2).await;
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        assert_eq!(before["songs"][song.0.to_string()][6], "");
-        assert!(!env.file_host.exists(&format!("vrc/v2/cover/{}.jpg", song.0)).await.unwrap());
 
         // Hiding a song takes effect at once.
         sqlx::query("UPDATE songs SET is_hidden = true WHERE id = $1")

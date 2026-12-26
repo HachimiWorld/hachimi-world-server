@@ -47,10 +47,6 @@ pub struct VrcCfg {
     pub channel_auto_refresh_secs: i64,
     /// Age in seconds after which the catalog of `/vrc/v2` is built again. `0` means always.
     pub v2_catalog_refresh_secs: i64,
-    /// Whether this server maintains `vrc/v2/cover/` on the file host. Off by default: covers are
-    /// named by song id, so a development server with its own database would overwrite and delete
-    /// the covers of production if both use one bucket. Without it, songs are listed without covers.
-    pub v2_publish_covers: bool,
     /// Minimum seconds an older channel bank must stay intact before the ring buffer may
     /// overwrite it (prevents ABA stomp under rapid consecutive refreshes).
     pub channel_bank_min_residency_secs: i64,
@@ -90,7 +86,6 @@ impl Default for VrcCfg {
             channel_refresh_cooldown_secs: 20,
             channel_auto_refresh_secs: 1800,
             v2_catalog_refresh_secs: 300,
-            v2_publish_covers: false,
             channel_bank_min_residency_secs: 180,
             random_lease_secs: 45,
             queue_room_ttl_secs: 900,
