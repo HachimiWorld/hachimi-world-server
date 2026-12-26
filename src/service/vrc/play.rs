@@ -18,11 +18,15 @@ use crate::service::song_play::{
     self, PlayActor, PlayChannel, PlayCooldown, PlaySourceSpec, RecordPlayOutcome,
     RecordPlayParams,
 };
+#[cfg(test)]
 use crate::service::vrc::VrcWorld;
 use crate::util;
 
 pub const METRIC_VRC_PLAYS_TOTAL: &str = "vrc_plays_total";
 pub const METRIC_VRC_DAU: &str = "daily_active_vrchat_user";
+/// Label for worlds this server does not know (`/vrc/v2` serves them all the same).
+/// @since 261227
+pub const OTHER_WORLD: &str = "other";
 const DAU_KEY_TTL_SECS: i64 = 48 * 3600;
 
 /// Closed low-cardinality scene within [PlayChannel::Vrchat].
@@ -34,6 +38,9 @@ pub enum VrchatPlayScene {
     ChannelRecent,
     Random,
     Queue,
+    /// Played by song id (`/vrc/v2/audio`).
+    /// @since 261227
+    Song,
 }
 
 impl VrchatPlayScene {
@@ -44,6 +51,7 @@ impl VrchatPlayScene {
             Self::ChannelRecent => "channel.recent",
             Self::Random => "random",
             Self::Queue => "queue",
+            Self::Song => "song",
         }
     }
 }
@@ -52,9 +60,11 @@ impl VrchatPlayScene {
 /// @since 261217
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VrchatPlaySource {
-    pub world: VrcWorld,
+    /// Slug of a known world or [OTHER_WORLD]. Never text from a request: it becomes a metrics label.
+    pub world: &'static str,
     pub scene: VrchatPlayScene,
-    pub slot: usize,
+    /// Slot of the first-generation endpoints.
+    pub slot: Option<usize>,
     pub room: Option<usize>,
 }
 
@@ -68,24 +78,21 @@ impl PlaySourceSpec for VrchatPlaySource {
     }
 
     fn extra(&self) -> Option<serde_json::Value> {
-        match self.room {
-            Some(room) => Some(json!({
-                "world": self.world.as_str(),
-                "room": room,
-                "slot": self.slot,
-            })),
-            None => Some(json!({
-                "world": self.world.as_str(),
-                "slot": self.slot,
-            })),
+        let mut extra = json!({ "world": self.world });
+        if let Some(room) = self.room {
+            extra["room"] = json!(room);
         }
+        if let Some(slot) = self.slot {
+            extra["slot"] = json!(slot);
+        }
+        Some(extra)
     }
 }
 
-pub fn record_vrc_play_metric(world: VrcWorld, scene: VrchatPlayScene, outcome: &'static str) {
+pub fn record_vrc_play_metric(world: &'static str, scene: VrchatPlayScene, outcome: &'static str) {
     metrics::counter!(
         METRIC_VRC_PLAYS_TOTAL,
-        "world" => world.as_str(),
+        "world" => world,
         "scene" => scene.as_str(),
         "outcome" => outcome,
     )
@@ -136,7 +143,7 @@ pub async fn record_vrc_play_now(
 
     let cooldown = PlayCooldown::scoped(
         "vrchat",
-        &format!("{}:{}", source.world.as_str(), subject),
+        &format!("{}:{}", source.world, subject),
         song_id,
         cooldown_secs,
     );
@@ -162,7 +169,7 @@ pub async fn record_vrc_play_now(
         }
         Err(err) => {
             warn!(
-                world = source.world.as_str(),
+                world = source.world,
                 scene = source.scene.as_str(),
                 song_id = %song_id,
                 error = ?err,
@@ -179,7 +186,7 @@ pub async fn record_vrc_play_now(
     }
     let dau_key = format!(
         "dau_vrchat:hll:{}:{}",
-        source.world.as_str(),
+        source.world,
         Utc::now().date_naive()
     );
     match redis.pfadd::<_, _, bool>(&dau_key, ip).await {
@@ -187,14 +194,14 @@ pub async fn record_vrc_play_now(
             let _: Result<bool, _> = redis.expire(&dau_key, DAU_KEY_TTL_SECS).await;
             if added {
                 if let Ok(count) = redis.pfcount::<_, i64>(&dau_key).await {
-                    metrics::gauge!(METRIC_VRC_DAU, "world" => source.world.as_str())
+                    metrics::gauge!(METRIC_VRC_DAU, "world" => source.world)
                         .set(count as f64);
                 }
             }
         }
         Err(err) => {
             warn!(
-                world = source.world.as_str(),
+                world = source.world,
                 error = ?err,
                 "Failed to update dau_vrchat HLL"
             );
@@ -210,9 +217,9 @@ mod tests {
     #[test]
     fn vrchat_play_source_formats_channel_scene_and_extra() {
         let ch = VrchatPlaySource {
-            world: VrcWorld::VinylLounge,
+            world: VrcWorld::VinylLounge.as_str(),
             scene: VrchatPlayScene::ChannelHot,
-            slot: 3,
+            slot: Some(3),
             room: None,
         };
         assert_eq!(ch.channel(), PlayChannel::Vrchat);
@@ -223,9 +230,9 @@ mod tests {
         );
 
         let queue = VrchatPlaySource {
-            world: VrcWorld::VinylLounge,
+            world: VrcWorld::VinylLounge.as_str(),
             scene: VrchatPlayScene::Queue,
-            slot: 1,
+            slot: Some(1),
             room: Some(12),
         };
         assert_eq!(queue.source_type(), "vrchat.queue");
@@ -240,12 +247,12 @@ mod tests {
         let recorder = PrometheusBuilder::new().build_recorder();
         metrics::with_local_recorder(&recorder, || {
             record_vrc_play_metric(
-                VrcWorld::VinylLounge,
+                VrcWorld::VinylLounge.as_str(),
                 VrchatPlayScene::Random,
                 "dropped_backpressure",
             );
             record_vrc_play_metric(
-                VrcWorld::VinylLounge,
+                VrcWorld::VinylLounge.as_str(),
                 VrchatPlayScene::ChannelHot,
                 "recorded",
             );

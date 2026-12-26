@@ -230,6 +230,13 @@ async fn get_test_file_host() -> impl FileHost {
             Box::pin(async move { copied })
         }
     });
+    mock.expect_delete().returning({
+        let files = files.clone();
+        move |key| {
+            files.lock().unwrap().remove(key);
+            Box::pin(async move { Ok(()) })
+        }
+    });
     mock.expect_key_from_public_url().returning(|url| {
         let parsed = url::Url::parse(url).ok()?;
         if parsed.scheme() != "https"

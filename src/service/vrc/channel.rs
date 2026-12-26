@@ -399,7 +399,8 @@ async fn populate_or_refresh(
         }
     }
 
-    let candidates = fetch_eligible_songs_for_channel(state, world, channel).await?;
+    // A few spare candidates beyond `wall_size` so cover-copy failures can swap cleanly.
+    let candidates = select_songs(state, channel, world.wall_size() + 8).await?;
     if candidates.is_empty() {
         return Err(VrcError::EmptyCatalog);
     }
@@ -584,14 +585,13 @@ fn build_list_resp(
     }
 }
 
-async fn fetch_eligible_songs_for_channel(
+/// Up to `target_candidates` playable songs of `channel` in its order.
+pub(super) async fn select_songs(
     state: &AppState,
-    world: VrcWorld,
     channel: VrcChannel,
+    target_candidates: usize,
 ) -> Result<Vec<PublicSongDetail>, VrcError> {
     let mp3_only = state.vrc.cfg.mp3_only;
-    // Fetch a few spare candidates beyond `wall_size` so cover-copy failures can swap cleanly.
-    let target_candidates = world.wall_size() + 8;
     let mut picked: Vec<PublicSongDetail> = Vec::with_capacity(target_candidates);
     let mut seen: HashSet<SongId> = HashSet::with_capacity(target_candidates * 2);
 

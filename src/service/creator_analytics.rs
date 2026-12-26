@@ -1278,6 +1278,7 @@ fn fallback_scene_label(source_type: &str) -> Option<String> {
         "vrchat.channel.recent" => "VRChat 新曲槽位",
         "vrchat.random" => "VRChat 随机点歌",
         "vrchat.queue" => "VRChat 点歌队列",
+        "vrchat.song" => "VRChat 播放",
         _ => return None,
     };
     Some(label.to_string())
