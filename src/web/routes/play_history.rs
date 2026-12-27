@@ -297,6 +297,17 @@ async fn touch(
     State(mut state): State<AppState>,
     Json(req): Json<TouchReq>,
 ) -> WebResult<()> {
+    if !song::can_viewer_interact(
+        state.redis_conn.clone(),
+        &state.sql_pool,
+        req.song_id,
+        Some(claims.uid()),
+    )
+    .await?
+    {
+        err!("not_found", "Song not found");
+    }
+
     let source = AppPlaySource::from_request(req.source.as_deref(), req.source_extra);
     let outcome = song_play::record_play(
         &mut state.redis_conn,
@@ -333,6 +344,12 @@ async fn touch_anonymous(
     State(mut state): State<AppState>,
     Json(req): Json<TouchReq>,
 ) -> WebResult<()> {
+    if !song::can_viewer_interact(state.redis_conn.clone(), &state.sql_pool, req.song_id, None)
+        .await?
+    {
+        err!("not_found", "Song not found");
+    }
+
     // Convert to anonymous uid
     let anonymous_uid = util::convert_ip_to_anonymous_uid(&ip.0)?;
 

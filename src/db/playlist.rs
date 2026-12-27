@@ -407,7 +407,7 @@ impl PlaylistDao {
         sqlx::query!(
             "UPDATE playlists p SET cover_url = (
                 SELECT s.cover_art_url FROM playlist_songs ps JOIN songs s ON s.id = ps.song_id
-                WHERE ps.playlist_id = p.id AND NOT s.is_hidden
+                WHERE ps.playlist_id = p.id AND NOT s.is_hidden AND NOT s.is_private
                 ORDER BY ps.add_time DESC, ps.order_index DESC
                 LIMIT 1
             )

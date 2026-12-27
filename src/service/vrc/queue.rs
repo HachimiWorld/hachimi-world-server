@@ -22,8 +22,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tracing::warn;
 
-use crate::db::song::{SongDao, SongId};
-use crate::db::CrudDao;
+use crate::db::song::SongId;
 use crate::service::song;
 use crate::service::vrc::{
     cover, is_eligible_song, song_to_stored_slot, StoredSlot, VrcError, VrcTrackItem, VrcWorld,
@@ -469,13 +468,11 @@ pub async fn enqueue_song(
     if req.song_id.0 <= 0 {
         return Err(VrcError::SongNotFound);
     }
-    let Some(song_row) = SongDao::get_by_id(&state.sql_pool, req.song_id)
+    if song::get_public_by_id(&state.sql_pool, req.song_id)
         .await
         .map_err(anyhow::Error::from)?
-    else {
-        return Err(VrcError::SongNotFound);
-    };
-    if song_row.is_private || song_row.is_hidden {
+        .is_none()
+    {
         return Err(VrcError::SongNotFound);
     }
 

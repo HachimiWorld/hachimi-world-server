@@ -326,6 +326,7 @@ mod tests {
             release_time: Utc::now(),
             gain: None,
             explicit: None,
+            is_private: false,
             is_hidden: false,
         }
     }

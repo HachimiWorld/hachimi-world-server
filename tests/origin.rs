@@ -11,7 +11,6 @@ use axum::routing::get;
 use axum::{Json, Router};
 use hachimi_world_server::db::origin::{OriginArtistId, OriginWorkId, STATUS_UNVERIFIED, STATUS_VERIFIED};
 use hachimi_world_server::db::song::{ISongDao, SongDao, SongId};
-use hachimi_world_server::db::CrudDao;
 use hachimi_world_server::mig::origin_backfill::{apply_backfill, plan_backfill, BackfillSkipReason};
 use hachimi_world_server::service::origin::config::OriginCfg;
 use hachimi_world_server::service::origin::external::OriginExternalEndpoints;
@@ -2964,9 +2963,9 @@ async fn test_backfill_skips_non_public_derivative_and_artistless_rows() {
         hachimi_world_server::service::song::set_hidden(&mut tx, s_hidden, true)
             .await
             .unwrap();
-        let mut priv_song = SongDao::get_by_id(&mut *tx, s_private).await.unwrap().unwrap();
-        priv_song.is_private = true;
-        SongDao::update_by_id(&mut *tx, &priv_song).await.unwrap();
+        SongDao::set_private(&mut *tx, s_private, true, chrono::Utc::now())
+            .await
+            .unwrap();
         // Simulate pre-existing historical rows that have origin_work_id IS NULL before backfill
         sqlx::query("UPDATE song_origin_info SET origin_work_id = NULL")
             .execute(&mut *tx)

@@ -266,8 +266,12 @@ pub async fn approve_review(
     SongPublishingReviewDao::update_by_id(&mut *tx, &review).await?;
 
     let mut notif = review_result_notification(&review, &song_title);
-    if unhidden.is_some() {
-        notif.body.push_str("\n\n作品已恢复显示。");
+    if let Some(ref updated) = unhidden {
+        if updated.is_private {
+            notif.body.push_str("\n\n作品平台隐藏已解除，当前仍为仅自己可见。");
+        } else {
+            notif.body.push_str("\n\n作品已恢复显示。");
+        }
     }
     notification::send_notification(&mut tx, notif).await?;
 
@@ -347,15 +351,25 @@ pub fn review_result_notification(review: &SongPublishingReview, song_title: &st
 
 /// Updates the search index and clears the caches of a song after its change is committed.
 pub async fn refresh_song_search_and_caches(state: &AppState, song_id: SongId) {
-    if let Err(e) = search::song::add_or_replace_document(&state.meilisearch, &state.sql_pool, &[song_id]).await {
-        error!(song_id = song_id.0, "Failed to update the song search index: {e:?}");
-    }
     if let Ok(Some(song)) = SongDao::get_by_id(&state.sql_pool, song_id).await {
+        let index_res = if song.is_public() {
+            search::song::add_or_replace_document(&state.meilisearch, &state.sql_pool, &[song_id]).await
+        } else {
+            search::song::delete_song_document(&state.meilisearch, &[song_id])
+                .await
+                .map_err(anyhow::Error::from)
+        };
+        if let Err(e) = index_res {
+            error!(song_id = song_id.0, "Failed to update the song search index: {e:?}");
+        }
         let mut redis = state.redis_conn.clone();
         let keys = [format!("song:detail:{}", song.id), format!("song:detail:{}", song.display_id)];
         if let Err(e) = redis.del(&keys).await {
             error!(song_id = song_id.0, "Failed to clear song detail caches: {e:?}");
         }
+        song::clear_user_songs_cache(state.redis_conn.clone(), song.uploader_uid).await;
+    } else if let Err(e) = search::song::delete_song_document(&state.meilisearch, &[song_id]).await {
+        error!(song_id = song_id.0, "Failed to delete song search document: {e:?}");
     }
     if let Err(e) = recommend_v2::notify_update(song_id, state.redis_conn.clone()).await {
         error!(song_id = song_id.0, "Failed to clear song caches: {e:?}");
