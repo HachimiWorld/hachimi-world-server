@@ -361,8 +361,10 @@ where
     fn list_by_create_time_after(executor: E, create_time: DateTime<Utc>, limit: i64) -> impl Future<Output=sqlx::Result<Vec<Self::Entity>>>;
     fn list_by_create_time_before(executor: E, create_time: DateTime<Utc>, limit: i64) -> impl Future<Output=sqlx::Result<Vec<Self::Entity>>>;
     fn list_random(executor: E, limit: i64) -> impl Future<Output=sqlx::Result<Vec<SongId>>>;
-    fn page_by_user(executor: E, user_id: UserId, include_non_public: bool, page: i64, size: i64) -> impl Future<Output=sqlx::Result<Vec<Self::Entity>>>;
-    fn count_by_user(executor: E, user_id: UserId, include_non_public: bool) -> impl Future<Output=sqlx::Result<i64>>;
+    fn page_public_by_user(executor: E, user_id: UserId, page: i64, size: i64) -> impl Future<Output=sqlx::Result<Vec<Self::Entity>>>;
+    fn count_public_by_user(executor: E, user_id: UserId) -> impl Future<Output=sqlx::Result<i64>>;
+    fn page_all_by_user(executor: E, user_id: UserId, page: i64, size: i64) -> impl Future<Output=sqlx::Result<Vec<Self::Entity>>>;
+    fn count_all_by_user(executor: E, user_id: UserId) -> impl Future<Output=sqlx::Result<i64>>;
     fn count_likes(executor: E, song_id: SongId) -> impl Future<Output=sqlx::Result<i64>>;
     fn count_likes_batch(executor: E, song_ids: &[SongId]) -> impl Future<Output=sqlx::Result<HashMap<SongId, i64>>>;
     fn count_likes_by_user(executor: E, user_id: UserId) -> impl Future<Output=sqlx::Result<i64>>;
@@ -576,17 +578,31 @@ where
         Ok(rows.into_iter().map(|x| x.id).collect_vec())
     }
 
-    async fn page_by_user(executor: E, user_id: UserId, include_non_public: bool, page: i64, size: i64) -> sqlx::Result<Vec<Self::Entity>> {
+    async fn page_public_by_user(executor: E, user_id: UserId, page: i64, size: i64) -> sqlx::Result<Vec<Self::Entity>> {
         query_songs!(
-            "WHERE uploader_uid = $1 AND ($2 OR (NOT is_private AND NOT is_hidden)) ORDER BY id DESC LIMIT $3 OFFSET $4",
-            user_id as UserId, include_non_public, size, page * size
+            "WHERE uploader_uid = $1 AND NOT is_private AND NOT is_hidden ORDER BY id DESC LIMIT $2 OFFSET $3",
+            user_id as UserId, size, page * size
         ).fetch_all(executor).await
     }
 
-    async fn count_by_user(executor: E, user_id: UserId, include_non_public: bool) -> sqlx::Result<i64> {
+    async fn count_public_by_user(executor: E, user_id: UserId) -> sqlx::Result<i64> {
         sqlx::query!(
-            "SELECT COUNT(*) FROM songs WHERE uploader_uid = $1 AND ($2 OR (NOT is_private AND NOT is_hidden))",
-            user_id as UserId, include_non_public
+            "SELECT COUNT(*) FROM songs WHERE uploader_uid = $1 AND NOT is_private AND NOT is_hidden",
+            user_id as UserId
+        ).fetch_one(executor).await.map(|r| r.count.unwrap_or(0))
+    }
+
+    async fn page_all_by_user(executor: E, user_id: UserId, page: i64, size: i64) -> sqlx::Result<Vec<Self::Entity>> {
+        query_songs!(
+            "WHERE uploader_uid = $1 ORDER BY id DESC LIMIT $2 OFFSET $3",
+            user_id as UserId, size, page * size
+        ).fetch_all(executor).await
+    }
+
+    async fn count_all_by_user(executor: E, user_id: UserId) -> sqlx::Result<i64> {
+        sqlx::query!(
+            "SELECT COUNT(*) FROM songs WHERE uploader_uid = $1",
+            user_id as UserId
         ).fetch_one(executor).await.map(|r| r.count.unwrap_or(0))
     }
 

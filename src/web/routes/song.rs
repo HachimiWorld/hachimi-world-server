@@ -212,39 +212,57 @@ async fn page_by_user(
     let is_owner = claims.0.as_ref().is_some_and(|c| c.uid() == req.user_id);
 
     if is_owner {
-        let songs = SongDao::page_by_user(&state.sql_pool, req.user_id, true, page, size).await?;
-        let song_ids = songs.iter().map(|x| x.id).collect::<Vec<SongId>>();
-        let total = SongDao::count_by_user(&state.sql_pool, req.user_id, true).await?;
-
-        let details = song::get_detail_with_cache(
-            state.redis_conn.clone(),
-            &state.sql_pool,
-            &song_ids,
-        )
-        .await?;
-        let songs: Vec<PublicSongDetail> = song_ids
-            .iter()
-            .filter_map(|id| details.get(id).cloned())
-            .collect();
-        ok!(PageByUserResp { songs, total, page, size })
+        page_all_by_user(&state, req.user_id, page, size).await
+    } else {
+        page_public_by_user(&state, req.user_id, page, size).await
     }
+}
 
+async fn page_all_by_user(
+    state: &AppState,
+    user_id: UserId,
+    page: i64,
+    size: i64,
+) -> WebResult<PageByUserResp> {
+    let songs = SongDao::page_all_by_user(&state.sql_pool, user_id, page, size).await?;
+    let song_ids = songs.iter().map(|x| x.id).collect::<Vec<SongId>>();
+    let total = SongDao::count_all_by_user(&state.sql_pool, user_id).await?;
+
+    let details = song::get_detail_with_cache(
+        state.redis_conn.clone(),
+        &state.sql_pool,
+        &song_ids,
+    )
+    .await?;
+    let songs: Vec<PublicSongDetail> = song_ids
+        .iter()
+        .filter_map(|id| details.get(id).cloned())
+        .collect();
+    ok!(PageByUserResp { songs, total, page, size })
+}
+
+async fn page_public_by_user(
+    state: &AppState,
+    user_id: UserId,
+    page: i64,
+    size: i64,
+) -> WebResult<PageByUserResp> {
     // Try to get from the cache first
-    if let Some(cached) = page_by_user_cache(state.redis_conn.clone(), req.user_id, page, size).await? {
+    if let Some(cached) = page_by_user_cache(state.redis_conn.clone(), user_id, page, size).await? {
         ok!(cached)
     }
 
     // Acquire lock
-    let lock = state.red_lock.lock_with_timeout(&format!("user_songs_lock:{}", req.user_id), Duration::from_secs(10)).await?;
+    let lock = state.red_lock.lock_with_timeout(&format!("user_songs_lock:{}", user_id), Duration::from_secs(10)).await?;
 
     // If the lock is gotten, try to get from the cache again
-    if let Some(cached) = page_by_user_cache(state.redis_conn.clone(), req.user_id, page, size).await? {
+    if let Some(cached) = page_by_user_cache(state.redis_conn.clone(), user_id, page, size).await? {
         ok!(cached)
     }
 
-    let songs = SongDao::page_by_user(&state.sql_pool, req.user_id, false, page, size).await?;
+    let songs = SongDao::page_public_by_user(&state.sql_pool, user_id, page, size).await?;
     let song_ids = songs.iter().map(|x| x.id).collect::<Vec<SongId>>();
-    let total = SongDao::count_by_user(&state.sql_pool, req.user_id, false).await?;
+    let total = SongDao::count_public_by_user(&state.sql_pool, user_id).await?;
 
     let songs = song::get_public_detail_with_cache(
         state.redis_conn.clone(),
@@ -255,7 +273,7 @@ async fn page_by_user(
     let resp = PageByUserResp { songs, total, page, size };
 
     // Cache for 5 minutes
-    set_page_by_user_cache(state.redis_conn.clone(), req.user_id, page, size, resp.clone()).await?;
+    set_page_by_user_cache(state.redis_conn.clone(), user_id, page, size, resp.clone()).await?;
 
     drop(lock);
     ok!(resp)
