@@ -143,19 +143,17 @@ async fn can_view_song(
     song: &DetailResp,
     claims: &OptionalClaims,
 ) -> anyhow::Result<bool> {
-    if song.is_public() {
+    let viewer_uid = claims.0.as_ref().map(Claims::uid);
+    if song.is_visible_to(viewer_uid) {
         return Ok(true);
     }
-    let Some(ref c) = claims.0 else {
+    let Some(uid) = viewer_uid else {
         return Ok(false);
     };
-    if c.uid() == song.uploader_uid {
-        return Ok(true);
-    }
     // Committee reviewers and contributors may inspect a non-public song when a report case exists,
     // preventing authors from switching a reported song to `is_private` to block moderation playback.
     if ReportCaseDao::get_by_target(&state.sql_pool, "song", song.id.0).await?.is_some()
-        && committee::access(state, c.uid()).await?.can_view
+        && committee::access(state, uid).await?.can_view
     {
         return Ok(true);
     }
@@ -490,15 +488,13 @@ async fn like(
     state: State<AppState>,
     req: Json<LikeReq>,
 ) -> WebResult<()> {
-    let mut details = song::get_detail_with_cache(
+    if !song::can_viewer_interact(
         state.redis_conn.clone(),
         &state.sql_pool,
-        &[req.song_id],
+        req.song_id,
+        Some(claims.uid()),
     )
-    .await?;
-    if let Some(song) = details.remove(&req.song_id)
-        && !song.is_public()
-        && song.uploader_uid != claims.uid()
+    .await?
     {
         err!("not_found", "Song not found");
     }
@@ -947,10 +943,10 @@ async fn preview_play(
         err!("not_found", "Song not found");
     }
 
-    let Some(song) = SongDao::get_by_id(&state.sql_pool, req.song_id).await? else {
-        err!("not_found", "Song not found");
-    };
-    if !song.is_public() {
+    if song::get_public_by_id(&state.sql_pool, req.song_id)
+        .await?
+        .is_none()
+    {
         err!("not_found", "Song not found");
     }
 

@@ -1780,6 +1780,58 @@ async fn test_legacy_redis_cache_without_is_private_falls_back_to_db() {
         .unwrap();
         assert_eq!(warm_pub_legacy.len(), 1);
         assert_eq!(warm_pub_legacy[0].as_ref().map(|s| s.id), Some(song.id));
+
+        // Verify centralized `service::song` public & viewer-scoped read gateways on public vs private songs.
+        let future_cutoff = chrono::Utc::now() + chrono::Duration::minutes(5);
+        assert!(song_service::get_public_by_id(&env.pool, song.id).await.unwrap().is_some());
+        assert_eq!(song_service::list_public_by_ids(&env.pool, &[song.id]).await.unwrap().len(), 1);
+        assert!(song_service::list_all_public(&env.pool).await.unwrap().iter().any(|s| s.id == song.id));
+        assert!(
+            song_service::list_public_by_create_time_before(&env.pool, future_cutoff, 20)
+                .await
+                .unwrap()
+                .iter()
+                .any(|s| s.id == song.id)
+        );
+        assert!(song_service::get_visible_by_id(&env.pool, song.id, None).await.unwrap().is_some());
+        assert!(song_service::can_viewer_interact(env.redis.clone(), &env.pool, song.id, None).await.unwrap());
+
+        let _: DetailResp = env
+            .api
+            .post(
+                "/song/set_private",
+                &SetPrivateReq {
+                    song_id: song.id,
+                    is_private: true,
+                },
+            )
+            .await
+            .parse_resp()
+            .await
+            .unwrap();
+        assert!(song_service::get_public_by_id(&env.pool, song.id).await.unwrap().is_none());
+        assert!(song_service::list_public_by_ids(&env.pool, &[song.id]).await.unwrap().is_empty());
+        assert!(song_service::list_all_public(&env.pool).await.unwrap().iter().all(|s| s.id != song.id));
+        assert!(
+            song_service::list_public_by_create_time_before(&env.pool, future_cutoff, 20)
+                .await
+                .unwrap()
+                .iter()
+                .all(|s| s.id != song.id)
+        );
+        assert!(song_service::get_visible_by_id(&env.pool, song.id, None).await.unwrap().is_none());
+        assert!(
+            song_service::get_visible_by_id(&env.pool, song.id, Some(owner.uid))
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(!song_service::can_viewer_interact(env.redis.clone(), &env.pool, song.id, None).await.unwrap());
+        assert!(
+            song_service::can_viewer_interact(env.redis.clone(), &env.pool, song.id, Some(owner.uid))
+                .await
+                .unwrap()
+        );
     })
     .await;
 }

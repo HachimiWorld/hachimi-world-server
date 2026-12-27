@@ -1,5 +1,5 @@
 use crate::db::playlist::{FavoritePlaylist, IPlaylistDao, Playlist, PlaylistDao, PlaylistId, PlaylistSong};
-use crate::db::song::{SongDao, SongId};
+use crate::db::song::SongId;
 use crate::db::CrudDao;
 use crate::db::user::UserId;
 use crate::service::content_check::{self, ContentChecker, ImageUpload, Verdict};
@@ -429,8 +429,8 @@ async fn add_song(
     let mut tx = state.sql_pool.begin().await?;
     let mut playlist = check_ownership_for_update(&claims, &mut tx, req.playlist_id).await?;
 
-    let song = SongDao::get_by_id(&mut *tx, req.song_id).await?
-        .filter(|x| x.is_public() || x.uploader_uid == claims.uid())
+    let song = service::song::get_visible_by_id(&mut *tx, req.song_id, Some(claims.uid()))
+        .await?
         .ok_or_else(|| common!("song_not_found", "Song not found"))?;
 
     let songs = PlaylistDao::list_songs(&mut *tx, playlist.id).await?;

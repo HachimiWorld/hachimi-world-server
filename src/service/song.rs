@@ -66,6 +66,11 @@ impl PublicSongDetail {
     pub const fn is_public(&self) -> bool {
         !self.is_private && !self.is_hidden
     }
+
+    /// Standard user-facing visibility: public to everyone, non-public only to its uploader.
+    pub fn is_visible_to(&self, viewer_uid: Option<UserId>) -> bool {
+        self.is_public() || viewer_uid == Some(self.uploader_uid)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
@@ -106,6 +111,79 @@ impl CreationTypeInfo {
             origin_type: x.origin_type,
         }
     }
+}
+
+/// Loads a song row iff it exists and is publicly visible (`!is_private && !is_hidden`).
+///
+/// Prefer this over [`SongDao::get_by_id`] in any non-owner, non-moderation path so callers
+/// cannot forget a visibility flag.
+pub async fn get_public_by_id<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    id: SongId,
+) -> sqlx::Result<Option<Song>> {
+    Ok(SongDao::get_by_id(executor, id).await?.filter(Song::is_public))
+}
+
+/// Loads only the publicly visible song rows among `ids`.
+pub async fn list_public_by_ids<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    ids: &[SongId],
+) -> sqlx::Result<Vec<Song>> {
+    Ok(SongDao::list_by_ids(executor, ids)
+        .await?
+        .into_iter()
+        .filter(Song::is_public)
+        .collect())
+}
+
+/// Loads all publicly visible song rows from the database.
+pub async fn list_all_public<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+) -> sqlx::Result<Vec<Song>> {
+    Ok(SongDao::list(executor)
+        .await?
+        .into_iter()
+        .filter(Song::is_public)
+        .collect())
+}
+
+/// Loads up to `limit` recent song rows before `create_time` and retains publicly visible ones.
+pub async fn list_public_by_create_time_before<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    create_time: DateTime<Utc>,
+    limit: i64,
+) -> sqlx::Result<Vec<Song>> {
+    Ok(SongDao::list_by_create_time_before(executor, create_time, limit)
+        .await?
+        .into_iter()
+        .filter(Song::is_public)
+        .collect())
+}
+
+/// Loads a song row iff it exists and is visible to `viewer_uid` (public, or uploaded by `viewer_uid`).
+pub async fn get_visible_by_id<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    id: SongId,
+    viewer_uid: Option<UserId>,
+) -> sqlx::Result<Option<Song>> {
+    Ok(SongDao::get_by_id(executor, id)
+        .await?
+        .filter(|song| song.is_visible_to(viewer_uid)))
+}
+
+/// Checks via the song detail cache whether `viewer_uid` may interact with `song_id`
+/// (e.g. recording play history or liking). Returns `false` when the song exists and is
+/// non-public to `viewer_uid`.
+pub async fn can_viewer_interact(
+    redis: ConnectionManager,
+    sql_pool: &PgPool,
+    song_id: SongId,
+    viewer_uid: Option<UserId>,
+) -> anyhow::Result<bool> {
+    let mut details = get_detail_with_cache(redis, sql_pool, &[song_id]).await?;
+    Ok(details
+        .remove(&song_id)
+        .is_none_or(|song| song.is_visible_to(viewer_uid)))
 }
 
 /// The song unless it is private or hidden.

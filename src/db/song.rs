@@ -274,6 +274,11 @@ impl Song {
     pub const fn is_public(&self) -> bool {
         !self.is_private && !self.is_hidden
     }
+
+    /// Standard user-facing visibility: public to everyone, non-public only to its uploader.
+    pub fn is_visible_to(&self, viewer_uid: Option<UserId>) -> bool {
+        self.is_public() || viewer_uid == Some(self.uploader_uid)
+    }
 }
 
 /// Values of `song_origin_info.origin_type`.

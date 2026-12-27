@@ -24,9 +24,8 @@ use sha2::{Digest, Sha256};
 use tokio::sync::Semaphore;
 
 use crate::config::Config;
-use crate::db::song::{SongDao, SongId};
-use crate::db::CrudDao;
-use crate::service::song::PublicSongDetail;
+use crate::db::song::SongId;
+use crate::service::song::{self, PublicSongDetail};
 use crate::web::state::AppState;
 
 /// Default maximum number of concurrent background `record_play` tasks for VRChat audio redirects.
@@ -494,17 +493,12 @@ pub async fn get_eligible_catalog_ids(state: &AppState) -> Result<Vec<SongId>, V
         }
     }
 
-    let songs = SongDao::list(&state.sql_pool)
+    let songs = song::list_all_public(&state.sql_pool)
         .await
         .map_err(anyhow::Error::from)?;
     let ids: Vec<i64> = songs
         .into_iter()
-        .filter(|s| {
-            !s.is_private
-                && !s.is_hidden
-                && s.explicit != Some(true)
-                && is_playable_file(&s.file_url, mp3_only)
-        })
+        .filter(|s| s.explicit != Some(true) && is_playable_file(&s.file_url, mp3_only))
         .map(|s| s.id.0)
         .collect();
 

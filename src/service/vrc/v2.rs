@@ -153,7 +153,7 @@ pub async fn resolve_audio(state: &AppState, id: SongId) -> Result<String, VrcEr
     if id.0 <= 0 {
         return Err(VrcError::SongNotFound);
     }
-    let song = SongDao::get_by_id(&state.sql_pool, id)
+    let song = song::get_public_by_id(&state.sql_pool, id)
         .await
         .map_err(anyhow::Error::from)?
         .filter(|s| may_play(s, state.vrc.cfg.mp3_only))
@@ -162,8 +162,7 @@ pub async fn resolve_audio(state: &AppState, id: SongId) -> Result<String, VrcEr
 }
 
 fn may_play(song: &Song, mp3_only: bool) -> bool {
-    !song.is_private
-        && !song.is_hidden
+    song.is_public()
         && song.explicit != Some(true)
         && is_playable_file(&song.file_url, mp3_only)
 }
@@ -219,7 +218,7 @@ async fn refresh(state: &AppState) -> Result<(), VrcError> {
 
 /// Straight from the database, not from cached details: this also decides which covers are deleted.
 async fn list_public_songs(state: &AppState) -> Result<Vec<Song>, VrcError> {
-    let mut rows = SongDao::list(&state.sql_pool)
+    let mut rows = song::list_all_public(&state.sql_pool)
         .await
         .map_err(anyhow::Error::from)?;
     rows.retain(|s| may_play(s, state.vrc.cfg.mp3_only));
