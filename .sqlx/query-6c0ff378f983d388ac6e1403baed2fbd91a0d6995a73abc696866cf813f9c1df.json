@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT display_id, update_time FROM songs WHERE is_private = false AND is_hidden = false ORDER BY id",
+  "query": "SELECT display_id, update_time, cover_art_url FROM songs WHERE is_private = false AND is_hidden = false ORDER BY id",
   "describe": {
     "columns": [
       {
@@ -24,6 +24,17 @@
             "name": "update_time"
           }
         }
+      },
+      {
+        "ordinal": 2,
+        "name": "cover_art_url",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "songs",
+            "name": "cover_art_url"
+          }
+        }
       }
     ],
     "parameters": {
@@ -31,8 +42,9 @@
     },
     "nullable": [
       false,
+      false,
       false
     ]
   },
-  "hash": "c469a71703271564901a9aa8acd9ed5a1983d47bf395ea4524aa0844f73bc24b"
+  "hash": "6c0ff378f983d388ac6e1403baed2fbd91a0d6995a73abc696866cf813f9c1df"
 }

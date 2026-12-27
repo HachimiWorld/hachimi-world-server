@@ -10,10 +10,12 @@ use crate::db::sitemap_generation::{SitemapGeneration, SitemapGenerationDao};
 use crate::db::song::{SongDao, SongSitemapEntry};
 use crate::db::CrudDao;
 use crate::file_hosting::FileHost;
+use crate::service::upload::derived_jpeg_key;
 use crate::web::state::AppState;
 use bytes::Bytes;
 use chrono::{DateTime, TimeZone, Utc};
 use serde::Deserialize;
+use sitemap_rs::image::Image;
 use sitemap_rs::sitemap::Sitemap;
 use sitemap_rs::sitemap_index::SitemapIndex;
 use sitemap_rs::url::Url;
@@ -36,11 +38,11 @@ const STATUS_SUCCESS: &str = "success";
 const STATUS_FAILURE: &str = "failure";
 
 /// When every song page last changed for reasons outside the song itself (server rendering
-/// on 2026-10-01, lowercase canonical URLs on 2026-10-03). Used as the floor for `lastmod`, so
-/// search engines recrawl songs that haven't been edited since. Bump it when the song page
-/// changes for all songs.
+/// on 2026-10-01, lowercase canonical URLs on 2026-10-03, thumbnail SEO & Image Sitemap on
+/// 2026-12-27). Used as the floor for `lastmod`, so search engines recrawl songs that haven't
+/// been edited since. Bump it when the song page changes for all songs.
 fn pages_changed_at() -> DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 10, 3, 5, 17, 16).unwrap()
+    Utc.with_ymd_and_hms(2026, 12, 27, 20, 0, 0).unwrap()
 }
 
 /// @since 261002
@@ -160,9 +162,15 @@ fn generate_chunked(entries: &[SongSitemapEntry], cfg: &SitemapCfg, urls_per_fil
     for (i, chunk) in entries.chunks(urls_per_file).enumerate() {
         let urls = chunk.iter()
             // Song URLs are lowercase; the website redirects other casings there
-            .map(|x| Url::builder(format!("{site_url}/song/{}", x.display_id.to_lowercase()))
-                .last_modified(x.update_time.max(floor).fixed_offset())
-                .build())
+            .map(|x| {
+                let mut builder = Url::builder(format!("{site_url}/song/{}", x.display_id.to_lowercase()));
+                builder.last_modified(x.update_time.max(floor).fixed_offset());
+                if let Some(image_url) = sitemap_image_url(&x.cover_art_url) {
+                    // `sitemap-rs` 0.4.0 writes text nodes unescaped via `xml-builder` 0.5.4.
+                    builder.images(vec![Image::new(escape_xml_text(&image_url))]);
+                }
+                builder.build()
+            })
             .collect::<Result<Vec<_>, _>>()?;
         let mut content = Vec::new();
         UrlSet::new(urls)?.write(&mut content)?;
@@ -177,6 +185,26 @@ fn generate_chunked(entries: &[SongSitemapEntry], cfg: &SitemapCfg, urls_per_fil
     SitemapIndex::new(sitemaps)?.write(&mut content)?;
     files.push(SitemapFile { key: format!("{storage_dir}/index.xml"), content: content.into() });
     Ok(files)
+}
+
+fn sitemap_image_url(cover_art_url: &str) -> Option<String> {
+    if !cover_art_url.starts_with("https://") && !cover_art_url.starts_with("http://") {
+        return None;
+    }
+    if cover_art_url.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("webp")) {
+        Some(derived_jpeg_key(cover_art_url))
+    } else {
+        Some(cover_art_url.to_string())
+    }
+}
+
+fn escape_xml_text(input: &str) -> String {
+    input
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
 }
 
 /// Uploads in order, so the index (last) never points at a file that isn't there yet.
@@ -202,9 +230,17 @@ mod tests {
         }
     }
 
-    /// A song last updated on the given day of 2026-11, after `pages_changed_at`.
+    /// A song last updated on the given day of 2027-01, after `pages_changed_at`.
     fn entry(display_id: &str, day: u32) -> SongSitemapEntry {
-        SongSitemapEntry { display_id: display_id.to_string(), update_time: Utc.with_ymd_and_hms(2026, 11, day, 0, 0, 0).unwrap() }
+        entry_with_cover(display_id, day, "https://storage.hachimi.world/images/cover/abc.webp")
+    }
+
+    fn entry_with_cover(display_id: &str, day: u32, cover_art_url: &str) -> SongSitemapEntry {
+        SongSitemapEntry {
+            display_id: display_id.to_string(),
+            update_time: Utc.with_ymd_and_hms(2027, 1, day, 0, 0, 0).unwrap(),
+            cover_art_url: cover_art_url.to_string(),
+        }
     }
 
     fn text(file: &SitemapFile) -> &str {
@@ -229,23 +265,58 @@ mod tests {
         ]);
 
         let songs_0 = text(&files[0]);
+        assert!(songs_0.contains(r#"xmlns:image="http://www.google.com/schemas/sitemap-image/1.1""#));
         assert!(songs_0.contains("<loc>https://hachimi.world/song/jm-aaa-1</loc>"));
         assert!(songs_0.contains("<loc>https://hachimi.world/song/jm-aaa-2</loc>"));
+        assert!(songs_0.contains("<image:image>"));
+        assert!(songs_0.contains("<image:loc>https://storage.hachimi.world/images/cover/abc.webp.jpg</image:loc>"));
+        assert!(!songs_0.contains("<image:title>"));
+        assert!(!songs_0.contains("<image:caption>"));
         assert!(!songs_0.contains("jm-bbb-1"));
-        assert!(songs_0.contains("<lastmod>2026-11-01T00:00:00+00:00</lastmod>"));
+        assert!(songs_0.contains("<lastmod>2027-01-01T00:00:00+00:00</lastmod>"));
         assert!(text(&files[1]).contains("<loc>https://hachimi.world/song/jm-bbb-1</loc>"));
 
         let index = text(&files[2]);
         assert!(index.contains("<loc>https://hachimi.world/sitemap/0123456789abcdef/songs-0.xml</loc>"));
         assert!(index.contains("<loc>https://hachimi.world/sitemap/0123456789abcdef/songs-1.xml</loc>"));
         // Each file's lastmod is the latest song update in it
-        assert!(index.contains("<lastmod>2026-11-03T00:00:00+00:00</lastmod>"));
-        assert!(index.contains("<lastmod>2026-11-02T00:00:00+00:00</lastmod>"));
+        assert!(index.contains("<lastmod>2027-01-03T00:00:00+00:00</lastmod>"));
+        assert!(index.contains("<lastmod>2027-01-02T00:00:00+00:00</lastmod>"));
+    }
+
+    #[test]
+    fn test_generate_image_sitemap_variants_and_escaping() {
+        let entries = [
+            entry_with_cover("JM-WEBP-1", 1, "https://storage.hachimi.world/images/cover/a.WEBP"),
+            entry_with_cover("JM-PNG-1", 2, "https://storage.hachimi.world/images/cover/legacy.png"),
+            entry_with_cover("JM-QUERY-1", 3, "https://storage.hachimi.world/images/cover/a.jpg?w=600&h=600"),
+            entry_with_cover("JM-EMPTY-1", 4, ""),
+        ];
+        let files = generate(&entries, &cfg()).unwrap();
+        let xml = text(&files[0]);
+
+        assert!(xml.contains(r#"xmlns:image="http://www.google.com/schemas/sitemap-image/1.1""#));
+        assert!(xml.contains("<image:loc>https://storage.hachimi.world/images/cover/a.WEBP.jpg</image:loc>"));
+        assert!(xml.contains("<image:loc>https://storage.hachimi.world/images/cover/legacy.png</image:loc>"));
+        assert!(xml.contains("<image:loc>https://storage.hachimi.world/images/cover/a.jpg?w=600&amp;h=600</image:loc>"));
+        assert_eq!(xml.matches("<image:image>").count(), 3);
+    }
+
+    #[test]
+    fn test_generate_without_covers_omits_image_namespace() {
+        let files = generate(&[entry_with_cover("JM-EMPTY-1", 1, "")], &cfg()).unwrap();
+        let xml = text(&files[0]);
+        assert!(!xml.contains("xmlns:image"));
+        assert!(!xml.contains("<image:image>"));
     }
 
     #[test]
     fn test_generate_floors_lastmod_at_pages_changed_at() {
-        let old = SongSitemapEntry { display_id: "JM-OLD-1".to_string(), update_time: Utc.with_ymd_and_hms(2025, 9, 1, 0, 0, 0).unwrap() };
+        let old = SongSitemapEntry {
+            display_id: "JM-OLD-1".to_string(),
+            update_time: Utc.with_ymd_and_hms(2025, 9, 1, 0, 0, 0).unwrap(),
+            cover_art_url: String::new(),
+        };
         let files = generate(&[old], &cfg()).unwrap();
         let floor = format!("<lastmod>{}</lastmod>", pages_changed_at().format("%Y-%m-%dT%H:%M:%S+00:00"));
         assert!(text(&files[0]).contains(&floor));
