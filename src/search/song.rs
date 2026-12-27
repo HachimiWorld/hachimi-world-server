@@ -1,8 +1,8 @@
 use crate::db::origin::{OriginArtistId, OriginWorkId};
 use crate::search::origin_work::{self, OriginWorkDocument};
-use crate::db::song::{ISongDao, SongDao, SongId};
-use crate::db::CrudDao;
+use crate::db::song::SongId;
 use crate::db::user::UserId;
+use crate::service::song;
 use itertools::Itertools;
 use crate::search::SearchClient;
 use meilisearch_sdk::client::SwapIndexes;
@@ -231,7 +231,7 @@ async fn fully_index_songs(
     let new_index_name = client.index_name(&format!("songs_{}", time.format("%Y%m%d%H%M%S")));
 
     // How much RAM is it required to do this job?
-    let songs = SongDao::list(pool).await?;
+    let songs = song::list_all_public(pool).await?;
 
     let new_index = setup_search_index_with_name(client, &new_index_name).await?;
 
@@ -268,9 +268,8 @@ pub async fn get_documents_batch(
     song_ids: &[SongId]
 ) -> anyhow::Result<Vec<SongDocument>> {
     let mut documents: Vec<SongDocument> = vec![];
-    // Hidden songs stay out of the index
-    let songs: HashMap<SongId, _> = SongDao::list_by_ids(pool, &song_ids).await?.into_iter()
-        .filter(|x| !x.is_hidden)
+    // Non-public songs (private or hidden) stay out of the index
+    let songs: HashMap<SongId, _> = song::list_public_by_ids(pool, song_ids).await?.into_iter()
         .map(|x| (x.id, x))
         .collect();
     let mut crews: HashMap<SongId, _> = query!(

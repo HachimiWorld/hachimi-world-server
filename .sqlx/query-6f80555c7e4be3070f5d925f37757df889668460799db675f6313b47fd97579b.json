@@ -1,0 +1,32 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE songs SET\n                display_id = $1,\n                title = $2,\n                subtitle = $3,\n                description = $4,\n                artist = $5,\n                file_url = $6,\n                cover_art_url = $7,\n                lyrics = $8,\n                duration_seconds = $9,\n                uploader_uid = $10,\n                creation_type = $11,\n                play_count = $12,\n                like_count = $13,\n                release_time = $14,\n                create_time = $15,\n                update_time = $16,\n                explicit = $17,\n                gain = $18\n            WHERE id = $19",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Int4",
+        "Int8",
+        "Int4",
+        "Int8",
+        "Int8",
+        "Timestamptz",
+        "Timestamptz",
+        "Timestamptz",
+        "Bool",
+        "Float4",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6f80555c7e4be3070f5d925f37757df889668460799db675f6313b47fd97579b"
+}

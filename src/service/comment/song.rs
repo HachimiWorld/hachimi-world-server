@@ -25,7 +25,7 @@ impl CommentTargetAdapter for SongComments {
         let ids: Vec<SongId> = target_ids.iter().map(|x| SongId(*x)).collect();
         Ok(SongDao::list_by_ids(pool, &ids).await?.into_iter().map(|x| (x.id.0, TargetInfo {
             owner_uid: x.uploader_uid,
-            is_hidden: x.is_hidden,
+            is_hidden: !x.is_public(),
             preview: ugc::song_preview(&x),
         })).collect())
     }

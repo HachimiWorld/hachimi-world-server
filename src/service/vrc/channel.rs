@@ -16,7 +16,7 @@ use redis::{AsyncCommands, ExistenceCheck, SetExpiry, SetOptions};
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
-use crate::db::song::{ISongDao, SongDao, SongId};
+use crate::db::song::SongId;
 use crate::service::recommend_v2;
 use crate::service::song::{self, PublicSongDetail};
 use crate::service::vrc::{
@@ -602,11 +602,10 @@ pub(super) async fn select_songs(
                 .await
                 .map_err(VrcError::Internal)?;
             let hot_ids: Vec<SongId> = hot.iter().map(|s| s.id).collect();
-            let public_ids: HashSet<SongId> = SongDao::list_by_ids(&state.sql_pool, &hot_ids)
+            let public_ids: HashSet<SongId> = song::list_public_by_ids(&state.sql_pool, &hot_ids)
                 .await
                 .map_err(anyhow::Error::from)?
                 .into_iter()
-                .filter(|s| !s.is_private && !s.is_hidden)
                 .map(|s| s.id)
                 .collect();
             for song in hot {
@@ -666,14 +665,10 @@ async fn supplement_with_recent(
     if picked.len() >= limit {
         return Ok(());
     }
-    let rows = SongDao::list_by_create_time_before(&state.sql_pool, Utc::now(), 80)
+    let rows = song::list_public_by_create_time_before(&state.sql_pool, Utc::now(), 80)
         .await
         .map_err(anyhow::Error::from)?;
-    let ids: Vec<SongId> = rows
-        .into_iter()
-        .filter(|s| !s.is_private && !s.is_hidden)
-        .map(|s| s.id)
-        .collect();
+    let ids: Vec<SongId> = rows.into_iter().map(|s| s.id).collect();
     let details =
         song::get_public_detail_with_cache(state.redis_conn.clone(), &state.sql_pool, &ids)
             .await

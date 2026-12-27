@@ -24,9 +24,8 @@ use sha2::{Digest, Sha256};
 use tokio::sync::Semaphore;
 
 use crate::config::Config;
-use crate::db::song::{SongDao, SongId};
-use crate::db::CrudDao;
-use crate::service::song::PublicSongDetail;
+use crate::db::song::SongId;
+use crate::service::song::{self, PublicSongDetail};
 use crate::web::state::AppState;
 
 /// Default maximum number of concurrent background `record_play` tasks for VRChat audio redirects.
@@ -386,7 +385,7 @@ pub fn extract_audio_format(audio_url: &str) -> String {
 
 /// Returns whether a song is safe and playable in VRChat under the active `mp3_only` policy.
 pub fn is_eligible_song(song: &PublicSongDetail, mp3_only: bool) -> bool {
-    !song.is_hidden && song.explicit != Some(true) && is_playable_file(&song.audio_url, mp3_only)
+    song.is_public() && song.explicit != Some(true) && is_playable_file(&song.audio_url, mp3_only)
 }
 
 /// Whether VRChat's players can open this file under the active `mp3_only` policy.
@@ -494,17 +493,12 @@ pub async fn get_eligible_catalog_ids(state: &AppState) -> Result<Vec<SongId>, V
         }
     }
 
-    let songs = SongDao::list(&state.sql_pool)
+    let songs = song::list_all_public(&state.sql_pool)
         .await
         .map_err(anyhow::Error::from)?;
     let ids: Vec<i64> = songs
         .into_iter()
-        .filter(|s| {
-            !s.is_private
-                && !s.is_hidden
-                && s.explicit != Some(true)
-                && is_playable_file(&s.file_url, mp3_only)
-        })
+        .filter(|s| s.explicit != Some(true) && is_playable_file(&s.file_url, mp3_only))
         .map(|s| s.id.0)
         .collect();
 
@@ -559,8 +553,18 @@ mod tests {
             release_time: Utc::now(),
             gain: Some(-7.25),
             explicit,
+            is_private: false,
             is_hidden,
         }
+    }
+
+    #[test]
+    fn private_song_is_not_vrc_eligible() {
+        let mut s = sample_song("https://storage.hachimi.world/songs/1.mp3", Some(false), false);
+        assert!(is_eligible_song(&s, true));
+        s.is_private = true;
+        assert!(!is_eligible_song(&s, true));
+        assert!(!is_eligible_song(&s, false));
     }
 
     #[test]
