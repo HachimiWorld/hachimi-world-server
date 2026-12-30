@@ -10,6 +10,7 @@
 pub mod channel;
 pub mod contributors;
 pub mod cover;
+pub mod cover_page;
 pub mod play;
 pub mod queue;
 pub mod random;

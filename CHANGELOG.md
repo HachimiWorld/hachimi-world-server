@@ -9,9 +9,13 @@
   - Both generations of the VRChat gateway play the `high` variant of songs that are no MP3. Songs that were left out because VRChat can't be trusted with their format appear once their variant exists
   - New tables `song_audio_variants` (finished files) and `song_transcode_queue` (files still to be made). Tasks are written in the transaction that approves a song or a modification; one file is made at a time per server, with up to 5 attempts
   - After every old server is gone, run `mig_261230_backfill_song_audio_variants --apply` to queue the existing songs. The servers make the files
+- VRChat gateway v2: more for worlds that show every song on a wall. Published worlds need no change
+  - Two new values at the end of every song in `/vrc/v2/catalog`: `release_time` (unix seconds) and `tags` (names)
+  - Songs that are marked as explicit are now in `/vrc/v2/catalog` and played by `/vrc/v2/audio`, also in published worlds. The catalog has their ids in `explicit`, so that a world can filter them. `hot` and `recent` still leave them out
+  - `vrc/v2/cover-page/{page}.jpg` on the file host: 256 covers of 128 px on one 2048 x 2048 picture, song `id` on page `(id - 1) / 256` in cell `(id - 1) % 256`. A page is made again when one of its covers changes; the catalog has the rev of every page in `cover_pages`
 - VRChat gateway v2 (`/vrc/v2/*`, `@since 261227`): songs are addressed by id instead of by shared, rotating slots, so an address always means the same song. The first generation is unchanged; published worlds use it.
   - `/vrc/v2/catalog` (GET): all playable songs as compact lists keyed by id, plus the order of the `hot` and `recent` lists (up to 50 ids). Rebuilt in the background once older than `vrc.v2_catalog_refresh_secs` (default 300)
-  - `/vrc/v2/audio?id=` (GET): `302` to the audio file; `404` as soon as a song is hidden, private or explicit. Plays are recorded as `vrchat.song`; an unknown `world` is counted as `other` instead of being rejected
+  - `/vrc/v2/audio?id=` (GET): `302` to the audio file; `404` as soon as a song is hidden or private. Plays are recorded as `vrchat.song`; an unknown `world` is counted as `other` instead of being rejected
   - `vrc/v2/cover/{id}.jpg` on the file host: a copy of each song's JPEG cover, updated when the cover changes and deleted when the song is no longer public. Covers are named by song id, so servers with different databases must not share a bucket
 - Added `is_creator` (`bool`, `@since 261218`) to `PublicUserProfile`, `CommentUser`, `MomentUser`, `MentionActor`, and `message_center::Liker`, true iff the user is not banned and currently has `creators.public_song_count > 0` (hydrated live in parallel without caching creator status in `user_profile:uid=*`)
 - Embedded & auto-return CAPTCHA support (`/auth/captcha/*`)
