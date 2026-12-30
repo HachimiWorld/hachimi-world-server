@@ -12,7 +12,7 @@
 - VRChat gateway v2: more for worlds that show every song on a wall. Published worlds need no change
   - Two new values at the end of every song in `/vrc/v2/catalog`: `release_time` (unix seconds) and `tags` (names)
   - Songs that are marked as explicit are now in `/vrc/v2/catalog` and played by `/vrc/v2/audio`, also in published worlds. The catalog has their ids in `explicit`, so that a world can filter them. `hot` and `recent` still leave them out
-  - `vrc/v2/cover-page/{page}.jpg` on the file host: 256 covers of 128 px on one 2048 x 2048 picture, song `id` on page `(id - 1) / 256` in cell `(id - 1) % 256`. A page is made again when one of its covers changes; the catalog has the rev of every page in `cover_pages`
+  - `vrc/v2/cover-atlas/{index}.jpg` on the file host: 256 covers of 128 px on one 2048 x 2048 picture, song `id` on atlas `(id - 1) / 256` in cell `(id - 1) % 256`. An atlas is made again when one of its covers changes; the catalog has the rev of every atlas in `cover_atlas_revs`
 - VRChat gateway v2 (`/vrc/v2/*`, `@since 261227`): songs are addressed by id instead of by shared, rotating slots, so an address always means the same song. The first generation is unchanged; published worlds use it.
   - `/vrc/v2/catalog` (GET): all playable songs as compact lists keyed by id, plus the order of the `hot` and `recent` lists (up to 50 ids). Rebuilt in the background once older than `vrc.v2_catalog_refresh_secs` (default 300)
   - `/vrc/v2/audio?id=` (GET): `302` to the audio file; `404` as soon as a song is hidden or private. Plays are recorded as `vrchat.song`; an unknown `world` is counted as `other` instead of being rejected

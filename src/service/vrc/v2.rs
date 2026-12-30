@@ -10,7 +10,7 @@
 //! - `/vrc/v2/audio?id=`: `302` to the song's file.
 //! - `{storage}/vrc/v2/cover/{id}.jpg`: a copy of the song's JPEG cover. `VRCImageDownloader` does not
 //!   follow redirects, so covers have to exist under fixed names.
-//! - `{storage}/vrc/v2/cover-page/{page}.jpg`: 256 covers on one picture, see [cover_page].
+//! - `{storage}/vrc/v2/cover-atlas/{index}.jpg`: 256 covers on one picture, see [cover_atlas].
 //!
 //! Songs marked as explicit are in the catalog and playable like any other. It also lists their ids, for
 //! worlds that treat them differently.
@@ -36,7 +36,7 @@ use crate::db::CrudDao;
 use crate::db::song::{Song, SongDao, SongId};
 use crate::service::song::{self, PublicSongDetail};
 use crate::service::vrc::{
-    VrcChannel, VrcError, channel, compute_cover_rev, cover, cover_page, is_playable_file,
+    VrcChannel, VrcError, channel, compute_cover_rev, cover, cover_atlas, is_playable_file,
     song_to_stored_slot, with_vrc_files,
 };
 use crate::web::state::AppState;
@@ -103,8 +103,8 @@ struct Catalog {
     recent: Vec<SongId>,
     /// Those of `songs` that are marked as explicit. `hot` and `recent` leave them out.
     explicit: Vec<SongId>,
-    /// The rev of every cover page, by page number. Empty while there is none.
-    cover_pages: Vec<String>,
+    /// The rev of every cover atlas, by atlas number. Empty while there is none.
+    cover_atlas_revs: Vec<String>,
 }
 
 pub fn cover_key(id: SongId) -> String {
@@ -233,8 +233,8 @@ async fn refresh(state: &AppState) -> Result<(), VrcError> {
     let mp3_only = state.vrc.cfg.mp3_only;
     let playable: Vec<Song> = rows.into_iter().filter(|s| is_playable(s, mp3_only)).collect();
     let covers = published_covers(&playable, &read_cover_revs(state).await?);
-    if let Err(err) = cover_page::sync_pages(state, last_id, &covers).await {
-        warn!("Failed to update the VRC v2 cover pages: {err:?}");
+    if let Err(err) = cover_atlas::sync_atlases(state, last_id, &covers).await {
+        warn!("Failed to update the VRC v2 cover atlases: {err:?}");
     }
     build_and_store(state, &playable).await?;
     Ok(())
@@ -280,7 +280,7 @@ async fn build_and_store(state: &AppState, playable: &[Song]) -> Result<String, 
     let hot = channel::select_songs(state, VrcChannel::Hot, LIST_LEN).await?;
     let recent = channel::select_songs(state, VrcChannel::Recent, LIST_LEN).await?;
     let revs = read_cover_revs(state).await?;
-    let cover_pages = cover_page::list_revs(state).await.map_err(VrcError::Internal)?;
+    let cover_atlas_revs = cover_atlas::list_revs(state).await.map_err(VrcError::Internal)?;
     let now = Utc::now();
 
     // From the database: the cached details may be older
@@ -305,7 +305,7 @@ async fn build_and_store(state: &AppState, playable: &[Song]) -> Result<String, 
             .iter()
             .map(|(id, s)| (id.0, to_catalog_song(s, revs.get(&id.0))))
             .collect(),
-        cover_pages,
+        cover_atlas_revs,
         explicit,
     };
     let body = serde_json::to_string(&catalog).map_err(anyhow::Error::from)?;

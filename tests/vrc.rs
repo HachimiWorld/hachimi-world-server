@@ -1255,7 +1255,7 @@ async fn test_vrc_v2_marks_explicit_songs() {
 }
 
 #[tokio::test]
-async fn test_vrc_v2_cover_pages_follow_the_covers() {
+async fn test_vrc_v2_cover_atlases_follow_the_covers() {
     let opts = TestOptions {
         vrc_cfg: Some(VrcCfg { v2_catalog_refresh_secs: 0, ..VrcCfg::default() }),
         ..Default::default()
@@ -1264,7 +1264,7 @@ async fn test_vrc_v2_cover_pages_follow_the_covers() {
         const RED: [u8; 3] = [200, 20, 20];
         const GREEN: [u8; 3] = [20, 200, 20];
         const PAPER: [u8; 3] = [226, 203, 160];
-        const PAGE: &str = "vrc/v2/cover-page/0.jpg";
+        const ATLAS: &str = "vrc/v2/cover-atlas/0.jpg";
         async fn set_cover(env: &TestEnvironment, id: SongId, name: &str, color: [u8; 3]) {
             let mut jpeg = std::io::Cursor::new(vec![]);
             image::RgbImage::from_pixel(512, 512, image::Rgb(color)).write_to(&mut jpeg, image::ImageFormat::Jpeg).unwrap();
@@ -1275,9 +1275,9 @@ async fn test_vrc_v2_cover_pages_follow_the_covers() {
         }
         /// The colour in the cell of a song, one of the three above.
         async fn color_of(env: &TestEnvironment, id: SongId) -> [u8; 3] {
-            let page = image::load_from_memory(&env.file_host.download(PAGE).await.unwrap()).unwrap().into_rgb8();
-            assert_eq!(page.dimensions(), (2048, 2048));
-            let p = page.get_pixel((id.0 as u32 - 1) % 16 * 128 + 64, (id.0 as u32 - 1) / 16 * 128 + 64).0;
+            let atlas = image::load_from_memory(&env.file_host.download(ATLAS).await.unwrap()).unwrap().into_rgb8();
+            assert_eq!(atlas.dimensions(), (2048, 2048));
+            let p = atlas.get_pixel((id.0 as u32 - 1) % 16 * 128 + 64, (id.0 as u32 - 1) / 16 * 128 + 64).0;
             [RED, GREEN, PAPER].into_iter().find(|c| (0..3).all(|i| c[i].abs_diff(p[i]) < 12)).unwrap_or(p)
         }
 
@@ -1286,35 +1286,35 @@ async fn test_vrc_v2_cover_pages_follow_the_covers() {
         let (b, _) = seed_song(&env, user.uid, 2, "mp3", Some(true), false, None).await;
         // Its cover is no picture
         let (broken, _) = seed_song(&env, user.uid, 3, "mp3", None, false, None).await;
-        set_cover(&env, a, "vrc_page_a", RED).await;
-        set_cover(&env, b, "vrc_page_b", GREEN).await;
+        set_cover(&env, a, "vrc_atlas_a", RED).await;
+        set_cover(&env, b, "vrc_atlas_b", GREEN).await;
         let client = no_redirect_client();
         let base = env.api.base_url().to_string();
 
-        assert_eq!(v2_catalog(&client, &base).await["cover_pages"], json!([]));
-        let first = wait_for_v2_catalog(&client, &base, |c| c["cover_pages"][0].is_string()).await;
-        assert_eq!(first["cover_pages"].as_array().unwrap().len(), 1);
+        assert_eq!(v2_catalog(&client, &base).await["cover_atlas_revs"], json!([]));
+        let first = wait_for_v2_catalog(&client, &base, |c| c["cover_atlas_revs"][0].is_string()).await;
+        assert_eq!(first["cover_atlas_revs"].as_array().unwrap().len(), 1);
         assert_eq!((color_of(&env, a).await, color_of(&env, b).await), (RED, GREEN));
         assert_eq!(color_of(&env, broken).await, PAPER);
         assert_eq!(color_of(&env, SongId(256)).await, PAPER);
 
-        // Nothing has changed: the page is not made again
+        // Nothing has changed: the atlas is not made again
         expire_v2_caches(&mut env, &[]).await;
-        env.file_host.upload(Bytes::from_static(b"untouched"), PAGE).await.unwrap();
+        env.file_host.upload(Bytes::from_static(b"untouched"), ATLAS).await.unwrap();
         let before = first["updated_at"].as_i64().unwrap();
         let same = wait_for_v2_catalog(&client, &base, |c| c["updated_at"].as_i64().unwrap() > before).await;
-        assert_eq!(same["cover_pages"], first["cover_pages"]);
+        assert_eq!(same["cover_atlas_revs"], first["cover_atlas_revs"]);
         wait_for_v2_refresh_to_end(&mut env).await;
-        assert_eq!(env.file_host.download(PAGE).await.unwrap(), "untouched");
+        assert_eq!(env.file_host.download(ATLAS).await.unwrap(), "untouched");
 
         // A new cover, and a song that is hidden
-        set_cover(&env, a, "vrc_page_a2", GREEN).await;
+        set_cover(&env, a, "vrc_atlas_a2", GREEN).await;
         sqlx::query("UPDATE songs SET is_hidden = true WHERE id = $1").bind(b.0).execute(&env.pool).await.unwrap();
         expire_v2_caches(&mut env, &[a, b]).await;
-        let second = wait_for_v2_catalog(&client, &base, |c| c["cover_pages"] != first["cover_pages"]).await;
+        let second = wait_for_v2_catalog(&client, &base, |c| c["cover_atlas_revs"] != first["cover_atlas_revs"]).await;
         assert_eq!((color_of(&env, a).await, color_of(&env, b).await), (GREEN, PAPER));
 
-        // The storage fails: the old page stays, the catalog goes on
+        // The storage fails: the old atlas stays, the catalog goes on
         wait_for_v2_refresh_to_end(&mut env).await;
         let copy = format!("vrc/v2/cover/{}.jpg", a.0);
         let bytes = env.file_host.download(&copy).await.unwrap();
@@ -1322,10 +1322,10 @@ async fn test_vrc_v2_cover_pages_follow_the_covers() {
         sqlx::query("UPDATE songs SET is_hidden = true WHERE id = $1").bind(broken.0).execute(&env.pool).await.unwrap();
         expire_v2_caches(&mut env, &[broken]).await;
         let third = wait_for_v2_catalog(&client, &base, |c| c["songs"].get(broken.0.to_string()).is_none()).await;
-        assert_eq!(third["cover_pages"], second["cover_pages"]);
+        assert_eq!(third["cover_atlas_revs"], second["cover_atlas_revs"]);
         assert_eq!(color_of(&env, a).await, GREEN);
         env.file_host.upload(bytes, &copy).await.unwrap();
-        wait_for_v2_catalog(&client, &base, |c| c["cover_pages"] != second["cover_pages"]).await;
+        wait_for_v2_catalog(&client, &base, |c| c["cover_atlas_revs"] != second["cover_atlas_revs"]).await;
         assert_eq!(color_of(&env, a).await, GREEN);
     })
     .await;
