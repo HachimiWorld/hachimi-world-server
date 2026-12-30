@@ -12774,6 +12774,33 @@
           }
         ]
       },
+      "AudioVariant": {
+        "description": "The same audio as `audio_url` of the song in another quality.\n @since 261230",
+        "type": "object",
+        "properties": {
+          "bitrate_kbps": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "quality": {
+            "description": "`high`: 320 kbit/s MP3. Other values may be added.",
+            "type": "string"
+          },
+          "size_bytes": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "quality",
+          "url",
+          "bitrate_kbps",
+          "size_bytes"
+        ]
+      },
       "ByArtistCursorReq": {
         "description": "A page of an artist's works or songs.",
         "type": "object",
@@ -17496,6 +17523,14 @@
           "audio_url": {
             "type": "string"
           },
+          "audio_variants": {
+            "description": "`audio_url` in other qualities. Often empty: an MP3 has none, and others get theirs some time\n after they are published.\n @since 261230",
+            "type": "array",
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/AudioVariant"
+            }
+          },
           "cover_url": {
             "type": "string"
           },
@@ -18500,7 +18535,7 @@
             ]
           },
           "songs": {
-            "description": "Up to 3 representative songs, with `lyrics` and `audio_url` cleared for compact payloads.",
+            "description": "Up to 3 representative songs.",
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/PublicSongDetail"

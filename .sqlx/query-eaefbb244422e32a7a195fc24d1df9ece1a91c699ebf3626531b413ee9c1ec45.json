@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE song_transcode_queue SET available_time = $5, dead_time = $6, last_error = $7\n            WHERE song_id = $1 AND quality = $2 AND source_url = $3 AND attempt_count = $4 AND dead_time IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Text",
+        "Int4",
+        "Timestamptz",
+        "Timestamptz",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "eaefbb244422e32a7a195fc24d1df9ece1a91c699ebf3626531b413ee9c1ec45"
+}

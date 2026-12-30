@@ -108,6 +108,7 @@ async fn get_recent_from_db(redis: ConnectionManager, pool: &PgPool, cursor: Opt
             data.description = data.description.chars().take(128).collect();
             data.lyrics.clear();
             data.audio_url.clear();
+            data.audio_variants.clear();
             data
         })
         .collect_vec();
@@ -231,6 +232,7 @@ async fn get_from_db_recommend(
             data.description = data.description.chars().take(128).collect();
             data.lyrics.clear();
             data.audio_url.clear();
+            data.audio_variants.clear();
             data
         })
         .collect::<Vec<_>>();

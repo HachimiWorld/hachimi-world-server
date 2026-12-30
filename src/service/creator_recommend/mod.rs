@@ -35,7 +35,7 @@ pub struct RecommendedCreatorItem {
     pub user: PublicUserProfile,
     /// Total number of public, non-hidden songs uploaded by this creator.
     pub public_song_count: i64,
-    /// Up to 3 representative songs, with `lyrics` and `audio_url` cleared for compact payloads.
+    /// Up to 3 representative songs.
     pub songs: Vec<PublicSongDetail>,
     /// Optional low-cardinality badge (currently `newcomer` for first upload within 30 days).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -225,6 +225,7 @@ fn trim_song_for_list(mut data: PublicSongDetail) -> PublicSongDetail {
     data.description = data.description.chars().take(128).collect();
     data.lyrics.clear();
     data.audio_url.clear();
+    data.audio_variants.clear();
     data
 }
 

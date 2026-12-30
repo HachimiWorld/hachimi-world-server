@@ -11,11 +11,14 @@ use std::fs::File;
 use std::io::Read;
 
 pub async fn publish_template(env: &TestEnvironment) -> PublishReq {
+    publish_template_with_audio(env, read_test_mp3()).await
+}
+
+pub async fn publish_template_with_audio(env: &TestEnvironment, audio: Vec<u8>) -> PublishReq {
     // Upload a song
-    let test_mp3_bytes = read_test_mp3();
     let upload_resp: UploadAudioFileResp = env.api
         .post_raw("/publish/upload_audio_file")
-        .multipart(Form::new().part("file", Part::bytes(test_mp3_bytes)))
+        .multipart(Form::new().part("file", Part::bytes(audio)))
         .send().await.unwrap().parse_resp().await.unwrap();
 
     // Upload a cover
@@ -78,10 +81,21 @@ pub async fn create_approved_song(
     contributor_token: &str,
     title: &str,
 ) -> ApprovedSong {
+    create_approved_song_with_audio(env, owner_token, contributor_token, title, read_test_mp3()).await
+}
+
+/// [create_approved_song] with another audio file.
+pub async fn create_approved_song_with_audio(
+    env: &mut TestEnvironment,
+    owner_token: &str,
+    contributor_token: &str,
+    title: &str,
+    audio: Vec<u8>,
+) -> ApprovedSong {
     env.api.set_token(owner_token.to_string());
 
     let unique = uuid::Uuid::new_v4().simple().to_string();
-    let mut req = publish_template(env).await;
+    let mut req = publish_template_with_audio(env, audio).await;
 
     // Get next jmid or random
     let next_jmid = env.api.get("/publish/jmid/get_next").await.parse_resp::<JmidGetNextResp>().await;

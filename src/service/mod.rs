@@ -1,6 +1,7 @@
 pub mod verification_code;
 pub mod mailer;
 pub mod song_like;
+pub mod audio_variant;
 pub mod captcha;
 pub mod upload;
 pub mod song;
