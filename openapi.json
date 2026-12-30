@@ -18535,7 +18535,7 @@
             ]
           },
           "songs": {
-            "description": "Up to 3 representative songs, with `lyrics`, `audio_url` and `audio_variants` cleared for compact payloads.",
+            "description": "Up to 3 representative songs.",
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/PublicSongDetail"

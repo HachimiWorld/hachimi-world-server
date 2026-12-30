@@ -207,19 +207,28 @@ pub async fn process_next(pool: &PgPool, file_host: &dyn FileHost) -> anyhow::Re
     let Some(task) = SongTranscodeQueueDao::claim(pool, &qualities, now, claimed_until).await? else {
         return Ok(None);
     };
-    let song = SongDao::get_by_id(pool, task.song_id).await?;
+    let Some(song) = SongDao::get_by_id(pool, task.song_id).await? else {
+        // Trying again won't help
+        SongTranscodeQueueDao::delete_claimed(pool, &task).await?;
+        return Ok(Some(Processed {
+            song_id: task.song_id,
+            display_id: String::new(),
+            is_ready: false,
+            error: Some("The song no longer exists".to_string()),
+        }));
+    };
     // Counted when claimed, so a file that brings the server down doesn't do so forever
     let made = if task.attempt_count > MAX_ATTEMPTS {
         Err(anyhow::anyhow!(task.last_error.clone().unwrap_or_else(|| "Never finished".to_string())))
     } else {
-        tokio::time::timeout(MAKE_TIMEOUT, make_file(song.as_ref(), file_host, &task)).await
+        tokio::time::timeout(MAKE_TIMEOUT, make_file(&song, file_host, &task)).await
             .unwrap_or_else(|_| Err(anyhow::anyhow!("Timed out")))
     };
     counter!("song_transcodes_total", "result" => if made.is_ok() { "ok" } else { "error" }).increment(1);
 
     let mut processed = Processed {
         song_id: task.song_id,
-        display_id: song.map(|x| x.display_id).unwrap_or_default(),
+        display_id: song.display_id,
         is_ready: false,
         error: None,
     };
@@ -272,12 +281,11 @@ async fn record_failure(pool: &PgPool, mut task: SongTranscodeTask, error: anyho
 }
 
 async fn make_file(
-    song: Option<&Song>,
+    song: &Song,
     file_host: &dyn FileHost,
     task: &SongTranscodeTask,
 ) -> anyhow::Result<SongAudioVariant> {
     let quality = AudioQuality::parse(&task.quality).with_context(|| format!("Unknown quality {}", task.quality))?;
-    let song = song.context("The song no longer exists")?;
     ensure!(song.file_url == task.source_url, "The song has other audio by now");
     let key = file_host.key_from_public_url(&task.source_url)
         .with_context(|| format!("Not one of our files: {}", task.source_url))?;

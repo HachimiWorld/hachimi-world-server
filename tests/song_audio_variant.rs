@@ -266,6 +266,17 @@ async fn test_a_file_that_kills_the_server_is_given_up() {
 }
 
 #[tokio::test]
+async fn test_a_task_of_a_deleted_song_is_dropped() {
+    with_test_environment(|mut env| async move {
+        let song = new_flac_song(&mut env).await;
+        SongDao::delete_by_id(&env.pool, song.id).await.unwrap();
+        let done = process_next(&env.pool, env.file_host.as_ref()).await.unwrap().unwrap();
+        assert!(!done.is_ready && done.error.is_some());
+        assert!(queue(&env).await.is_empty() && variants(&env).await.is_empty());
+    }).await
+}
+
+#[tokio::test]
 async fn test_backfill_makes_what_is_missing_once() {
     with_test_environment(|mut env| async move {
         let mut ids = vec![];
