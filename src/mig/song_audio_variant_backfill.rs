@@ -3,6 +3,7 @@
 
 use crate::db::song::{Song, SongDao, SongId};
 use crate::db::song_audio_variant::SongAudioVariantDao;
+use crate::db::song_transcode_queue::SongTranscodeQueueDao;
 use crate::db::CrudDao;
 use crate::service::audio_variant::{self, AudioQuality};
 use chrono::Utc;
@@ -10,12 +11,11 @@ use sqlx::PgPool;
 use std::collections::HashSet;
 use strum::IntoEnumIterator;
 
-/// Songs that need a variant they have no row for, or one of older audio.
+/// Songs that need a variant of their current audio which neither exists nor is queued.
 pub async fn list_missing(pool: &PgPool) -> sqlx::Result<Vec<Song>> {
-    let known: HashSet<(SongId, String, String)> = SongAudioVariantDao::list(pool).await?
-        .into_iter()
-        .map(|x| (x.song_id, x.quality, x.source_url))
-        .collect();
+    let variants = SongAudioVariantDao::list(pool).await?.into_iter().map(|x| (x.song_id, x.quality, x.source_url));
+    let tasks = SongTranscodeQueueDao::list(pool).await?.into_iter().map(|x| (x.song_id, x.quality, x.source_url));
+    let known: HashSet<(SongId, String, String)> = variants.chain(tasks).collect();
     let mut songs = SongDao::list(pool).await?;
     songs.retain(|song| AudioQuality::iter().any(|quality| {
         quality.is_needed_for(&song.file_url)

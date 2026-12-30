@@ -7,6 +7,7 @@ use chrono::{Duration, Utc};
 use common::with_test_environment;
 use hachimi_world_server::db::song::{Song, SongDao, SongId};
 use hachimi_world_server::db::song_audio_variant::{SongAudioVariant, SongAudioVariantDao};
+use hachimi_world_server::db::song_transcode_queue::{SongTranscodeQueueDao, SongTranscodeTask};
 use hachimi_world_server::db::CrudDao;
 use hachimi_world_server::mig::song_audio_variant_backfill::{enqueue, list_missing};
 use hachimi_world_server::service::audio_variant::{process_next, sync_song_tx};
@@ -53,8 +54,12 @@ async fn set_file(env: &TestEnvironment, id: SongId, name: &str, bytes: Vec<u8>,
     url
 }
 
-async fn rows(env: &TestEnvironment) -> Vec<SongAudioVariant> {
+async fn variants(env: &TestEnvironment) -> Vec<SongAudioVariant> {
     SongAudioVariantDao::list(&env.pool).await.unwrap()
+}
+
+async fn queue(env: &TestEnvironment) -> Vec<SongTranscodeTask> {
+    SongTranscodeQueueDao::list(&env.pool).await.unwrap()
 }
 
 async fn detail(env: &TestEnvironment, song: &ApprovedSong) -> PublicSongDetail {
@@ -62,20 +67,20 @@ async fn detail(env: &TestEnvironment, song: &ApprovedSong) -> PublicSongDetail 
     env.api.get_query("/song/detail_by_id", &IdQuery { id: song.id }).await.parse_resp().await.unwrap()
 }
 
-async fn claim(env: &TestEnvironment) -> Option<SongAudioVariant> {
+async fn claim(env: &TestEnvironment) -> Option<SongTranscodeTask> {
     let now = Utc::now();
-    SongAudioVariantDao::claim_pending(&env.pool, &["high"], now, now + Duration::minutes(15)).await.unwrap()
+    SongTranscodeQueueDao::claim(&env.pool, &["high"], now, now + Duration::minutes(15)).await.unwrap()
 }
 
 async fn make_due(env: &TestEnvironment) {
-    sqlx::query("UPDATE song_audio_variants SET available_time = now() - interval '1 second'").execute(&env.pool).await.unwrap();
+    sqlx::query("UPDATE song_transcode_queue SET available_time = now() - interval '1 second'").execute(&env.pool).await.unwrap();
 }
 
 #[tokio::test]
 async fn test_a_published_mp3_needs_no_variant() {
     with_test_environment(|mut env| async move {
         let song = new_songs(&mut env, read_test_mp3(), 1).await.remove(0);
-        assert_eq!(rows(&env).await, vec![]);
+        assert!(queue(&env).await.is_empty() && variants(&env).await.is_empty());
         assert!(detail(&env, &song).await.audio_variants.is_empty());
         assert!(list_missing(&env.pool).await.unwrap().is_empty());
     }).await
@@ -93,6 +98,7 @@ async fn test_a_flac_gets_an_mp3_that_clients_and_vrchat_use() {
         let done = process_next(&env.pool, env.file_host.as_ref()).await.unwrap().unwrap();
         assert!(done.is_ready && done.error.is_none());
         assert_eq!((done.song_id, done.display_id.as_str()), (song.id, song.jmid.as_str()));
+        assert!(queue(&env).await.is_empty());
         assert!(process_next(&env.pool, env.file_host.as_ref()).await.unwrap().is_none());
 
         let data = detail(&env, &song).await;
@@ -112,9 +118,17 @@ async fn test_a_flac_gets_an_mp3_that_clients_and_vrchat_use() {
         let batch = song::get_public_detail_with_cache(env.redis.clone(), &env.pool, &[song.id]).await.unwrap();
         assert_eq!(batch[&song.id].audio_variants, data.audio_variants);
 
+        // A modification that keeps the audio keeps the variant
+        let before = variants(&env).await;
+        let mut tx = env.pool.begin().await.unwrap();
+        assert_eq!(sync_song_tx(&mut tx, song.id, &data.audio_url, Utc::now()).await.unwrap(), 0);
+        tx.commit().await.unwrap();
+        assert_eq!(variants(&env).await, before);
+        assert!(queue(&env).await.is_empty());
+
         // An MP3 replaces the FLAC: the variant is gone
         let mp3 = set_file(&env, song.id, "b.mp3", read_test_mp3(), true).await;
-        assert_eq!(rows(&env).await, vec![]);
+        assert!(queue(&env).await.is_empty() && variants(&env).await.is_empty());
         assert_eq!(v2::resolve_audio(&env.app_state, song.id).await.unwrap(), mp3);
     }).await
 }
@@ -124,17 +138,16 @@ async fn test_replaced_audio_never_plays_the_old_variant() {
     with_test_environment(|mut env| async move {
         let song = new_flac_song(&mut env).await;
 
-        // A worker has the first file in hand while the song gets a second one
-        let mut held = claim(&env).await.unwrap();
+        process_next(&env.pool, env.file_host.as_ref()).await.unwrap().unwrap();
+        assert_eq!(detail(&env, &song).await.audio_variants.len(), 1);
+
+        // The old variant is gone at once, not only when the new one is ready
         let second = set_file(&env, song.id, "b.flac", read_test_flac(), true).await;
-        held.file_url = Some("https://mock-file-host/songs/old.mp3".into());
-        held.size_bytes = Some(1);
-        assert!(!SongAudioVariantDao::update_outcome(&env.pool, &held).await.unwrap());
+        assert!(variants(&env).await.is_empty());
+        assert_eq!(queue(&env).await[0].source_url, second);
+        assert!(v2::resolve_audio(&env.app_state, song.id).await.is_err());
 
-        let [ref row] = rows(&env).await[..] else { panic!() };
-        assert_eq!((row.source_url.as_str(), row.file_url.as_deref(), row.attempt_count), (second.as_str(), None, 0));
-
-        // Finished, then replaced without the row being told: it is outdated, not used
+        // Replaced by an old server, which knows nothing of variants: it is outdated, not used
         process_next(&env.pool, env.file_host.as_ref()).await.unwrap().unwrap();
         assert_eq!(detail(&env, &song).await.audio_variants.len(), 1);
         set_file(&env, song.id, "c.flac", read_test_flac(), false).await;
@@ -159,7 +172,7 @@ async fn test_failures_are_retried_later_and_given_up_at_last() {
         for attempt in 2..=5 {
             make_due(&env).await;
             process_next(&env.pool, env.file_host.as_ref()).await.unwrap().unwrap();
-            let [ref row] = rows(&env).await[..] else { panic!() };
+            let [ref row] = queue(&env).await[..] else { panic!() };
             assert_eq!((row.attempt_count, row.dead_time.is_some()), (attempt, attempt == 5));
             assert!(row.last_error.is_some());
         }
@@ -177,15 +190,53 @@ async fn test_a_worker_that_is_too_late_changes_nothing() {
     with_test_environment(|mut env| async move {
         new_flac_song(&mut env).await;
 
-        // The first worker hangs until its claim is over, and a second one takes the song
+        // The first worker hangs until its claim is over, and a second one takes the task
         let mut slow = claim(&env).await.unwrap();
         assert!(claim(&env).await.is_none());
         make_due(&env).await;
         claim(&env).await.unwrap();
-        let before = rows(&env).await;
+        let before = queue(&env).await;
         slow.dead_time = Some(Utc::now());
-        assert!(!SongAudioVariantDao::update_outcome(&env.pool, &slow).await.unwrap());
-        assert_eq!(rows(&env).await, before);
+        assert!(!SongTranscodeQueueDao::update_claimed(&env.pool, &slow).await.unwrap());
+        assert!(!SongTranscodeQueueDao::delete_claimed(&env.pool, &slow).await.unwrap());
+        assert_eq!(queue(&env).await, before);
+    }).await
+}
+
+#[tokio::test]
+async fn test_audio_that_is_replaced_while_a_file_is_finished() {
+    with_test_environment(|mut env| async move {
+        let song = new_flac_song(&mut env).await;
+        let second = env.file_host.upload(read_test_flac().into(), "songs/b.flac").await.unwrap().public_url;
+
+        // An approval has the song locked, but has not yet come to the queue
+        let mut tx = env.pool.begin().await.unwrap();
+        let row = SongDao::get_by_id_for_update(&mut *tx, song.id).await.unwrap().unwrap();
+        let worker = tokio::spawn({
+            let (pool, file_host) = (env.pool.clone(), env.file_host.clone());
+            async move { process_next(&pool, file_host.as_ref()).await }
+        });
+        // The worker has made its file and waits for the song
+        for i in 0.. {
+            let waiting: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'"
+            ).fetch_one(&env.pool).await.unwrap();
+            if waiting > 0 { break; }
+            assert!(i < 600 && !worker.is_finished(), "The worker doesn't wait for the song");
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        SongDao::update_by_id(&mut *tx, &Song { file_url: second.clone(), ..row }).await.unwrap();
+        assert_eq!(sync_song_tx(&mut tx, song.id, &second, Utc::now()).await.unwrap(), 1);
+        tx.commit().await.unwrap();
+
+        // Neither fails, and the file of the first audio is not used
+        let done = worker.await.unwrap().unwrap().unwrap();
+        assert!(!done.is_ready && done.error.is_none(), "{done:?}");
+        assert!(variants(&env).await.is_empty());
+        let [ref task] = queue(&env).await[..] else { panic!() };
+        assert_eq!((task.source_url.as_str(), task.attempt_count), (second.as_str(), 0));
+        assert!(process_next(&env.pool, env.file_host.as_ref()).await.unwrap().unwrap().is_ready);
+        assert_eq!(variants(&env).await[0].source_url, second);
     }).await
 }
 
@@ -193,9 +244,9 @@ async fn test_a_worker_that_is_too_late_changes_nothing() {
 async fn test_a_quality_of_a_newer_server_is_left_alone() {
     with_test_environment(|mut env| async move {
         let song = new_songs(&mut env, read_test_mp3(), 1).await.remove(0);
-        SongAudioVariantDao::upsert_pending(&env.pool, song.id, "future", "a.mp3", Utc::now()).await.unwrap();
+        SongTranscodeQueueDao::upsert(&env.pool, song.id, "future", "a.mp3", Utc::now()).await.unwrap();
         assert!(process_next(&env.pool, env.file_host.as_ref()).await.unwrap().is_none());
-        assert_eq!(rows(&env).await[0].attempt_count, 0);
+        assert_eq!(queue(&env).await[0].attempt_count, 0);
     }).await
 }
 
@@ -210,7 +261,7 @@ async fn test_a_file_that_kills_the_server_is_given_up() {
         make_due(&env).await;
         let done = process_next(&env.pool, env.file_host.as_ref()).await.unwrap().unwrap();
         assert!(!done.is_ready);
-        assert!(rows(&env).await[0].dead_time.is_some());
+        assert!(queue(&env).await[0].dead_time.is_some());
     }).await
 }
 
@@ -233,7 +284,8 @@ async fn test_backfill_makes_what_is_missing_once() {
         for _ in 0..2 {
             assert!(process_next(&env.pool, env.file_host.as_ref()).await.unwrap().unwrap().is_ready);
         }
-        assert!(rows(&env).await.iter().all(|x| x.file_url.is_some()));
+        assert_eq!(variants(&env).await.len(), 2);
+        assert!(list_missing(&env.pool).await.unwrap().is_empty());
         assert!(process_next(&env.pool, env.file_host.as_ref()).await.unwrap().is_none());
     }).await
 }

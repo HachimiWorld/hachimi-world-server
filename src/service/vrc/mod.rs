@@ -399,7 +399,7 @@ pub fn vrc_file<'a>(audio_url: &'a str, variants: &'a [AudioVariant]) -> &'a str
 
 /// Replaces `file_url` of the songs with their [vrc_file].
 pub(super) async fn with_vrc_files(pool: &PgPool, mut songs: Vec<Song>) -> sqlx::Result<Vec<Song>> {
-    let variants = audio_variant::list_ready(pool, &songs).await?;
+    let variants = audio_variant::list_current(pool, &songs).await?;
     for song in &mut songs {
         if let Some(variants) = variants.get(&song.id) {
             song.file_url = vrc_file(&song.file_url, variants).to_string();

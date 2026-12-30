@@ -7,7 +7,7 @@
 - Audio variants: other encodings of a song's audio, made in the background from the uploaded file, which stays as it is. The only quality so far is `high`, a 320 kbit/s MP3 of every song that was uploaded as something else (FLAC, AAC); MP3s have none
   - Added `audio_variants` (`[{ quality, url, bitrate_kbps, size_bytes }]`, `@since 261230`) to `PublicSongDetail`. Clients must ignore unknown qualities. Empty in lists that also clear `audio_url`
   - Both generations of the VRChat gateway play the `high` variant of songs that are no MP3. Songs that were left out because VRChat can't be trusted with their format appear once their variant exists
-  - New table `song_audio_variants`, both the result and the queue. Rows are written in the transaction that approves a song or a modification; one file is made at a time per server, with up to 5 attempts
+  - New tables `song_audio_variants` (finished files) and `song_transcode_queue` (files still to be made). Tasks are written in the transaction that approves a song or a modification; one file is made at a time per server, with up to 5 attempts
   - After every old server is gone, run `mig_261230_backfill_song_audio_variants --apply` to queue the existing songs. The servers make the files
 - VRChat gateway v2 (`/vrc/v2/*`, `@since 261227`): songs are addressed by id instead of by shared, rotating slots, so an address always means the same song. The first generation is unchanged; published worlds use it.
   - `/vrc/v2/catalog` (GET): all playable songs as compact lists keyed by id, plus the order of the `hot` and `recent` lists (up to 50 ids). Rebuilt in the background once older than `vrc.v2_catalog_refresh_secs` (default 300)

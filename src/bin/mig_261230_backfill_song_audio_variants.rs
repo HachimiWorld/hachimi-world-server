@@ -1,4 +1,4 @@
-//! One-off migration binary: queues the missing audio variants (`song_audio_variants`) of all songs,
+//! One-off migration binary: puts the missing audio variants of all songs into `song_transcode_queue`,
 //! currently a 320 kbit/s MP3 of every song that was uploaded as something else. The servers make the
 //! files, a few seconds each, starting within half a minute.
 //!
@@ -16,6 +16,7 @@
 use anyhow::bail;
 use hachimi_world_server::config::Config;
 use hachimi_world_server::db::song_audio_variant::SongAudioVariantDao;
+use hachimi_world_server::db::song_transcode_queue::SongTranscodeQueueDao;
 use hachimi_world_server::mig::song_audio_variant_backfill::{enqueue, list_missing};
 use serde::Deserialize;
 use std::env;
@@ -46,9 +47,8 @@ async fn main() -> anyhow::Result<()> {
         db.username, urlencoding::encode(&db.password), db.address, db.database
     )).await?;
 
-    let rows = SongAudioVariantDao::list(&pool).await?;
-    println!("{} file(s) are ready.", rows.iter().filter(|x| x.file_url.is_some()).count());
-    for x in rows.iter().filter(|x| x.file_url.is_none()) {
+    println!("{} file(s) are ready.", SongAudioVariantDao::list(&pool).await?.len());
+    for x in SongTranscodeQueueDao::list(&pool).await? {
         let state = if x.dead_time.is_some() { "GIVEN UP" } else { "waiting" };
         println!("  [{state}] {} {}, {} attempt(s): {}", x.song_id, x.quality, x.attempt_count, x.last_error.as_deref().unwrap_or("-"));
     }

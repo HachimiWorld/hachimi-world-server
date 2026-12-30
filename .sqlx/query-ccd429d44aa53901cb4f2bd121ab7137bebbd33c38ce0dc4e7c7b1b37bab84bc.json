@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO song_transcode_queue(song_id, quality, source_url, available_time, attempt_count, create_time)\n            VALUES ($1, $2, $3, $4, 0, $4)\n            ON CONFLICT (song_id, quality) DO UPDATE SET\n                source_url = excluded.source_url,\n                available_time = excluded.available_time,\n                attempt_count = 0,\n                dead_time = NULL,\n                last_error = NULL,\n                create_time = excluded.create_time\n            WHERE song_transcode_queue.source_url <> excluded.source_url",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Text",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ccd429d44aa53901cb4f2bd121ab7137bebbd33c38ce0dc4e7c7b1b37bab84bc"
+}

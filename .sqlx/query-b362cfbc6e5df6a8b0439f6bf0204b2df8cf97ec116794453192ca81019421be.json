@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM song_transcode_queue\n            WHERE song_id = $1 AND quality = $2 AND source_url = $3 AND attempt_count = $4 AND dead_time IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Text",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b362cfbc6e5df6a8b0439f6bf0204b2df8cf97ec116794453192ca81019421be"
+}

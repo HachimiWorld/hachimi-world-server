@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM song_transcode_queue WHERE song_id = $1 AND quality = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c5ac9acd8195beb14b88b175847d8634e0b12319440794f8a8d05e9135aa01d0"
+}

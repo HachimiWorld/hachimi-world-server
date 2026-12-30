@@ -506,7 +506,7 @@ async fn assemble_from_db_batch(
     });
 
     let like_counts_map_fut = SongDao::count_likes_batch(sql_pool, &song_ids);
-    let audio_variants_map_fut = audio_variant::list_ready(sql_pool, songs);
+    let audio_variants_map_fut = audio_variant::list_current(sql_pool, songs);
 
     let (a, b, c, d, e, f, g, h) = tokio::join!(a, b, c, d, play_counts_map_fut, f, like_counts_map_fut, audio_variants_map_fut);
     let (
@@ -635,7 +635,7 @@ async fn assemble_from_db(
         platform: x.platform,
         url: x.url,
     }).collect();
-    let audio_variants = audio_variant::list_ready(sql_pool, std::slice::from_ref(&song)).await?
+    let audio_variants = audio_variant::list_current(sql_pool, std::slice::from_ref(&song)).await?
         .remove(&song.id).unwrap_or_default();
     let data = PublicSongDetail {
         id: song.id,

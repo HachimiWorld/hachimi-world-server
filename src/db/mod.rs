@@ -35,6 +35,7 @@ pub mod email_change_request;
 pub mod user;
 pub mod song;
 pub mod song_audio_variant;
+pub mod song_transcode_queue;
 pub mod song_tag;
 pub mod playlist;
 pub mod song_publishing_review;
