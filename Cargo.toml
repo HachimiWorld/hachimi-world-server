@@ -65,6 +65,7 @@ aide = { version = "0.15.1", features = ["axum", "axum-json", "axum-query", "axu
 schemars = { version = "0.9", features = ["chrono04", "uuid1"] }
 icu_properties = "2.3.0"
 disposable-emails = "0.1.1"
+mp3lame-encoder = "0.3.0"
 
 [target.'cfg(not(target_env = "msvc"))'.dependencies]
 tikv-jemallocator = "0.7"

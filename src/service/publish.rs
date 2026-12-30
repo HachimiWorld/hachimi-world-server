@@ -21,13 +21,12 @@ use crate::db::song_tag::SongTag;
 use crate::db::user::{UserDao, UserId};
 use crate::db::CrudDao;
 use crate::service::notification::{to_plain_text, ContentIntent, NewNotification};
-use crate::service::{approval_celebration, email_outbox, mailer, notification, origin, recommend_v2, song};
+use crate::service::{approval_celebration, audio_variant, email_outbox, mailer, notification, origin, recommend_v2, song};
 use crate::web::result::{CommonError, WebError};
 use crate::web::state::AppState;
 use crate::{common, err, search};
 use anyhow::Context;
 use chrono::{DateTime, Utc};
-use redis::AsyncTypedCommands;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::{Postgres, Transaction};
@@ -190,6 +189,7 @@ pub async fn approve_review(
             }
             data.song_info.create_time = now;
             let song_id = SongDao::insert(&mut *tx, &data.song_info).await?;
+            audio_variant::sync_song_tx(&mut tx, song_id, &data.song_info.file_url, now).await?;
             let affected_origins = apply_song_relations_tx(&mut tx, song_id, &mut data).await?;
 
             let check_ids = review.parsed_check_data().content_check_ids;
@@ -237,6 +237,7 @@ pub async fn approve_review(
                 ..orig_song.clone()
             };
             SongDao::update_by_id(&mut *tx, &new_song).await?;
+            audio_variant::sync_song_tx(&mut tx, song_id, &new_song.file_url, now).await?;
             let affected_origins = apply_song_relations_tx(&mut tx, song_id, &mut data).await?;
             let unhidden = if orig_song.is_hidden && !is_auto {
                 song::set_hidden(&mut tx, song_id, false).await?
@@ -285,6 +286,7 @@ pub async fn approve_review(
     tx.commit().await?;
     info!(review_id = review.id, review_type = review.r#type, song_id = song_id.0, auto = is_auto, reviewer_uid = ?reviewer_uid, "Song publish review approved");
     email_outbox::wake_relay();
+    audio_variant::wake_worker();
 
     refresh_song_search_and_caches(state, song_id).await;
     if let Some(ref updated) = unhidden {
@@ -362,11 +364,7 @@ pub async fn refresh_song_search_and_caches(state: &AppState, song_id: SongId) {
         if let Err(e) = index_res {
             error!(song_id = song_id.0, "Failed to update the song search index: {e:?}");
         }
-        let mut redis = state.redis_conn.clone();
-        let keys = [format!("song:detail:{}", song.id), format!("song:detail:{}", song.display_id)];
-        if let Err(e) = redis.del(&keys).await {
-            error!(song_id = song_id.0, "Failed to clear song detail caches: {e:?}");
-        }
+        song::clear_detail_cache(state.redis_conn.clone(), song.id, &song.display_id).await;
         song::clear_user_songs_cache(state.redis_conn.clone(), song.uploader_uid).await;
     } else if let Err(e) = search::song::delete_song_document(&state.meilisearch, &[song_id]).await {
         error!(song_id = song_id.0, "Failed to delete song search document: {e:?}");

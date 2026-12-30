@@ -33,6 +33,7 @@ use crate::db::song::{Song, SongDao, SongId};
 use crate::service::song::{self, PublicSongDetail};
 use crate::service::vrc::{
     VrcChannel, VrcError, channel, compute_cover_rev, cover, is_playable_file, song_to_stored_slot,
+    with_vrc_files,
 };
 use crate::web::state::AppState;
 
@@ -155,12 +156,17 @@ pub async fn resolve_audio(state: &AppState, id: SongId) -> Result<String, VrcEr
     }
     let song = song::get_public_by_id(&state.sql_pool, id)
         .await
+        .map_err(anyhow::Error::from)?;
+    with_vrc_files(&state.sql_pool, song.into_iter().collect())
+        .await
         .map_err(anyhow::Error::from)?
+        .pop()
         .filter(|s| may_play(s, state.vrc.cfg.mp3_only))
-        .ok_or(VrcError::SongNotFound)?;
-    Ok(song.file_url)
+        .map(|s| s.file_url)
+        .ok_or(VrcError::SongNotFound)
 }
 
+/// `song` comes from [with_vrc_files].
 fn may_play(song: &Song, mp3_only: bool) -> bool {
     song.is_public()
         && song.explicit != Some(true)
@@ -209,6 +215,9 @@ async fn refresh(state: &AppState) -> Result<(), VrcError> {
     let rows = SongDao::list(&state.sql_pool)
         .await
         .map_err(anyhow::Error::from)?;
+    let rows = with_vrc_files(&state.sql_pool, rows)
+        .await
+        .map_err(anyhow::Error::from)?;
     sync_covers(state, &rows).await?;
     let mp3_only = state.vrc.cfg.mp3_only;
     let public: Vec<Song> = rows.into_iter().filter(|s| may_play(s, mp3_only)).collect();
@@ -218,7 +227,10 @@ async fn refresh(state: &AppState) -> Result<(), VrcError> {
 
 /// Straight from the database, not from cached details: this also decides which covers are deleted.
 async fn list_public_songs(state: &AppState) -> Result<Vec<Song>, VrcError> {
-    let mut rows = song::list_all_public(&state.sql_pool)
+    let rows = song::list_all_public(&state.sql_pool)
+        .await
+        .map_err(anyhow::Error::from)?;
+    let mut rows = with_vrc_files(&state.sql_pool, rows)
         .await
         .map_err(anyhow::Error::from)?;
     rows.retain(|s| may_play(s, state.vrc.cfg.mp3_only));
@@ -451,6 +463,7 @@ mod tests {
             explicit: None,
             is_private: false,
             is_hidden: false,
+            audio_variants: vec![],
         }
     }
 

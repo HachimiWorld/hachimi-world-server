@@ -328,6 +328,7 @@ mod tests {
             explicit: None,
             is_private: false,
             is_hidden: false,
+            audio_variants: vec![],
         }
     }
 

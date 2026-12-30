@@ -1,3 +1,5 @@
+pub mod transcode;
+
 use anyhow::{anyhow, Context};
 use replaygain::ReplayGain;
 use symphonia::core::audio::sample::Sample;
