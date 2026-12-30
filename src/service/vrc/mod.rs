@@ -21,10 +21,12 @@ use std::time::Duration;
 use redis::AsyncCommands;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use sqlx::PgPool;
 use tokio::sync::Semaphore;
 
 use crate::config::Config;
-use crate::db::song::SongId;
+use crate::db::song::{Song, SongId};
+use crate::service::audio_variant::{self, AudioQuality, AudioVariant};
 use crate::service::song::{self, PublicSongDetail};
 use crate::web::state::AppState;
 
@@ -383,9 +385,34 @@ pub fn extract_audio_format(audio_url: &str) -> String {
         .unwrap_or_else(|| "unknown".to_string())
 }
 
+/// The file of a song for VRChat: the uploaded one if it is an MP3, else its MP3 variant once that exists.
+/// @since 261230
+pub fn vrc_file<'a>(audio_url: &'a str, variants: &'a [AudioVariant]) -> &'a str {
+    if extract_audio_format(audio_url) == "mp3" {
+        return audio_url;
+    }
+    variants
+        .iter()
+        .find(|x| x.quality == AudioQuality::High.as_str())
+        .map_or(audio_url, |x| x.url.as_str())
+}
+
+/// Replaces `file_url` of the songs with their [vrc_file].
+pub(super) async fn with_vrc_files(pool: &PgPool, mut songs: Vec<Song>) -> sqlx::Result<Vec<Song>> {
+    let variants = audio_variant::list_ready(pool, &songs).await?;
+    for song in &mut songs {
+        if let Some(variants) = variants.get(&song.id) {
+            song.file_url = vrc_file(&song.file_url, variants).to_string();
+        }
+    }
+    Ok(songs)
+}
+
 /// Returns whether a song is safe and playable in VRChat under the active `mp3_only` policy.
 pub fn is_eligible_song(song: &PublicSongDetail, mp3_only: bool) -> bool {
-    song.is_public() && song.explicit != Some(true) && is_playable_file(&song.audio_url, mp3_only)
+    song.is_public()
+        && song.explicit != Some(true)
+        && is_playable_file(vrc_file(&song.audio_url, &song.audio_variants), mp3_only)
 }
 
 /// Whether VRChat's players can open this file under the active `mp3_only` policy.
@@ -438,6 +465,7 @@ pub fn song_to_stored_slot(
         .map(|t| t.name.clone())
         .collect();
 
+    let audio_url = vrc_file(&song.audio_url, &song.audio_variants);
     StoredSlot {
         slot,
         wall_index,
@@ -450,8 +478,8 @@ pub fn song_to_stored_slot(
         play_count: song.play_count,
         like_count: song.like_count,
         tags,
-        audio_format: extract_audio_format(&song.audio_url),
-        audio_url: song.audio_url.clone(),
+        audio_format: extract_audio_format(audio_url),
+        audio_url: audio_url.to_string(),
         cover_url: song.cover_url.clone(),
         cover_rev: compute_cover_rev(&song.cover_url),
         replay_gain: song.gain.filter(|g| g.is_finite()),
@@ -494,6 +522,9 @@ pub async fn get_eligible_catalog_ids(state: &AppState) -> Result<Vec<SongId>, V
     }
 
     let songs = song::list_all_public(&state.sql_pool)
+        .await
+        .map_err(anyhow::Error::from)?;
+    let songs = with_vrc_files(&state.sql_pool, songs)
         .await
         .map_err(anyhow::Error::from)?;
     let ids: Vec<i64> = songs
@@ -555,6 +586,7 @@ mod tests {
             explicit,
             is_private: false,
             is_hidden,
+            audio_variants: vec![],
         }
     }
 
@@ -606,6 +638,25 @@ mod tests {
         assert!(!is_eligible_song(&explicit, false));
         assert!(!is_eligible_song(&hidden, false));
         assert!(!is_eligible_song(&empty, false));
+    }
+
+    #[test]
+    fn a_song_that_is_no_mp3_is_played_from_its_mp3_variant() {
+        let mut song = sample_song("https://storage.hachimi.world/songs/a.flac", None, false);
+        song.audio_variants = vec![AudioVariant {
+            quality: "high".to_string(),
+            url: "https://storage.hachimi.world/songs/b.mp3".to_string(),
+            bitrate_kbps: 320,
+            size_bytes: 1,
+        }];
+        assert!(is_eligible_song(&song, true));
+        let stored = song_to_stored_slot(&song, 0, None, 0);
+        assert_eq!(stored.audio_url, "https://storage.hachimi.world/songs/b.mp3");
+        assert_eq!(stored.audio_format, "mp3");
+
+        // An uploaded MP3 is always used as it is
+        song.audio_url = "https://storage.hachimi.world/songs/a.mp3".to_string();
+        assert_eq!(song_to_stored_slot(&song, 0, None, 0).audio_url, song.audio_url);
     }
 
     #[test]

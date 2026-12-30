@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM song_audio_variants WHERE song_id = $1 AND quality = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "cee7d05f4eeb7e3b11ad61143e64011072cde7da46c6f5e9d875b322c27a92be"
+}

@@ -4,6 +4,7 @@ use crate::db::song::{ISongDao, Song, SongDao, SongId, SongOriginInfo, SongProdu
 use crate::db::song_tag::{ISongTagDao, SongTagDao};
 use crate::db::user::{IUserDao, UserDao, UserId};
 use crate::db::CrudDao;
+use crate::service::audio_variant::{self, AudioVariant};
 use crate::service::origin::{self, OriginWorkBrief};
 use crate::service::song_like;
 use crate::web::routes::song::TagItem;
@@ -59,6 +60,11 @@ pub struct PublicSongDetail {
     /// @since 261008
     #[serde(default)]
     pub is_hidden: bool,
+    /// `audio_url` in other qualities. Often empty: an MP3 has none, and others get theirs some time
+    /// after they are published.
+    /// @since 261230
+    #[serde(default)]
+    pub audio_variants: Vec<AudioVariant>,
 }
 
 impl PublicSongDetail {
@@ -500,8 +506,9 @@ async fn assemble_from_db_batch(
     });
 
     let like_counts_map_fut = SongDao::count_likes_batch(sql_pool, &song_ids);
+    let audio_variants_map_fut = audio_variant::list_ready(sql_pool, songs);
 
-    let (a, b, c, d, e, f, g) = tokio::join!(a, b, c, d, play_counts_map_fut, f, like_counts_map_fut);
+    let (a, b, c, d, e, f, g, h) = tokio::join!(a, b, c, d, play_counts_map_fut, f, like_counts_map_fut, audio_variants_map_fut);
     let (
         (mut tag_id_map, _tag_ids, tags_ref),
         uploader_users_map,
@@ -509,8 +516,9 @@ async fn assemble_from_db_batch(
         mut external_links_map,
         mut play_counts_map,
         mut production_crew,
-        mut like_counts_map
-    ) = (a??, b??, c??, d??, e?, f??, g?);
+        mut like_counts_map,
+        mut audio_variants_map
+    ) = (a??, b??, c??, d??, e?, f??, g?, h?);
 
 
     let result = songs.into_iter().map(|song| {
@@ -565,6 +573,7 @@ async fn assemble_from_db_batch(
             explicit: song.explicit,
             is_private: song.is_private,
             is_hidden: song.is_hidden,
+            audio_variants: audio_variants_map.remove(&song.id).unwrap_or_default(),
         };
         data
     }).collect_vec();
@@ -626,6 +635,8 @@ async fn assemble_from_db(
         platform: x.platform,
         url: x.url,
     }).collect();
+    let audio_variants = audio_variant::list_ready(sql_pool, std::slice::from_ref(&song)).await?
+        .remove(&song.id).unwrap_or_default();
     let data = PublicSongDetail {
         id: song.id,
         display_id: song.display_id.to_string(),
@@ -651,6 +662,7 @@ async fn assemble_from_db(
         explicit: song.explicit,
         is_private: song.is_private,
         is_hidden: song.is_hidden,
+        audio_variants,
     };
 
     Ok(Some(data))
@@ -765,6 +777,14 @@ pub async fn clear_user_songs_cache(mut redis: ConnectionManager, uploader_uid: 
         }
         Ok(_) => {}
         Err(e) => warn!(uploader_uid = uploader_uid.0, "Failed to scan user_songs cache: {e:?}"),
+    }
+}
+
+/// Clears the cached details of a song. Failures are logged: caches expire on their own.
+pub async fn clear_detail_cache(mut redis: ConnectionManager, song_id: SongId, display_id: &str) {
+    let keys = [format!("song:detail:{song_id}"), format!("song:detail:{display_id}")];
+    if let Err(e) = redis.del(&keys).await {
+        warn!(song_id = song_id.0, "Failed to clear song detail caches: {e:?}");
     }
 }
 
