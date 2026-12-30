@@ -10,6 +10,10 @@
 //! - `/vrc/v2/audio?id=`: `302` to the song's file.
 //! - `{storage}/vrc/v2/cover/{id}.jpg`: a copy of the song's JPEG cover. `VRCImageDownloader` does not
 //!   follow redirects, so covers have to exist under fixed names.
+//! - `{storage}/vrc/v2/cover-atlas/{index}.jpg`: 256 covers on one picture, see [cover_atlas].
+//!
+//! Songs marked as explicit are in the catalog and playable like any other. It also lists their ids, for
+//! worlds that treat them differently.
 //!
 //! These URLs are part of published worlds and must keep working unchanged.
 //!
@@ -32,8 +36,8 @@ use crate::db::CrudDao;
 use crate::db::song::{Song, SongDao, SongId};
 use crate::service::song::{self, PublicSongDetail};
 use crate::service::vrc::{
-    VrcChannel, VrcError, channel, compute_cover_rev, cover, is_playable_file, song_to_stored_slot,
-    with_vrc_files,
+    VrcChannel, VrcError, channel, compute_cover_rev, cover, cover_atlas, is_playable_file,
+    song_to_stored_slot, with_vrc_files,
 };
 use crate::web::state::AppState;
 
@@ -59,8 +63,8 @@ const COVER_DELETE_TIMEOUT: Duration = Duration::from_secs(5);
 const REFRESH_CLAIM_SECS: u64 = 300;
 
 /// Names of the values in [CatalogSong], in order. New values may only be added at the end.
-/// `replay_gain` may be null.
-const CATALOG_FIELDS: [&str; 8] = [
+/// `replay_gain` may be null, `release_time` is in unix seconds, `tags` is a list of names.
+const CATALOG_FIELDS: [&str; 10] = [
     "display_id",
     "title",
     "artist",
@@ -69,6 +73,8 @@ const CATALOG_FIELDS: [&str; 8] = [
     "replay_gain",
     "cover_rev",
     "play_count",
+    "release_time",
+    "tags",
 ];
 
 /// One song as a bare list. Field names would double the size of a catalog of thousands.
@@ -82,17 +88,23 @@ struct CatalogSong(
     Option<f32>,
     String,
     i64,
+    i64,
+    Vec<String>,
 );
 
 #[derive(Debug, Serialize)]
 struct Catalog {
     /// Unix seconds.
     updated_at: i64,
-    fields: [&'static str; 8],
+    fields: [&'static str; 10],
     /// Keyed by song id, so that a world reads one song without walking through all of them.
     songs: BTreeMap<i64, CatalogSong>,
     hot: Vec<SongId>,
     recent: Vec<SongId>,
+    /// Those of `songs` that are marked as explicit. `hot` and `recent` leave them out.
+    explicit: Vec<SongId>,
+    /// The rev of every cover atlas, by atlas number. Empty while there is none.
+    cover_atlas_revs: Vec<String>,
 }
 
 pub fn cover_key(id: SongId) -> String {
@@ -120,7 +132,7 @@ pub async fn get_catalog(state: &AppState) -> Result<String, VrcError> {
     if _guard.is_none() {
         return Err(VrcError::LockBusy);
     }
-    let body = build_and_store(state, &list_public_songs(state).await?).await?;
+    let body = build_and_store(state, &list_playable_songs(state).await?).await?;
     spawn_refresh(state).await;
     Ok(body)
 }
@@ -161,16 +173,14 @@ pub async fn resolve_audio(state: &AppState, id: SongId) -> Result<String, VrcEr
         .await
         .map_err(anyhow::Error::from)?
         .pop()
-        .filter(|s| may_play(s, state.vrc.cfg.mp3_only))
+        .filter(|s| is_playable(s, state.vrc.cfg.mp3_only))
         .map(|s| s.file_url)
         .ok_or(VrcError::SongNotFound)
 }
 
 /// `song` comes from [with_vrc_files].
-fn may_play(song: &Song, mp3_only: bool) -> bool {
-    song.is_public()
-        && song.explicit != Some(true)
-        && is_playable_file(&song.file_url, mp3_only)
+fn is_playable(song: &Song, mp3_only: bool) -> bool {
+    song.is_public() && is_playable_file(&song.file_url, mp3_only)
 }
 
 async fn read_catalog(state: &AppState) -> Result<Option<(i64, String)>, VrcError> {
@@ -219,21 +229,26 @@ async fn refresh(state: &AppState) -> Result<(), VrcError> {
         .await
         .map_err(anyhow::Error::from)?;
     sync_covers(state, &rows).await?;
+    let last_id = rows.iter().map(|s| s.id.0).max().unwrap_or(0);
     let mp3_only = state.vrc.cfg.mp3_only;
-    let public: Vec<Song> = rows.into_iter().filter(|s| may_play(s, mp3_only)).collect();
-    build_and_store(state, &public).await?;
+    let playable: Vec<Song> = rows.into_iter().filter(|s| is_playable(s, mp3_only)).collect();
+    let covers = published_covers(&playable, &read_cover_revs(state).await?);
+    if let Err(err) = cover_atlas::sync_atlases(state, last_id, &covers).await {
+        warn!("Failed to update the VRC v2 cover atlases: {err:?}");
+    }
+    build_and_store(state, &playable).await?;
     Ok(())
 }
 
 /// Straight from the database, not from cached details: this also decides which covers are deleted.
-async fn list_public_songs(state: &AppState) -> Result<Vec<Song>, VrcError> {
+async fn list_playable_songs(state: &AppState) -> Result<Vec<Song>, VrcError> {
     let rows = song::list_all_public(&state.sql_pool)
         .await
         .map_err(anyhow::Error::from)?;
     let mut rows = with_vrc_files(&state.sql_pool, rows)
         .await
         .map_err(anyhow::Error::from)?;
-    rows.retain(|s| may_play(s, state.vrc.cfg.mp3_only));
+    rows.retain(|s| is_playable(s, state.vrc.cfg.mp3_only));
     Ok(rows)
 }
 
@@ -245,8 +260,17 @@ async fn read_cover_revs(state: &AppState) -> Result<HashMap<i64, String>, VrcEr
         .map_err(anyhow::Error::from)?)
 }
 
-async fn build_and_store(state: &AppState, public: &[Song]) -> Result<String, VrcError> {
-    let ids: Vec<SongId> = public.iter().map(|s| s.id).collect();
+/// The revs of the covers that are up to date, by song id.
+fn published_covers(playable: &[Song], published: &HashMap<i64, String>) -> BTreeMap<i64, String> {
+    playable
+        .iter()
+        .map(|s| (s.id.0, compute_cover_rev(&s.cover_art_url)))
+        .filter(|(id, rev)| !rev.is_empty() && published.get(id) == Some(rev))
+        .collect()
+}
+
+async fn build_and_store(state: &AppState, playable: &[Song]) -> Result<String, VrcError> {
+    let ids: Vec<SongId> = playable.iter().map(|s| s.id).collect();
     let songs = song::get_public_detail_with_cache(state.redis_conn.clone(), &state.sql_pool, &ids)
         .await
         .map_err(VrcError::Internal)?;
@@ -256,12 +280,20 @@ async fn build_and_store(state: &AppState, public: &[Song]) -> Result<String, Vr
     let hot = channel::select_songs(state, VrcChannel::Hot, LIST_LEN).await?;
     let recent = channel::select_songs(state, VrcChannel::Recent, LIST_LEN).await?;
     let revs = read_cover_revs(state).await?;
+    let cover_atlas_revs = cover_atlas::list_revs(state).await.map_err(VrcError::Internal)?;
     let now = Utc::now();
 
+    // From the database: the cached details may be older
+    let mut explicit: Vec<SongId> = playable
+        .iter()
+        .filter(|s| s.explicit == Some(true) && songs.contains_key(&s.id))
+        .map(|s| s.id)
+        .collect();
+    explicit.sort_by_key(|id| id.0);
     let listed = |list: Vec<PublicSongDetail>| -> Vec<SongId> {
         list.into_iter()
             .map(|s| s.id)
-            .filter(|id| songs.contains_key(id))
+            .filter(|id| songs.contains_key(id) && !explicit.contains(id))
             .collect()
     };
     let catalog = Catalog {
@@ -273,6 +305,8 @@ async fn build_and_store(state: &AppState, public: &[Song]) -> Result<String, Vr
             .iter()
             .map(|(id, s)| (id.0, to_catalog_song(s, revs.get(&id.0))))
             .collect(),
+        cover_atlas_revs,
+        explicit,
     };
     let body = serde_json::to_string(&catalog).map_err(anyhow::Error::from)?;
 
@@ -308,6 +342,8 @@ fn to_catalog_song(song: &PublicSongDetail, published_rev: Option<&String>) -> C
         s.replay_gain,
         cover_rev,
         s.play_count,
+        song.release_time.timestamp(),
+        s.tags,
     )
 }
 
@@ -319,7 +355,7 @@ fn plan_covers(
 ) -> (Vec<(SongId, String, String)>, Vec<SongId>) {
     let mut wanted = HashSet::new();
     let mut copy = Vec::new();
-    for song in rows.iter().filter(|s| may_play(s, mp3_only)) {
+    for song in rows.iter().filter(|s| is_playable(s, mp3_only)) {
         let rev = compute_cover_rev(&song.cover_art_url);
         if rev.is_empty() {
             continue;
@@ -436,6 +472,7 @@ async fn sync_covers(state: &AppState, rows: &[Song]) -> Result<(), VrcError> {
 mod tests {
     use super::*;
     use crate::db::user::UserId;
+    use crate::web::routes::song::TagItem;
 
     fn song(id: i64, cover: &str) -> PublicSongDetail {
         PublicSongDetail {
@@ -444,7 +481,7 @@ mod tests {
             title: format!("Song {id}"),
             subtitle: String::new(),
             description: String::new(),
-            tags: vec![],
+            tags: vec![TagItem { id: 1, name: "Classical".to_string(), description: None }],
             duration_seconds: 120,
             lyrics: String::new(),
             audio_url: format!("https://storage.hachimi.world/songs/{id}.mp3"),
@@ -474,7 +511,10 @@ mod tests {
         let json = serde_json::to_value(to_catalog_song(&s, Some(&rev))).unwrap();
         assert_eq!(
             json,
-            serde_json::json!(["JM-TEST-003", "Song 3", "Artist", "", 120, -7.85f32, rev, 7])
+            serde_json::json!([
+                "JM-TEST-003", "Song 3", "Artist", "", 120, -7.85f32, rev, 7,
+                s.release_time.timestamp(), ["Classical"]
+            ])
         );
         assert_eq!(json.as_array().unwrap().len(), CATALOG_FIELDS.len());
     }
