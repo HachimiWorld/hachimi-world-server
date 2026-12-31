@@ -23,6 +23,7 @@ fn disabled_email() -> EmailConfig {
         username: "noreply@example.com".into(),
         password: "12345678".into(),
         no_reply_email: "noreply@example.com".into(),
+        ..Default::default()
     }
 }
 
@@ -161,5 +162,270 @@ async fn test_cleanup_deletes_old_sent_and_dead_emails() {
         assert_eq!(email_outbox::cleanup(&env.pool).await.unwrap(), 2);
         let left: Vec<Uuid> = all_emails(&env).await.into_iter().map(|x| x.id).collect();
         assert_eq!(left, vec![ids[1], ids[3], ids[4]]);
+    }).await
+}
+
+#[tokio::test]
+async fn test_priority_ordering_sends_security_and_transactional_ahead_of_bulk() {
+    with_test_environment(|env| async move {
+        let now = Utc::now();
+        let mut tx = env.pool.begin().await.unwrap();
+        // Enqueued oldest-first in reverse priority order: campaign -> digest -> transactional -> security
+        let campaign_id = email_outbox::enqueue_with_options(
+            &mut tx,
+            "c@example.com",
+            NotificationEmail { subject: "Campaign".into(), body: "B".into() },
+            email_outbox::EnqueueOptions {
+                kind: email_outbox::EmailKind::Campaign,
+                available_time: now - Duration::seconds(30),
+                html_body: None,
+                list_unsubscribe_url: None,
+            },
+        ).await.unwrap();
+        let digest_id = email_outbox::enqueue_with_options(
+            &mut tx,
+            "d@example.com",
+            NotificationEmail { subject: "Digest".into(), body: "B".into() },
+            email_outbox::EnqueueOptions {
+                kind: email_outbox::EmailKind::ActivityDigest,
+                available_time: now - Duration::seconds(20),
+                html_body: Some("<p>Custom HTML</p>".into()),
+                list_unsubscribe_url: None,
+            },
+        ).await.unwrap();
+        let tx_id = email_outbox::enqueue_at(
+            &mut tx,
+            "t@example.com",
+            NotificationEmail { subject: "Review".into(), body: "B".into() },
+            now - Duration::seconds(10),
+        ).await.unwrap();
+        let sec_id = email_outbox::enqueue_security_at(
+            &mut tx,
+            "s@example.com",
+            NotificationEmail { subject: "Email Change".into(), body: "B".into() },
+            now - Duration::seconds(5),
+        ).await.unwrap();
+        tx.commit().await.unwrap();
+
+        let pending = EmailOutboxDao::list_pending_available_at(&env.pool, now, 20).await.unwrap();
+        let ordered_ids: Vec<Uuid> = pending.iter().map(|e| e.id).collect();
+        assert_eq!(
+            ordered_ids,
+            vec![sec_id, tx_id, digest_id, campaign_id],
+            "security (0) > transactional (10) > activity_digest (20) > campaign (30)"
+        );
+    }).await
+}
+
+#[tokio::test]
+async fn test_hard_bounce_stops_immediately_and_suppresses_subsequent_bulk_sends() {
+    with_test_environment(|env| async move {
+        let red_lock = RedLock::new(env.redis.clone()).unwrap();
+        let now = Utc::now();
+
+        // Invalid recipient syntax triggers immediate HardBounce (0 retries) and records address suppression
+        let mut tx = env.pool.begin().await.unwrap();
+        let bad_id = email_outbox::enqueue(&mut tx, "not-an-email-address", NotificationEmail {
+            subject: "Bad".into(),
+            body: "Body".into(),
+        }).await.unwrap();
+        tx.commit().await.unwrap();
+
+        assert_eq!(
+            email_outbox::relay_with_pacing(&env.pool, &red_lock, &unreachable_email(), std::time::Duration::ZERO)
+                .await
+                .unwrap(),
+            1
+        );
+        let bad = EmailOutboxDao::get_by_id(&env.pool, bad_id).await.unwrap().unwrap();
+        assert_eq!(bad.attempt_count, 1);
+        assert!(bad.dead_time.is_some(), "hard bounce must stop on first attempt without retrying");
+        assert_eq!(bad.error_kind.as_deref(), Some("hard_bounce"));
+        assert!(
+            hachimi_world_server::service::email_preferences::is_address_suppressed(
+                &env.pool,
+                "NOT-AN-EMAIL-ADDRESS "
+            )
+            .await
+            .unwrap(),
+            "address suppression must be recorded case-insensitively"
+        );
+
+        // Manually suppress a valid email address and verify optional bulk/digest sends are skipped before SMTP.
+        hachimi_world_server::service::email_preferences::record_address_suppression(
+            &env.pool,
+            "bounced@qq.com",
+            hachimi_world_server::service::email_preferences::REASON_HARD_BOUNCE,
+            Some(550),
+            Some("550 5.1.1 User not found"),
+            now,
+        )
+        .await
+        .unwrap();
+
+        let mut tx = env.pool.begin().await.unwrap();
+        let bulk_id = email_outbox::enqueue_with_options(
+            &mut tx,
+            "Bounced@QQ.com",
+            NotificationEmail { subject: "Digest".into(), body: "Body".into() },
+            email_outbox::EnqueueOptions {
+                kind: email_outbox::EmailKind::ActivityDigest,
+                available_time: now,
+                html_body: None,
+                list_unsubscribe_url: None,
+            },
+        ).await.unwrap();
+        tx.commit().await.unwrap();
+
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert_eq!(
+            email_outbox::relay_with_pacing(&env.pool, &red_lock, &disabled_email(), std::time::Duration::ZERO)
+                .await
+                .unwrap(),
+            1
+        );
+
+        let bulk_after = EmailOutboxDao::get_by_id(&env.pool, bulk_id).await.unwrap().unwrap();
+        assert_eq!(bulk_after.attempt_count, 0, "suppressed bulk email is skipped before SMTP");
+        assert!(bulk_after.dead_time.is_some() && bulk_after.sent_time.is_none());
+        assert_eq!(bulk_after.error_kind.as_deref(), Some("suppressed"));
+
+        // A mandatory security email is NOT blocked by suppression and self-heals the hard-bounce record on success.
+        let mut tx = env.pool.begin().await.unwrap();
+        let sec_id = email_outbox::enqueue_security(
+            &mut tx,
+            "Bounced@QQ.com",
+            NotificationEmail { subject: "Security Alert".into(), body: "Body".into() },
+        ).await.unwrap();
+        tx.commit().await.unwrap();
+
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert_eq!(
+            email_outbox::relay_with_pacing(&env.pool, &red_lock, &disabled_email(), std::time::Duration::ZERO)
+                .await
+                .unwrap(),
+            1
+        );
+
+        let sec_after = EmailOutboxDao::get_by_id(&env.pool, sec_id).await.unwrap().unwrap();
+        assert!(sec_after.sent_time.is_some(), "mandatory security email is not blocked by bulk suppression");
+        assert!(
+            !hachimi_world_server::service::email_preferences::is_address_suppressed(
+                &env.pool,
+                "bounced@qq.com"
+            )
+            .await
+            .unwrap(),
+            "successful mandatory delivery must self-heal prior hard_bounce suppression"
+        );
+
+        // Subsequent bulk email to the recovered address now delivers normally.
+        let mut tx = env.pool.begin().await.unwrap();
+        let recovered_bulk_id = email_outbox::enqueue_with_options(
+            &mut tx,
+            "Bounced@QQ.com",
+            NotificationEmail { subject: "Digest After Recovery".into(), body: "Body".into() },
+            email_outbox::EnqueueOptions {
+                kind: email_outbox::EmailKind::ActivityDigest,
+                available_time: now,
+                html_body: None,
+                list_unsubscribe_url: None,
+            },
+        ).await.unwrap();
+        tx.commit().await.unwrap();
+
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert_eq!(
+            email_outbox::relay_with_pacing(&env.pool, &red_lock, &disabled_email(), std::time::Duration::ZERO)
+                .await
+                .unwrap(),
+            1
+        );
+        let recovered_bulk = EmailOutboxDao::get_by_id(&env.pool, recovered_bulk_id).await.unwrap().unwrap();
+        assert!(recovered_bulk.sent_time.is_some());
+
+        // Non-hard-bounce suppressions (e.g. spam_complaint) must NOT be cleared by mandatory delivery.
+        hachimi_world_server::service::email_preferences::record_address_suppression(
+            &env.pool,
+            "complained@qq.com",
+            hachimi_world_server::service::email_preferences::REASON_SPAM_COMPLAINT,
+            None,
+            Some("user reported spam"),
+            now,
+        )
+        .await
+        .unwrap();
+        let mut tx = env.pool.begin().await.unwrap();
+        email_outbox::enqueue_security(
+            &mut tx,
+            "complained@qq.com",
+            NotificationEmail { subject: "Security Alert".into(), body: "Body".into() },
+        ).await.unwrap();
+        tx.commit().await.unwrap();
+
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert_eq!(
+            email_outbox::relay_with_pacing(&env.pool, &red_lock, &disabled_email(), std::time::Duration::ZERO)
+                .await
+                .unwrap(),
+            1
+        );
+        assert!(
+            hachimi_world_server::service::email_preferences::is_address_suppressed(
+                &env.pool,
+                "complained@qq.com"
+            )
+            .await
+            .unwrap(),
+            "spam_complaint suppression must remain active even after mandatory delivery"
+        );
+    }).await
+}
+
+#[tokio::test]
+async fn test_bulk_soft_bounce_gives_up_after_three_attempts() {
+    with_test_environment(|env| async move {
+        let red_lock = RedLock::new(env.redis.clone()).unwrap();
+        let now = Utc::now();
+        let mut tx = env.pool.begin().await.unwrap();
+        let id = email_outbox::enqueue_with_options(
+            &mut tx,
+            "listener@example.com",
+            NotificationEmail { subject: "Campaign".into(), body: "Body".into() },
+            email_outbox::EnqueueOptions {
+                kind: email_outbox::EmailKind::Campaign,
+                available_time: now,
+                html_body: None,
+                list_unsubscribe_url: None,
+            },
+        ).await.unwrap();
+        tx.commit().await.unwrap();
+
+        assert_eq!(
+            email_outbox::relay_with_pacing(&env.pool, &red_lock, &unreachable_email(), std::time::Duration::ZERO)
+                .await
+                .unwrap(),
+            1
+        );
+        let mut row = EmailOutboxDao::get_by_id(&env.pool, id).await.unwrap().unwrap();
+        assert_eq!(row.attempt_count, 1);
+        assert!(row.dead_time.is_none());
+        assert_eq!(row.error_kind.as_deref(), Some("soft_bounce"));
+
+        // Jump to attempt 3 (final attempt for priority >= 20)
+        row.attempt_count = 2;
+        row.available_time = Utc::now() - Duration::seconds(1);
+        EmailOutboxDao::update_delivery(&env.pool, &row).await.unwrap();
+
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert_eq!(
+            email_outbox::relay_with_pacing(&env.pool, &red_lock, &unreachable_email(), std::time::Duration::ZERO)
+                .await
+                .unwrap(),
+            1
+        );
+        let final_row = EmailOutboxDao::get_by_id(&env.pool, id).await.unwrap().unwrap();
+        assert_eq!(final_row.attempt_count, 3);
+        assert!(final_row.dead_time.is_some());
     }).await
 }

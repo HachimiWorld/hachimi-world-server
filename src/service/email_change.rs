@@ -245,7 +245,7 @@ pub async fn change_with_old_email(
         finish_time: Some(now),
         create_time: now,
     }).await?;
-    email_outbox::enqueue(&mut tx, &user.email, applied_with_old_email_email(&user.username, new_email, now)).await?;
+    email_outbox::enqueue_security(&mut tx, &user.email, applied_with_old_email_email(&user.username, new_email, now)).await?;
     tx.commit().await?;
     email_outbox::wake_relay();
     Ok(())
@@ -271,7 +271,7 @@ pub async fn request_change_with_wait(
     let mut reminder_email_ids = Vec::with_capacity(REMINDER_OFFSETS.len());
     for (i, offset) in REMINDER_OFFSETS.iter().enumerate() {
         let email = reminder_email(&user.username, new_email, now, effective_time, &link, i + 1, REMINDER_OFFSETS.len());
-        let id = email_outbox::enqueue_at(&mut tx, &user.email, email, now + *offset).await?;
+        let id = email_outbox::enqueue_security_at(&mut tx, &user.email, email, now + *offset).await?;
         reminder_email_ids.push(id);
     }
 
@@ -353,7 +353,7 @@ async fn apply_one(pool: &PgPool, cfg: &AccountCfg, id: i64, now: DateTime<Utc>)
         WHERE id = $1",
         id, STATUS_APPLIED, now, hash, revert_until
     ).execute(&mut *tx).await?;
-    email_outbox::enqueue(
+    email_outbox::enqueue_security(
         &mut tx,
         &request.old_email,
         applied_with_wait_email(&user.username, &request.new_email, revert_until, &revert_link(cfg, &token)),

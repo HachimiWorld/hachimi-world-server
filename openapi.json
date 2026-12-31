@@ -1169,6 +1169,142 @@
         }
       }
     },
+    "/email/preferences_by_token": {
+      "get": {
+        "tags": [
+          "email"
+        ],
+        "description": "@since 261219",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "style": "form"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/TokenEmailPreferencesResp"
+                        },
+                        "ok": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "ok",
+                        "data"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/CommonError"
+                        },
+                        "ok": {
+                          "const": false
+                        }
+                      },
+                      "required": [
+                        "ok",
+                        "data"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "text/plain; charset=utf-8": {}
+            }
+          }
+        }
+      }
+    },
+    "/email/update_preferences_by_token": {
+      "post": {
+        "tags": [
+          "email"
+        ],
+        "description": "@since 261219",
+        "requestBody": {
+          "description": "@since 261219",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateTokenEmailPreferencesReq"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/TokenEmailPreferencesResp"
+                        },
+                        "ok": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "ok",
+                        "data"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/CommonError"
+                        },
+                        "ok": {
+                          "const": false
+                        }
+                      },
+                      "required": [
+                        "ok",
+                        "data"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "text/plain; charset=utf-8": {}
+            }
+          }
+        }
+      }
+    },
     "/user/greet": {
       "get": {
         "tags": [
@@ -2162,6 +2298,131 @@
                       "properties": {
                         "data": {
                           "$ref": "#/components/schemas/FollowResp"
+                        },
+                        "ok": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "ok",
+                        "data"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/CommonError"
+                        },
+                        "ok": {
+                          "const": false
+                        }
+                      },
+                      "required": [
+                        "ok",
+                        "data"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "text/plain; charset=utf-8": {}
+            }
+          }
+        }
+      }
+    },
+    "/user/email_preferences": {
+      "get": {
+        "tags": [
+          "user"
+        ],
+        "description": "@since 261219",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/EmailPreferencesResp"
+                        },
+                        "ok": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "ok",
+                        "data"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/CommonError"
+                        },
+                        "ok": {
+                          "const": false
+                        }
+                      },
+                      "required": [
+                        "ok",
+                        "data"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "text/plain; charset=utf-8": {}
+            }
+          }
+        }
+      }
+    },
+    "/user/update_email_preferences": {
+      "post": {
+        "tags": [
+          "user"
+        ],
+        "description": "@since 261219",
+        "requestBody": {
+          "description": "Partial update payload accepted by logged-in preference update endpoints.\n Maps category key -> desired enabled boolean; omitted categories remain unchanged.\n @since 261219",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateEmailPreferencesReq"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/EmailPreferencesResp"
                         },
                         "ok": {
                           "const": true
@@ -14404,6 +14665,45 @@
           "email"
         ]
       },
+      "EmailPreferenceItem": {
+        "description": "Single category entry in HTTP API responses.\n Uses string keys (`category`, `group`) so adding future categories stays backwards-compatible\n for OpenAPI (`oasdiff`) and released clients.\n @since 261231",
+        "type": "object",
+        "properties": {
+          "category": {
+            "description": "Stable category key (e.g. `comment`, `reply`, `mention`, `like`, `follow`, `campaign`).",
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "group": {
+            "description": "Optional umbrella group key (e.g. `activity_digest`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "category",
+          "enabled"
+        ]
+      },
+      "EmailPreferencesResp": {
+        "description": "Resolved email subscription state returned by logged-in preference endpoints,\n ordered by [EmailCategory::iter].\n @since 261219",
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EmailPreferenceItem"
+            }
+          }
+        },
+        "required": [
+          "items"
+        ]
+      },
       "EmailRegisterReq": {
         "type": "object",
         "properties": {
@@ -20225,6 +20525,26 @@
           "preview"
         ]
       },
+      "TokenEmailPreferencesResp": {
+        "description": "@since 261219",
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EmailPreferenceItem"
+            }
+          },
+          "scope": {
+            "description": "Target scope key of the email link (e.g. `activity_digest`, `comment`, `campaign`).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "scope",
+          "items"
+        ]
+      },
       "TokenPair": {
         "type": "object",
         "properties": {
@@ -20243,6 +20563,18 @@
           "access_token",
           "refresh_token",
           "expires_in"
+        ]
+      },
+      "TokenQueryReq": {
+        "description": "@since 261219",
+        "type": "object",
+        "properties": {
+          "token": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "token"
         ]
       },
       "TouchReq": {
@@ -20522,6 +20854,21 @@
           "unread_count"
         ]
       },
+      "UpdateEmailPreferencesReq": {
+        "description": "Partial update payload accepted by logged-in preference update endpoints.\n Maps category key -> desired enabled boolean; omitted categories remain unchanged.\n @since 261219",
+        "type": "object",
+        "properties": {
+          "updates": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "boolean"
+            }
+          }
+        },
+        "required": [
+          "updates"
+        ]
+      },
       "UpdatePlaylistReq": {
         "type": "object",
         "properties": {
@@ -20570,6 +20917,26 @@
         },
         "required": [
           "username"
+        ]
+      },
+      "UpdateTokenEmailPreferencesReq": {
+        "description": "@since 261219",
+        "type": "object",
+        "properties": {
+          "token": {
+            "type": "string"
+          },
+          "updates": {
+            "description": "Map of category key -> desired enabled state; omitted categories remain unchanged.",
+            "type": "object",
+            "additionalProperties": {
+              "type": "boolean"
+            }
+          }
+        },
+        "required": [
+          "token",
+          "updates"
         ]
       },
       "UploadAudioFileResp": {

@@ -1,0 +1,892 @@
+//! Shared user email subscription preferences, RFC 8058 stateless HMAC unsubscribe tokens,
+//! and address-level hard-bounce suppression (#1771 community activity notifications & #1569 recall).
+//!
+//! Mandatory security and core transactional emails (verification codes, email-change security
+//! notices, and song publishing/moderation outcomes) never consult this preference table and
+//! cannot be disabled through unsubscribe links.
+
+use crate::config::Config;
+use crate::db::email_preference::{
+    EmailAddressSuppression, EmailAddressSuppressionDao, UserEmailPreference,
+    UserEmailPreferenceDao,
+};
+use crate::db::user::{UserDao, UserId};
+use crate::db::CrudDao;
+use crate::service::mailer::ValidatedUnsubscribeUrl;
+use anyhow::Context;
+use chrono::{DateTime, Utc};
+use metrics::counter;
+use openssl::hash::MessageDigest;
+use openssl::memcmp;
+use openssl::pkey::PKey;
+use openssl::sign::Signer;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use sha2::{Digest, Sha256};
+use sqlx::PgPool;
+use std::collections::BTreeMap;
+use std::sync::Once;
+use strum::{EnumIter, IntoEnumIterator};
+use tracing::warn;
+
+/// Unsubscribe tokens remain valid for 365 days from issuance.
+pub const TOKEN_MAX_AGE_SECS: i64 = 365 * 24 * 3600;
+const MAX_CLOCK_SKEW_SECS: i64 = 300;
+const TOKEN_VERSION_PREFIX: &str = "v1";
+
+pub const REASON_HARD_BOUNCE: &str = "hard_bounce";
+pub const REASON_SPAM_COMPLAINT: &str = "spam_complaint";
+pub const REASON_DISPOSABLE_BLOCKED: &str = "disposable_blocked";
+
+static SECRET_FALLBACK_WARN: Once = Once::new();
+
+/// Optional fields under `email:` in `config.yaml` for unsubscribe signing, URLs, and outbox pacing.
+/// @since 261219
+#[derive(Debug, Clone, Deserialize)]
+pub struct EmailDeliveryExtrasCfg {
+    /// Dedicated HMAC secret (>= 32 random bytes recommended) so rotating `server.jwt_secret`
+    /// never invalidates unsubscribe links in previously sent emails.
+    #[serde(default)]
+    pub unsubscribe_hmac_secret: Option<String>,
+    /// Public API endpoint placed in RFC 8058 `List-Unsubscribe: <...?token=...>`.
+    #[serde(default = "default_unsubscribe_api_url")]
+    pub unsubscribe_api_url: String,
+    /// Static web management page opened when a user visits the footer link or `GET /email/unsubscribe`.
+    #[serde(default = "default_unsubscribe_page_url")]
+    pub unsubscribe_page_url: String,
+    /// Minimum delay in milliseconds between consecutive bulk/digest (`priority >= 20`) sends in one relay run.
+    #[serde(default = "default_bulk_min_interval_ms")]
+    pub bulk_min_interval_ms: u64,
+}
+
+fn default_unsubscribe_api_url() -> String {
+    "https://api.hachimi.world/email/unsubscribe".to_string()
+}
+
+fn default_unsubscribe_page_url() -> String {
+    "https://hachimi.world/account/unsubscribe/".to_string()
+}
+
+fn default_bulk_min_interval_ms() -> u64 {
+    1500
+}
+
+impl Default for EmailDeliveryExtrasCfg {
+    fn default() -> Self {
+        Self {
+            unsubscribe_hmac_secret: None,
+            unsubscribe_api_url: default_unsubscribe_api_url(),
+            unsubscribe_page_url: default_unsubscribe_page_url(),
+            bulk_min_interval_ms: default_bulk_min_interval_ms(),
+        }
+    }
+}
+
+pub fn delivery_extras_cfg(config: &Config) -> anyhow::Result<EmailDeliveryExtrasCfg> {
+    if config.get("email")?.is_some() {
+        config.get_and_parse("email")
+    } else {
+        Ok(EmailDeliveryExtrasCfg::default())
+    }
+}
+
+/// Resolves the HMAC signing key for unsubscribe tokens.
+/// Uses `email.unsubscribe_hmac_secret` when configured; otherwise derives a domain-separated key
+/// from `server.jwt_secret` so rolling deployments without config edits continue working safely.
+pub fn resolve_unsubscribe_secret(config: &Config) -> anyhow::Result<Vec<u8>> {
+    let extras = delivery_extras_cfg(config)?;
+    if let Some(secret) = extras
+        .unsubscribe_hmac_secret
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Ok(secret.as_bytes().to_vec());
+    }
+
+    SECRET_FALLBACK_WARN.call_once(|| {
+        warn!(
+            "email.unsubscribe_hmac_secret is not configured; deriving unsubscribe HMAC key from server.jwt_secret"
+        );
+    });
+    let jwt_secret: String = config
+        .get_and_parse("server.jwt_secret")
+        .context("missing server.jwt_secret for fallback unsubscribe HMAC key")?;
+    let mut hasher = Sha256::new();
+    hasher.update(b"hachimi-email-unsubscribe-v1:");
+    hasher.update(jwt_secret.as_bytes());
+    Ok(hasher.finalize().to_vec())
+}
+
+/// Logical umbrella group of email preference categories (used for master switches and
+/// one-click unsubscribe scopes on mixed emails, such as `activity_digest`).
+/// @since 261231
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, EnumIter)]
+pub enum EmailPreferenceGroup {
+    /// All community interaction categories (comments, replies, `@` mentions, likes, new followers).
+    ActivityDigest,
+}
+
+impl EmailPreferenceGroup {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ActivityDigest => "activity_digest",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        Self::iter().find(|g| g.as_str() == raw)
+    }
+
+    /// Categories belonging to this group, discovered automatically via [EmailCategory::iter].
+    pub fn categories(self) -> Vec<EmailCategory> {
+        EmailCategory::iter()
+            .filter(|c| c.group() == Some(self))
+            .collect()
+    }
+}
+
+/// Extensible set of persisted user email preference categories (`user_email_preferences.category`).
+///
+/// Follows the same single-source-of-truth pattern as [crate::service::ugc::UgcKind]: adding a new
+/// category requires only adding a variant here and defining its metadata methods below;
+/// [EmailCategory::iter], [EmailCategory::parse], group membership, [UnsubscribeScope], default
+/// resolution, and HTTP API payloads all discover it automatically.
+/// @since 261219
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, EnumIter)]
+pub enum EmailCategory {
+    /// Top-level comments on the user's works, moments, or posts.
+    Comment,
+    /// Direct replies to the user's comments.
+    Reply,
+    /// Inline `@` mentions in comments or moments.
+    Mention,
+    /// Received likes on works.
+    Like,
+    /// New followers.
+    Follow,
+    /// Re-engagement / major update / curated community highlight emails (#1569).
+    Campaign,
+}
+
+impl EmailCategory {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Comment => "comment",
+            Self::Reply => "reply",
+            Self::Mention => "mention",
+            Self::Like => "like",
+            Self::Follow => "follow",
+            Self::Campaign => "campaign",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        Self::iter().find(|c| c.as_str() == raw)
+    }
+
+    /// Optional umbrella group this category belongs to.
+    pub const fn group(self) -> Option<EmailPreferenceGroup> {
+        match self {
+            Self::Comment | Self::Reply | Self::Mention | Self::Like | Self::Follow => {
+                Some(EmailPreferenceGroup::ActivityDigest)
+            }
+            Self::Campaign => None,
+        }
+    }
+
+    /// Default opt-in state when the user has no persisted row for this category.
+    pub const fn default_enabled(self) -> bool {
+        match self {
+            Self::Comment
+            | Self::Reply
+            | Self::Mention
+            | Self::Like
+            | Self::Follow
+            | Self::Campaign => true,
+        }
+    }
+}
+
+/// Target scope embedded in an unsubscribe token (`c`).
+///
+/// Either an umbrella [EmailPreferenceGroup] (e.g. `activity_digest`, covering every category in
+/// that group without touching unrelated categories like `campaign`) or a single [EmailCategory].
+/// Serializes on the wire as a plain snake_case string (`"activity_digest"`, `"comment"`, etc.).
+/// @since 261219
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum UnsubscribeScope {
+    Group(EmailPreferenceGroup),
+    Category(EmailCategory),
+}
+
+impl UnsubscribeScope {
+    pub const ACTIVITY_DIGEST: Self = Self::Group(EmailPreferenceGroup::ActivityDigest);
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Group(group) => group.as_str(),
+            Self::Category(category) => category.as_str(),
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        EmailPreferenceGroup::parse(raw)
+            .map(Self::Group)
+            .or_else(|| EmailCategory::parse(raw).map(Self::Category))
+    }
+
+    pub fn categories(self) -> Vec<EmailCategory> {
+        match self {
+            Self::Group(group) => group.categories(),
+            Self::Category(category) => vec![category],
+        }
+    }
+}
+
+impl Serialize for UnsubscribeScope {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for UnsubscribeScope {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        Self::parse(&raw)
+            .ok_or_else(|| serde::de::Error::custom(format!("unknown unsubscribe scope `{raw}`")))
+    }
+}
+
+/// How a preference mutation was initiated (`user_email_preferences.source`).
+/// @since 261219
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PreferenceSource {
+    InApp,
+    WebPage,
+    OneClickPost,
+    Admin,
+}
+
+impl PreferenceSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::InApp => "in_app",
+            Self::WebPage => "web_page",
+            Self::OneClickPost => "one_click_post",
+            Self::Admin => "admin",
+        }
+    }
+}
+
+/// Single category entry in HTTP API responses.
+/// Uses string keys (`category`, `group`) so adding future categories stays backwards-compatible
+/// for OpenAPI (`oasdiff`) and released clients.
+/// @since 261231
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct EmailPreferenceItem {
+    /// Stable category key (e.g. `comment`, `reply`, `mention`, `like`, `follow`, `campaign`).
+    pub category: String,
+    /// Optional umbrella group key (e.g. `activity_digest`).
+    pub group: Option<String>,
+    pub enabled: bool,
+}
+
+/// Resolved email subscription state returned by logged-in preference endpoints,
+/// ordered by [EmailCategory::iter].
+/// @since 261219
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct EmailPreferencesResp {
+    pub items: Vec<EmailPreferenceItem>,
+}
+
+/// Partial update payload accepted by logged-in preference update endpoints.
+/// Maps category key -> desired enabled boolean; omitted categories remain unchanged.
+/// @since 261219
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct UpdateEmailPreferencesReq {
+    pub updates: BTreeMap<String, bool>,
+}
+
+/// Resolved email subscription state for one user (each category defaults to
+/// [EmailCategory::default_enabled] when unconfigured).
+/// @since 261219
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmailPreferences {
+    values: BTreeMap<EmailCategory, bool>,
+}
+
+impl Default for EmailPreferences {
+    fn default() -> Self {
+        let values = EmailCategory::iter()
+            .map(|c| (c, c.default_enabled()))
+            .collect();
+        Self { values }
+    }
+}
+
+impl EmailPreferences {
+    pub fn get(&self, category: EmailCategory) -> bool {
+        self.values
+            .get(&category)
+            .copied()
+            .unwrap_or_else(|| category.default_enabled())
+    }
+
+    pub fn set(&mut self, category: EmailCategory, enabled: bool) {
+        self.values.insert(category, enabled);
+    }
+
+    pub fn items(&self) -> Vec<EmailPreferenceItem> {
+        EmailCategory::iter()
+            .map(|category| EmailPreferenceItem {
+                category: category.as_str().to_string(),
+                group: category.group().map(|g| g.as_str().to_string()),
+                enabled: self.get(category),
+            })
+            .collect()
+    }
+
+    pub fn to_resp(&self) -> EmailPreferencesResp {
+        EmailPreferencesResp {
+            items: self.items(),
+        }
+    }
+}
+
+/// Validated partial update patch mapping known [EmailCategory] keys to desired enabled states.
+/// @since 261219
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EmailPreferencesPatch {
+    updates: BTreeMap<EmailCategory, bool>,
+}
+
+impl EmailPreferencesPatch {
+    pub fn set(&mut self, category: EmailCategory, enabled: bool) {
+        self.updates.insert(category, enabled);
+    }
+
+    /// Parses raw wire category keys into a typed patch, rejecting unknown keys loudly.
+    /// @since 261231
+    pub fn try_from_raw(raw: &BTreeMap<String, bool>) -> Result<Self, String> {
+        let mut patch = Self::default();
+        for (key, &enabled) in raw {
+            let Some(category) = EmailCategory::parse(key) else {
+                return Err(key.clone());
+            };
+            patch.set(category, enabled);
+        }
+        Ok(patch)
+    }
+
+    pub fn entries(&self) -> impl Iterator<Item = (EmailCategory, bool)> + '_ {
+        self.updates.iter().map(|(&cat, &enabled)| (cat, enabled))
+    }
+}
+
+/// Reads the user's current email preferences, defaulting unset categories to `true`.
+/// @since 261219
+pub async fn get_preferences(pool: &PgPool, user_id: UserId) -> sqlx::Result<EmailPreferences> {
+    let rows = UserEmailPreferenceDao::list_by_user_id(pool, user_id).await?;
+    let mut prefs = EmailPreferences::default();
+    for row in rows {
+        if let Some(cat) = EmailCategory::parse(&row.category) {
+            prefs.set(cat, row.enabled);
+        }
+    }
+    Ok(prefs)
+}
+
+/// Applies a partial preference update inside one transaction and emits low-cardinality metrics
+/// for actual state transitions. Returns the updated preferences.
+/// @since 261219
+pub async fn update_preferences(
+    pool: &PgPool,
+    user_id: UserId,
+    patch: EmailPreferencesPatch,
+    source: PreferenceSource,
+    source_campaign_id: Option<i64>,
+) -> sqlx::Result<EmailPreferences> {
+    let now = Utc::now();
+    let mut tx = pool.begin().await?;
+    let existing_rows = UserEmailPreferenceDao::list_by_user_id(&mut *tx, user_id).await?;
+    let mut current = EmailPreferences::default();
+    for row in existing_rows {
+        if let Some(cat) = EmailCategory::parse(&row.category) {
+            current.set(cat, row.enabled);
+        }
+    }
+
+    let mut transitions: Vec<(EmailCategory, bool)> = Vec::new();
+    for (category, enabled) in patch.entries() {
+        let before = current.get(category);
+        UserEmailPreferenceDao::upsert(
+            &mut *tx,
+            &UserEmailPreference {
+                user_id,
+                category: category.as_str().to_string(),
+                enabled,
+                source: source.as_str().to_string(),
+                source_campaign_id,
+                updated_at: now,
+            },
+        )
+        .await?;
+        current.set(category, enabled);
+        if before != enabled {
+            transitions.push((category, enabled));
+        }
+    }
+
+    tx.commit().await?;
+
+    for (category, enabled) in transitions {
+        if enabled {
+            counter!(
+                "email_resubscribe_total",
+                "category" => category.as_str(),
+                "method" => source.as_str()
+            )
+            .increment(1);
+        } else {
+            counter!(
+                "email_unsubscribe_total",
+                "category" => category.as_str(),
+                "method" => source.as_str()
+            )
+            .increment(1);
+        }
+    }
+
+    Ok(current)
+}
+
+/// Unsubscribes all categories covered by `scope` (`enabled = false`). Idempotent.
+/// @since 261219
+pub async fn unsubscribe_scope(
+    pool: &PgPool,
+    user_id: UserId,
+    scope: UnsubscribeScope,
+    source: PreferenceSource,
+    source_campaign_id: Option<i64>,
+) -> sqlx::Result<EmailPreferences> {
+    let mut patch = EmailPreferencesPatch::default();
+    for cat in scope.categories() {
+        patch.set(cat, false);
+    }
+    update_preferences(pool, user_id, patch, source, source_campaign_id).await
+}
+
+// ─── Address-Level Hard Bounce Suppression ───────────────────────────
+
+/// Canonical SHA-256 hex of `lower(btrim(email))` so suppression tables never store raw email PII.
+/// @since 261219
+pub fn email_address_sha256(email: &str) -> String {
+    let normalized = email.trim().to_ascii_lowercase();
+    hex::encode(Sha256::digest(normalized.as_bytes()))
+}
+
+/// First 16 hex chars (64 bits) of [email_address_sha256], embedded into unsubscribe tokens so
+/// changing an account's email immediately invalidates tokens sitting in the old mailbox without
+/// leaking raw email PII in URLs.
+/// @since 261231
+pub fn email_address_fingerprint(email: &str) -> String {
+    email_address_sha256(email)[..16].to_string()
+}
+
+pub async fn is_address_suppressed(pool: &PgPool, email: &str) -> sqlx::Result<bool> {
+    let hash = email_address_sha256(email);
+    EmailAddressSuppressionDao::exists_by_hash(pool, &hash).await
+}
+
+/// Clears a `hard_bounce` suppression record when a mandatory email later delivers successfully
+/// to the same address. Non-bounce suppressions (such as `spam_complaint`) are left untouched.
+/// @since 261231
+pub async fn clear_hard_bounce_suppression(pool: &PgPool, email: &str) -> sqlx::Result<bool> {
+    let hash = email_address_sha256(email);
+    EmailAddressSuppressionDao::delete_by_hash_and_reason(pool, &hash, REASON_HARD_BOUNCE).await
+}
+
+pub async fn record_address_suppression(
+    pool: &PgPool,
+    email: &str,
+    reason: &str,
+    last_smtp_code: Option<u16>,
+    last_error: Option<&str>,
+    now: DateTime<Utc>,
+) -> sqlx::Result<()> {
+    let hash = email_address_sha256(email);
+    EmailAddressSuppressionDao::upsert(
+        pool,
+        &EmailAddressSuppression {
+            email_sha256: hash,
+            reason: reason.to_string(),
+            last_smtp_code: last_smtp_code.map(i32::from),
+            last_error: last_error.map(|s| s.chars().take(500).collect()),
+            first_suppressed_at: now,
+            updated_at: now,
+        },
+    )
+    .await
+}
+
+// ─── Stateless HMAC-SHA256 Unsubscribe Token ─────────────────────────
+
+/// Compact signed payload inside `v1.<payload_b64url>.<hmac_b64url>`.
+/// Never contains raw email addresses or PII; binds to the recipient's current email via `efp`.
+/// @since 261219
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnsubscribeTokenClaims {
+    pub u: UserId,
+    pub c: UnsubscribeScope,
+    /// First 16 hex chars of `SHA-256(lower(btrim(recipient_email)))` at signing time.
+    /// @since 261231
+    pub efp: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cid: Option<i64>,
+    pub iat: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum UnsubscribeTokenError {
+    #[error("invalid or expired unsubscribe token")]
+    InvalidToken,
+}
+
+pub fn sign_unsubscribe_token(
+    secret: &[u8],
+    claims: &UnsubscribeTokenClaims,
+) -> anyhow::Result<String> {
+    let payload_json = serde_json::to_vec(claims)?;
+    let payload_b64 = base64url_encode(&payload_json);
+    let signing_input = format!("{TOKEN_VERSION_PREFIX}.{payload_b64}");
+    let sig = hmac_sha256(secret, signing_input.as_bytes())?;
+    let sig_b64 = base64url_encode(&sig);
+    Ok(format!("{signing_input}.{sig_b64}"))
+}
+
+pub fn verify_unsubscribe_token(
+    secret: &[u8],
+    token: &str,
+    now: DateTime<Utc>,
+) -> Result<UnsubscribeTokenClaims, UnsubscribeTokenError> {
+    let mut parts = token.trim().split('.');
+    let (Some(version), Some(payload_b64), Some(sig_b64), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return Err(UnsubscribeTokenError::InvalidToken);
+    };
+    if version != TOKEN_VERSION_PREFIX || payload_b64.is_empty() || sig_b64.is_empty() {
+        return Err(UnsubscribeTokenError::InvalidToken);
+    }
+
+    let provided_sig =
+        base64url_decode(sig_b64).ok_or(UnsubscribeTokenError::InvalidToken)?;
+    let signing_input = format!("{version}.{payload_b64}");
+    let expected_sig = hmac_sha256(secret, signing_input.as_bytes())
+        .map_err(|_| UnsubscribeTokenError::InvalidToken)?;
+
+    if provided_sig.len() != expected_sig.len() || !memcmp::eq(&provided_sig, &expected_sig) {
+        return Err(UnsubscribeTokenError::InvalidToken);
+    }
+
+    let payload_bytes =
+        base64url_decode(payload_b64).ok_or(UnsubscribeTokenError::InvalidToken)?;
+    let claims: UnsubscribeTokenClaims = serde_json::from_slice(&payload_bytes)
+        .map_err(|_| UnsubscribeTokenError::InvalidToken)?;
+
+    let now_ts = now.timestamp();
+    if claims.iat > now_ts + MAX_CLOCK_SKEW_SECS || now_ts - claims.iat > TOKEN_MAX_AGE_SECS {
+        return Err(UnsubscribeTokenError::InvalidToken);
+    }
+
+    Ok(claims)
+}
+
+/// Verifies the stateless HMAC token signature/expiry AND checks that the token's email
+/// fingerprint (`efp`) still matches the user's current account email in PostgreSQL.
+/// Rejects links sitting in an old mailbox once the user has changed their email address.
+/// @since 261231
+pub async fn verify_unsubscribe_token_for_user(
+    pool: &PgPool,
+    secret: &[u8],
+    token: &str,
+    now: DateTime<Utc>,
+) -> anyhow::Result<Result<UnsubscribeTokenClaims, UnsubscribeTokenError>> {
+    let Ok(claims) = verify_unsubscribe_token(secret, token, now) else {
+        return Ok(Err(UnsubscribeTokenError::InvalidToken));
+    };
+    let Some(user) = UserDao::get_by_id(pool, claims.u).await? else {
+        return Ok(Err(UnsubscribeTokenError::InvalidToken));
+    };
+    let expected_efp = email_address_fingerprint(&user.email);
+    if claims.efp.len() != expected_efp.len()
+        || !memcmp::eq(claims.efp.as_bytes(), expected_efp.as_bytes())
+    {
+        return Ok(Err(UnsubscribeTokenError::InvalidToken));
+    }
+    Ok(Ok(claims))
+}
+
+/// Pair of URLs attached to an outgoing non-mandatory email:
+/// - `one_click_api_url`: placed in `List-Unsubscribe` MIME header (`POST` by mail clients);
+/// - `web_page_url`: placed in the visible email footer (`GET` in browser).
+/// @since 261219
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignedUnsubscribeLinks {
+    pub token: String,
+    pub one_click_api_url: ValidatedUnsubscribeUrl,
+    pub web_page_url: String,
+}
+
+pub fn append_token_query(base_url: &str, token: &str) -> String {
+    let encoded = urlencoding::encode(token);
+    if base_url.contains('?') {
+        let sep = if base_url.ends_with('?') || base_url.ends_with('&') {
+            ""
+        } else {
+            "&"
+        };
+        format!("{base_url}{sep}token={encoded}")
+    } else {
+        format!("{base_url}?token={encoded}")
+    }
+}
+
+pub fn build_unsubscribe_links(
+    config: &Config,
+    user_id: UserId,
+    recipient_email: &str,
+    scope: UnsubscribeScope,
+    campaign_id: Option<i64>,
+    now: DateTime<Utc>,
+) -> anyhow::Result<SignedUnsubscribeLinks> {
+    let extras = delivery_extras_cfg(config)?;
+    let secret = resolve_unsubscribe_secret(config)?;
+    let token = sign_unsubscribe_token(
+        &secret,
+        &UnsubscribeTokenClaims {
+            u: user_id,
+            c: scope,
+            efp: email_address_fingerprint(recipient_email),
+            cid: campaign_id,
+            iat: now.timestamp(),
+        },
+    )?;
+    let one_click_raw = append_token_query(&extras.unsubscribe_api_url, &token);
+    let one_click_api_url = ValidatedUnsubscribeUrl::parse(&one_click_raw)?;
+    let web_page_url = append_token_query(&extras.unsubscribe_page_url, &token);
+    Ok(SignedUnsubscribeLinks {
+        token,
+        one_click_api_url,
+        web_page_url,
+    })
+}
+
+fn hmac_sha256(secret: &[u8], data: &[u8]) -> anyhow::Result<Vec<u8>> {
+    let pkey = PKey::hmac(secret)?;
+    let mut signer = Signer::new(MessageDigest::sha256(), &pkey)?;
+    signer.update(data)?;
+    Ok(signer.sign_to_vec()?)
+}
+
+fn base64url_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::with_capacity((input.len() * 4).div_ceil(3));
+    let mut chunks = input.chunks_exact(3);
+    for chunk in &mut chunks {
+        let n = ((chunk[0] as u32) << 16) | ((chunk[1] as u32) << 8) | (chunk[2] as u32);
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
+        out.push(TABLE[(n & 0x3f) as usize] as char);
+    }
+    match chunks.remainder() {
+        [b0] => {
+            let n = (*b0 as u32) << 16;
+            out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+            out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        }
+        [b0, b1] => {
+            let n = ((*b0 as u32) << 16) | ((*b1 as u32) << 8);
+            out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+            out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+            out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
+        }
+        _ => {}
+    }
+    out
+}
+
+fn base64url_val(b: u8) -> Option<u32> {
+    match b {
+        b'A'..=b'Z' => Some((b - b'A') as u32),
+        b'a'..=b'z' => Some((b - b'a' + 26) as u32),
+        b'0'..=b'9' => Some((b - b'0' + 52) as u32),
+        b'-' => Some(62),
+        b'_' => Some(63),
+        _ => None,
+    }
+}
+
+fn base64url_decode(input: &str) -> Option<Vec<u8>> {
+    let bytes = input.as_bytes();
+    if bytes.len() % 4 == 1 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(bytes.len() * 3 / 4);
+    let mut chunks = bytes.chunks_exact(4);
+    for chunk in &mut chunks {
+        let v0 = base64url_val(chunk[0])?;
+        let v1 = base64url_val(chunk[1])?;
+        let v2 = base64url_val(chunk[2])?;
+        let v3 = base64url_val(chunk[3])?;
+        let n = (v0 << 18) | (v1 << 12) | (v2 << 6) | v3;
+        out.push(((n >> 16) & 0xff) as u8);
+        out.push(((n >> 8) & 0xff) as u8);
+        out.push((n & 0xff) as u8);
+    }
+    match chunks.remainder() {
+        [c0, c1] => {
+            let v0 = base64url_val(*c0)?;
+            let v1 = base64url_val(*c1)?;
+            if (v1 & 0x0f) != 0 {
+                return None;
+            }
+            let n = (v0 << 18) | (v1 << 12);
+            out.push(((n >> 16) & 0xff) as u8);
+        }
+        [c0, c1, c2] => {
+            let v0 = base64url_val(*c0)?;
+            let v1 = base64url_val(*c1)?;
+            let v2 = base64url_val(*c2)?;
+            if (v2 & 0x03) != 0 {
+                return None;
+            }
+            let n = (v0 << 18) | (v1 << 12) | (v2 << 6);
+            out.push(((n >> 16) & 0xff) as u8);
+            out.push(((n >> 8) & 0xff) as u8);
+        }
+        [] => {}
+        _ => return None,
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Duration;
+
+    #[test]
+    fn base64url_roundtrips_all_padding_lengths_and_rejects_noncanonical_bits() {
+        for len in 0..=32 {
+            let data: Vec<u8> = (0..len).map(|i| (i * 37 + 11) as u8).collect();
+            let encoded = base64url_encode(&data);
+            assert!(!encoded.contains('=') && !encoded.contains('+') && !encoded.contains('/'));
+            assert_eq!(base64url_decode(&encoded).as_deref(), Some(data.as_slice()));
+        }
+        assert!(base64url_decode("a").is_none());
+        assert!(base64url_decode("ab==").is_none());
+    }
+
+    #[test]
+    fn token_signs_verifies_and_rejects_tampering_wrong_key_or_expiry() {
+        let secret = b"0123456789abcdef0123456789abcdef";
+        let now = Utc::now();
+        let claims = UnsubscribeTokenClaims {
+            u: UserId(100042),
+            c: UnsubscribeScope::ACTIVITY_DIGEST,
+            efp: email_address_fingerprint("alice@qq.com"),
+            cid: None,
+            iat: now.timestamp(),
+        };
+
+        let token = sign_unsubscribe_token(secret, &claims).unwrap();
+        assert!(token.starts_with("v1."));
+        let verified = verify_unsubscribe_token(secret, &token, now).unwrap();
+        assert_eq!(verified, claims);
+
+        // Wrong secret fails
+        assert_eq!(
+            verify_unsubscribe_token(b"different-secret-key-0123456789", &token, now),
+            Err(UnsubscribeTokenError::InvalidToken)
+        );
+
+        // Tampered payload fails
+        let mut tampered = token.clone();
+        tampered.replace_range(4..5, if &token[4..5] == "A" { "B" } else { "A" });
+        assert_eq!(
+            verify_unsubscribe_token(secret, &tampered, now),
+            Err(UnsubscribeTokenError::InvalidToken)
+        );
+
+        // Still valid at 364 days, expired after 366 days
+        assert!(verify_unsubscribe_token(secret, &token, now + Duration::days(364)).is_ok());
+        assert_eq!(
+            verify_unsubscribe_token(secret, &token, now + Duration::days(366)),
+            Err(UnsubscribeTokenError::InvalidToken)
+        );
+
+        // Far-future issued-at rejected
+        assert_eq!(
+            verify_unsubscribe_token(secret, &token, now - Duration::minutes(10)),
+            Err(UnsubscribeTokenError::InvalidToken)
+        );
+    }
+
+    #[test]
+    fn email_address_sha256_normalizes_case_and_whitespace() {
+        assert_eq!(
+            email_address_sha256("  Alice@QQ.COM \n"),
+            email_address_sha256("alice@qq.com")
+        );
+        let fp = email_address_fingerprint("  Alice@QQ.COM \n");
+        assert_eq!(fp.len(), 16);
+        assert_eq!(fp, email_address_fingerprint("alice@qq.com"));
+        assert_ne!(fp, email_address_fingerprint("bob@qq.com"));
+    }
+
+    #[test]
+    fn every_category_and_group_parses_back_without_name_collision() {
+        let categories: Vec<EmailCategory> = EmailCategory::iter().collect();
+        assert!(!categories.is_empty());
+        for cat in &categories {
+            assert_eq!(EmailCategory::parse(cat.as_str()), Some(*cat));
+            assert_eq!(
+                UnsubscribeScope::parse(cat.as_str()),
+                Some(UnsubscribeScope::Category(*cat))
+            );
+            assert!(
+                EmailPreferenceGroup::parse(cat.as_str()).is_none(),
+                "category `{}` must not collide with any preference group name",
+                cat.as_str()
+            );
+        }
+
+        for group in EmailPreferenceGroup::iter() {
+            assert_eq!(EmailPreferenceGroup::parse(group.as_str()), Some(group));
+            assert_eq!(
+                UnsubscribeScope::parse(group.as_str()),
+                Some(UnsubscribeScope::Group(group))
+            );
+            assert!(
+                EmailCategory::parse(group.as_str()).is_none(),
+                "group `{}` must not collide with any category name",
+                group.as_str()
+            );
+            assert!(
+                !group.categories().is_empty(),
+                "group `{}` must contain at least one category",
+                group.as_str()
+            );
+        }
+
+        // Scope wire roundtrip preserves compact snake_case strings
+        let scope_json = serde_json::to_string(&UnsubscribeScope::ACTIVITY_DIGEST).unwrap();
+        assert_eq!(scope_json, "\"activity_digest\"");
+        assert_eq!(
+            serde_json::from_str::<UnsubscribeScope>(&scope_json).unwrap(),
+            UnsubscribeScope::ACTIVITY_DIGEST
+        );
+    }
+}

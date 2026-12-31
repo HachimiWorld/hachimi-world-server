@@ -4,6 +4,29 @@ use sqlx::PgExecutor;
 use uuid::Uuid;
 
 macro_rules! query_email_outbox {
+    () => {
+        sqlx::query_as!(
+            EmailOutbox, r#"
+            SELECT
+                id,
+                to_address,
+                subject,
+                body,
+                kind,
+                priority,
+                html_body,
+                list_unsubscribe_url,
+                available_time,
+                attempt_count,
+                sent_time,
+                dead_time,
+                error_kind,
+                last_error,
+                create_time
+            FROM email_outbox
+            "#
+        )
+    };
     ($extra:literal $(, $arg:expr)* $(,)?) => {
         sqlx::query_as!(
             EmailOutbox, r#"
@@ -12,10 +35,15 @@ macro_rules! query_email_outbox {
                 to_address,
                 subject,
                 body,
+                kind,
+                priority,
+                html_body,
+                list_unsubscribe_url,
                 available_time,
                 attempt_count,
                 sent_time,
                 dead_time,
+                error_kind,
                 last_error,
                 create_time
             FROM email_outbox
@@ -35,12 +63,27 @@ pub struct EmailOutbox {
     pub subject: String,
     /// Plain text
     pub body: String,
+    /// Closed lane tag: `security` | `transactional` | `activity_digest` | `campaign`.
+    /// @since 261219
+    pub kind: String,
+    /// Smaller sends first (`0=security`, `10=transactional`, `20=activity_digest`, `30=campaign`).
+    /// @since 261219
+    pub priority: i16,
+    /// Optional pre-rendered HTML body; when `None`, wrapped with `general_notification_zh.html`.
+    /// @since 261219
+    pub html_body: Option<String>,
+    /// Validated HTTPS (or localhost test HTTP) one-click unsubscribe URL for RFC 8058 headers.
+    /// @since 261219
+    pub list_unsubscribe_url: Option<String>,
     /// Not sent before this.
     pub available_time: DateTime<Utc>,
     pub attempt_count: i32,
     pub sent_time: Option<DateTime<Utc>>,
     /// When it was given up.
     pub dead_time: Option<DateTime<Utc>>,
+    /// Structured terminal/retry failure class (`hard_bounce`, `policy_block`, `soft_bounce`, `suppressed`, `config_error`).
+    /// @since 261219
+    pub error_kind: Option<String>,
     pub last_error: Option<String>,
     pub create_time: DateTime<Utc>,
 }
@@ -54,21 +97,31 @@ impl EmailOutboxDao {
                 to_address,
                 subject,
                 body,
+                kind,
+                priority,
+                html_body,
+                list_unsubscribe_url,
                 available_time,
                 attempt_count,
                 sent_time,
                 dead_time,
+                error_kind,
                 last_error,
                 create_time
-            ) VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+            ) VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)",
             value.id,
             value.to_address,
             value.subject,
             value.body,
+            value.kind,
+            value.priority,
+            value.html_body,
+            value.list_unsubscribe_url,
             value.available_time,
             value.attempt_count,
             value.sent_time,
             value.dead_time,
+            value.error_kind,
             value.last_error,
             value.create_time
         ).execute(executor).await?;
@@ -81,7 +134,8 @@ impl EmailOutboxDao {
             .await
     }
 
-    /// Neither sent nor dead, with `available_time` at or before `time`. Earliest first.
+    /// Neither sent nor dead, with `available_time` at or before `time`.
+    /// Ordered by `priority` (smallest/highest priority first), then `available_time` and `id`.
     pub async fn list_pending_available_at<'e>(
         executor: impl PgExecutor<'e>,
         time: DateTime<Utc>,
@@ -89,10 +143,33 @@ impl EmailOutboxDao {
     ) -> sqlx::Result<Vec<EmailOutbox>> {
         query_email_outbox!(
             "WHERE sent_time IS NULL AND dead_time IS NULL AND available_time <= $1
-            ORDER BY available_time, id
+            ORDER BY priority ASC, available_time ASC, id ASC
             LIMIT $2",
             time, limit
         ).fetch_all(executor).await
+    }
+
+    /// Checks whether any higher-priority pending email (`priority < max_priority`) is currently due.
+    /// Used by the relay to preempt bulk/digest waves when a security or transactional email arrives.
+    /// @since 261219
+    pub async fn exists_higher_priority_pending_at<'e>(
+        executor: impl PgExecutor<'e>,
+        time: DateTime<Utc>,
+        max_priority: i16,
+    ) -> sqlx::Result<bool> {
+        sqlx::query!(
+            r#"SELECT EXISTS(
+                SELECT 1 FROM email_outbox
+                WHERE sent_time IS NULL AND dead_time IS NULL
+                  AND priority < $2
+                  AND available_time <= $1
+            ) AS "exists!""#,
+            time,
+            max_priority
+        )
+        .fetch_one(executor)
+        .await
+        .map(|x| x.exists)
     }
 
     pub async fn exists_pending_available_at<'e>(executor: impl PgExecutor<'e>, time: DateTime<Utc>) -> sqlx::Result<bool> {
@@ -105,7 +182,7 @@ impl EmailOutboxDao {
         ).fetch_one(executor).await.map(|x| x.exists)
     }
 
-    /// Writes the delivery fields: everything except the email itself.
+    /// Writes the delivery fields: everything except the email payload itself.
     pub async fn update_delivery<'e>(executor: impl PgExecutor<'e>, value: &EmailOutbox) -> sqlx::Result<()> {
         sqlx::query!(
             "UPDATE email_outbox SET
@@ -113,13 +190,15 @@ impl EmailOutboxDao {
                 attempt_count = $3,
                 sent_time = $4,
                 dead_time = $5,
-                last_error = $6
+                error_kind = $6,
+                last_error = $7
             WHERE id = $1",
             value.id,
             value.available_time,
             value.attempt_count,
             value.sent_time,
             value.dead_time,
+            value.error_kind,
             value.last_error
         ).execute(executor).await?;
         Ok(())
