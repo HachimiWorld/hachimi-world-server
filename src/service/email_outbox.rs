@@ -137,8 +137,8 @@ pub async fn enqueue_with_options(
         to_address: to.to_string(),
         subject: email.subject,
         body: email.body,
-        kind: options.kind.as_str().to_string(),
-        dispatch_rank: options.kind.dispatch_rank(),
+        kind: Some(options.kind.as_str().to_string()),
+        dispatch_rank: Some(options.kind.dispatch_rank()),
         html_body: options.html_body,
         list_unsubscribe_url: options.list_unsubscribe_url.map(|u| u.as_str().to_string()),
         available_time: options.available_time,
@@ -150,6 +150,22 @@ pub async fn enqueue_with_options(
         create_time: now,
     }).await?;
     Ok(id)
+}
+
+fn stored_kind(email: &EmailOutbox) -> EmailKind {
+    email
+        .kind
+        .as_deref()
+        .map(EmailKind::from_stored)
+        .unwrap_or(EmailKind::Transactional)
+}
+
+fn stored_kind_label(email: &EmailOutbox) -> &'static str {
+    email
+        .kind
+        .as_deref()
+        .map(EmailKind::sanitize_label)
+        .unwrap_or_else(|| EmailKind::Transactional.as_str())
 }
 
 /// Lets the relay send newly committed emails now instead of at the next poll.
@@ -247,7 +263,7 @@ pub async fn relay_with_pacing(
                 return Ok(attempted);
             }
 
-            let kind = EmailKind::from_stored(&email.kind);
+            let kind = stored_kind(&email);
             let is_optional_bulk = kind.is_bulk();
             if is_optional_bulk {
                 // Mid-batch preemption: if a security or transactional email became due while
@@ -325,7 +341,7 @@ async fn send(
     let transport_cache = transport_cache.clone();
     let to = email.to_address.clone();
     let payload = OutboxMailPayload {
-        kind: EmailKind::from_stored(&email.kind),
+        kind: stored_kind(email),
         subject: email.subject.clone(),
         plain_body: email.body.clone(),
         html_body: email.html_body.clone(),
@@ -344,7 +360,7 @@ async fn send(
 
 async fn record_suppressed_skip(pool: &PgPool, mut email: EmailOutbox) -> sqlx::Result<()> {
     let now = Utc::now();
-    let kind_label = EmailKind::sanitize_label(&email.kind);
+    let kind_label = stored_kind_label(&email);
     let provider_bucket = classify_email_provider(&email.to_address);
     email.dead_time = Some(now);
     email.error_kind = Some("suppressed".to_string());
@@ -367,8 +383,8 @@ async fn record_attempt(
     elapsed_secs: f64,
 ) -> sqlx::Result<()> {
     let now = Utc::now();
-    let kind = EmailKind::from_stored(&email.kind);
-    let kind_label = EmailKind::sanitize_label(&email.kind);
+    let kind = stored_kind(&email);
+    let kind_label = stored_kind_label(&email);
     let provider_bucket = classify_email_provider(&email.to_address);
     email.attempt_count += 1;
 

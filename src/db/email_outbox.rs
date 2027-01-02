@@ -83,11 +83,13 @@ pub struct EmailOutbox {
     /// Plain text
     pub body: String,
     /// Closed lane tag: `security` | `transactional` | `activity_digest` | `campaign`.
+    /// Nullable during Step 1 expand migration (`None` = legacy `transactional` row).
     /// @since 261219
-    pub kind: String,
+    pub kind: Option<String>,
     /// Derived queue sort rank (smaller rank dispatches earlier).
+    /// Nullable during Step 1 expand migration (`None` = legacy `transactional` row).
     /// @since 261219
-    pub dispatch_rank: DispatchRank,
+    pub dispatch_rank: Option<DispatchRank>,
     /// Optional pre-rendered HTML body; when `None`, wrapped with `general_notification_zh.html`.
     /// @since 261219
     pub html_body: Option<String>,
@@ -133,7 +135,7 @@ impl EmailOutboxDao {
             value.subject,
             value.body,
             value.kind,
-            value.dispatch_rank.as_i16(),
+            value.dispatch_rank.map(DispatchRank::as_i16),
             value.html_body,
             value.list_unsubscribe_url,
             value.available_time,
@@ -154,7 +156,8 @@ impl EmailOutboxDao {
     }
 
     /// Neither sent nor dead, with `available_time` at or before `time`.
-    /// Ordered by `dispatch_rank ASC`, then `available_time ASC` and `id ASC`.
+    /// Ordered by `dispatch_rank ASC NULLS FIRST` (so legacy/rolling-deploy NULL rows are never
+    /// starved behind bulk lanes), then `available_time ASC` and `id ASC`.
     pub async fn list_pending_available_at<'e>(
         executor: impl PgExecutor<'e>,
         time: DateTime<Utc>,
@@ -162,14 +165,15 @@ impl EmailOutboxDao {
     ) -> sqlx::Result<Vec<EmailOutbox>> {
         query_email_outbox!(
             "WHERE sent_time IS NULL AND dead_time IS NULL AND available_time <= $1
-            ORDER BY dispatch_rank ASC, available_time ASC, id ASC
+            ORDER BY dispatch_rank ASC NULLS FIRST, available_time ASC, id ASC
             LIMIT $2",
             time, limit
         ).fetch_all(executor).await
     }
 
-    /// Checks whether any pending email ranked ahead of `before_rank` (`dispatch_rank < before_rank`)
-    /// is currently due. Used by the relay to preempt bulk/digest waves when a mandatory email arrives.
+    /// Checks whether any pending email ranked ahead of `before_rank` (`dispatch_rank IS NULL`
+    /// from legacy/old replicas or `dispatch_rank < before_rank`) is currently due.
+    /// Used by the relay to preempt bulk/digest waves when a mandatory email arrives.
     /// @since 261219
     pub async fn exists_pending_before_rank_at<'e>(
         executor: impl PgExecutor<'e>,
@@ -180,7 +184,7 @@ impl EmailOutboxDao {
             r#"SELECT EXISTS(
                 SELECT 1 FROM email_outbox
                 WHERE sent_time IS NULL AND dead_time IS NULL
-                  AND dispatch_rank < $2
+                  AND (dispatch_rank IS NULL OR dispatch_rank < $2)
                   AND available_time <= $1
             ) AS "exists!""#,
             time,

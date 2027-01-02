@@ -44,15 +44,18 @@ CREATE TABLE email_address_suppressions
     updated_at          TIMESTAMPTZ NOT NULL
 );
 
--- Incremental upgrade to email_outbox for multi-lane dispatch ordering, optional HTML body,
--- validated RFC 8058 List-Unsubscribe URL, and structured bounce classification.
+-- Step 1 (expand) of incremental upgrade to email_outbox for multi-lane dispatch ordering,
+-- optional HTML body, validated RFC 8058 List-Unsubscribe URL, and structured bounce classification.
+-- `kind` and `dispatch_rank` start nullable with no DB-level DEFAULT so old replicas during rolling
+-- deploys keep inserting cleanly without baking business defaults into DDL. Step 2 (contract, after
+-- all replicas write both columns) backfills remaining NULL rows and tightens them to SET NOT NULL.
 ALTER TABLE email_outbox
-    ADD COLUMN kind                 TEXT     NOT NULL DEFAULT 'transactional',
-    ADD COLUMN dispatch_rank        SMALLINT NOT NULL DEFAULT 10,
+    ADD COLUMN kind                 TEXT,
+    ADD COLUMN dispatch_rank        SMALLINT,
     ADD COLUMN html_body            TEXT,
     ADD COLUMN list_unsubscribe_url TEXT,
     ADD COLUMN error_kind           TEXT;
 
 CREATE INDEX idx_email_outbox_pending_rank
-    ON email_outbox (dispatch_rank ASC, available_time ASC, id ASC)
+    ON email_outbox (dispatch_rank ASC NULLS FIRST, available_time ASC, id ASC)
     WHERE sent_time IS NULL AND dead_time IS NULL;
