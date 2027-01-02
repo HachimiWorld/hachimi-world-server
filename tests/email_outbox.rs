@@ -412,7 +412,7 @@ async fn test_bulk_soft_bounce_gives_up_after_three_attempts() {
         assert!(row.dead_time.is_none());
         assert_eq!(row.error_kind.as_deref(), Some("soft_bounce"));
 
-        // Jump to attempt 3 (final attempt for priority >= 20)
+        // Jump to attempt 3 (final attempt for bulk/digest lanes)
         row.attempt_count = 2;
         row.available_time = Utc::now() - Duration::seconds(1);
         EmailOutboxDao::update_delivery(&env.pool, &row).await.unwrap();
@@ -446,7 +446,7 @@ async fn test_config_error_dead_letters_without_suppressing_and_bulk_pacing_appl
                 subject: "Digest".into(),
                 body: "Body".into(),
                 kind: email_outbox::EmailKind::ActivityDigest.as_str().into(),
-                priority: email_outbox::PRIORITY_ACTIVITY_DIGEST,
+                dispatch_rank: email_outbox::EmailKind::ActivityDigest.dispatch_rank(),
                 html_body: None,
                 list_unsubscribe_url: Some("http://evil.example.com/unsub".into()),
                 available_time: now,

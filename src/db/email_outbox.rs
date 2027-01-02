@@ -3,6 +3,25 @@ use serde::{Deserialize, Serialize};
 use sqlx::PgExecutor;
 use uuid::Uuid;
 
+/// Queue ordering rank stored in `email_outbox.dispatch_rank` (smaller rank dispatches earlier).
+/// Intentionally does not implement `Ord` so service code expresses lane semantics via
+/// [crate::service::mailer::EmailKind] rather than comparing raw integers.
+/// @since 261219
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
+#[serde(transparent)]
+#[sqlx(transparent)]
+pub struct DispatchRank(i16);
+
+impl DispatchRank {
+    pub const fn new(rank: i16) -> Self {
+        Self(rank)
+    }
+
+    pub const fn as_i16(self) -> i16 {
+        self.0
+    }
+}
+
 macro_rules! query_email_outbox {
     () => {
         sqlx::query_as!(
@@ -13,7 +32,7 @@ macro_rules! query_email_outbox {
                 subject,
                 body,
                 kind,
-                priority,
+                dispatch_rank AS "dispatch_rank: DispatchRank",
                 html_body,
                 list_unsubscribe_url,
                 available_time,
@@ -36,7 +55,7 @@ macro_rules! query_email_outbox {
                 subject,
                 body,
                 kind,
-                priority,
+                dispatch_rank AS "dispatch_rank: DispatchRank",
                 html_body,
                 list_unsubscribe_url,
                 available_time,
@@ -66,9 +85,9 @@ pub struct EmailOutbox {
     /// Closed lane tag: `security` | `transactional` | `activity_digest` | `campaign`.
     /// @since 261219
     pub kind: String,
-    /// Smaller sends first (`0=security`, `10=transactional`, `20=activity_digest`, `30=campaign`).
+    /// Derived queue sort rank (smaller rank dispatches earlier).
     /// @since 261219
-    pub priority: i16,
+    pub dispatch_rank: DispatchRank,
     /// Optional pre-rendered HTML body; when `None`, wrapped with `general_notification_zh.html`.
     /// @since 261219
     pub html_body: Option<String>,
@@ -98,7 +117,7 @@ impl EmailOutboxDao {
                 subject,
                 body,
                 kind,
-                priority,
+                dispatch_rank,
                 html_body,
                 list_unsubscribe_url,
                 available_time,
@@ -114,7 +133,7 @@ impl EmailOutboxDao {
             value.subject,
             value.body,
             value.kind,
-            value.priority,
+            value.dispatch_rank.as_i16(),
             value.html_body,
             value.list_unsubscribe_url,
             value.available_time,
@@ -135,7 +154,7 @@ impl EmailOutboxDao {
     }
 
     /// Neither sent nor dead, with `available_time` at or before `time`.
-    /// Ordered by `priority` (smallest/highest priority first), then `available_time` and `id`.
+    /// Ordered by `dispatch_rank ASC`, then `available_time ASC` and `id ASC`.
     pub async fn list_pending_available_at<'e>(
         executor: impl PgExecutor<'e>,
         time: DateTime<Utc>,
@@ -143,29 +162,29 @@ impl EmailOutboxDao {
     ) -> sqlx::Result<Vec<EmailOutbox>> {
         query_email_outbox!(
             "WHERE sent_time IS NULL AND dead_time IS NULL AND available_time <= $1
-            ORDER BY priority ASC, available_time ASC, id ASC
+            ORDER BY dispatch_rank ASC, available_time ASC, id ASC
             LIMIT $2",
             time, limit
         ).fetch_all(executor).await
     }
 
-    /// Checks whether any higher-priority pending email (`priority < max_priority`) is currently due.
-    /// Used by the relay to preempt bulk/digest waves when a security or transactional email arrives.
+    /// Checks whether any pending email ranked ahead of `before_rank` (`dispatch_rank < before_rank`)
+    /// is currently due. Used by the relay to preempt bulk/digest waves when a mandatory email arrives.
     /// @since 261219
-    pub async fn exists_higher_priority_pending_at<'e>(
+    pub async fn exists_pending_before_rank_at<'e>(
         executor: impl PgExecutor<'e>,
         time: DateTime<Utc>,
-        max_priority: i16,
+        before_rank: DispatchRank,
     ) -> sqlx::Result<bool> {
         sqlx::query!(
             r#"SELECT EXISTS(
                 SELECT 1 FROM email_outbox
                 WHERE sent_time IS NULL AND dead_time IS NULL
-                  AND priority < $2
+                  AND dispatch_rank < $2
                   AND available_time <= $1
             ) AS "exists!""#,
             time,
-            max_priority
+            before_rank.as_i16()
         )
         .fetch_one(executor)
         .await

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            SELECT\n                id,\n                to_address,\n                subject,\n                body,\n                kind,\n                priority,\n                html_body,\n                list_unsubscribe_url,\n                available_time,\n                attempt_count,\n                sent_time,\n                dead_time,\n                error_kind,\n                last_error,\n                create_time\n            FROM email_outbox\n            WHERE id = $1",
+  "query": "\n            SELECT\n                id,\n                to_address,\n                subject,\n                body,\n                kind,\n                dispatch_rank AS \"dispatch_rank: DispatchRank\",\n                html_body,\n                list_unsubscribe_url,\n                available_time,\n                attempt_count,\n                sent_time,\n                dead_time,\n                error_kind,\n                last_error,\n                create_time\n            FROM email_outbox\n            WHERE id = $1",
   "describe": {
     "columns": [
       {
@@ -60,12 +60,12 @@
       },
       {
         "ordinal": 5,
-        "name": "priority",
+        "name": "dispatch_rank: DispatchRank",
         "type_info": "Int2",
         "origin": {
           "Table": {
             "table": "email_outbox",
-            "name": "priority"
+            "name": "dispatch_rank"
           }
         }
       },
@@ -192,5 +192,5 @@
       false
     ]
   },
-  "hash": "d86d48f08473f2671fa3731229138d77e0c2eee55ccb7436b121b6ae62e90983"
+  "hash": "fba6aaf9115ca52e5f1021a92baead3862df9db40958a45537ded79c1f21ed81"
 }

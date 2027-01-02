@@ -57,7 +57,7 @@ pub struct EmailDeliveryExtrasCfg {
     /// Static web management page opened when a user visits the footer link or `GET /email/unsubscribe`.
     #[serde(default = "default_unsubscribe_page_url")]
     pub unsubscribe_page_url: String,
-    /// Minimum delay in milliseconds between consecutive bulk/digest (`priority >= 20`) sends in one relay run.
+    /// Minimum delay in milliseconds between consecutive bulk/digest SMTP sends in one relay run.
     #[serde(default = "default_bulk_min_interval_ms")]
     pub bulk_min_interval_ms: u64,
 }

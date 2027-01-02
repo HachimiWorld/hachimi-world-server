@@ -44,15 +44,15 @@ CREATE TABLE email_address_suppressions
     updated_at          TIMESTAMPTZ NOT NULL
 );
 
--- Incremental upgrade to email_outbox for multi-lane priority scheduling, optional HTML body,
+-- Incremental upgrade to email_outbox for multi-lane dispatch ordering, optional HTML body,
 -- validated RFC 8058 List-Unsubscribe URL, and structured bounce classification.
 ALTER TABLE email_outbox
     ADD COLUMN kind                 TEXT     NOT NULL DEFAULT 'transactional',
-    ADD COLUMN priority             SMALLINT NOT NULL DEFAULT 10,
+    ADD COLUMN dispatch_rank        SMALLINT NOT NULL DEFAULT 10,
     ADD COLUMN html_body            TEXT,
     ADD COLUMN list_unsubscribe_url TEXT,
     ADD COLUMN error_kind           TEXT;
 
-CREATE INDEX idx_email_outbox_pending_priority
-    ON email_outbox (priority ASC, available_time ASC, id ASC)
+CREATE INDEX idx_email_outbox_pending_rank
+    ON email_outbox (dispatch_rank ASC, available_time ASC, id ASC)
     WHERE sent_time IS NULL AND dead_time IS NULL;

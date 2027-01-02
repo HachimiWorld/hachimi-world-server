@@ -1,3 +1,4 @@
+use crate::db::email_outbox::DispatchRank;
 use crate::service::approval_celebration;
 use anyhow::{anyhow, bail};
 use lettre::message::header::{ContentTransferEncoding, ContentType, Header, HeaderName, HeaderValue};
@@ -14,31 +15,25 @@ use url::Url;
 pub const METRIC_AUTH_EMAIL_SEND_DURATION: &str = "auth_email_send_duration_seconds";
 pub const AUTH_EMAIL_DURATION_BUCKETS: &[f64] = &[0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0];
 
-/// Priority lanes (smaller value = higher priority in `ORDER BY priority ASC`).
-pub const PRIORITY_SECURITY: i16 = 0;
-pub const PRIORITY_TRANSACTIONAL: i16 = 10;
-pub const PRIORITY_ACTIVITY_DIGEST: i16 = 20;
-pub const PRIORITY_CAMPAIGN: i16 = 30;
-
 const DEFAULT_SMTP_TIMEOUT_SECS: u64 = 10;
 
 const EMAIL_TEMPLATE: &str = include_str!("templates/code_mail_template_zh.html");
 const EMAIL_PLAIN_TEMPLATE: &str = include_str!("templates/code_mail_template_zh.txt");
 const EMAIL_NOTIFICATION_TEMPLATE: &str = include_str!("templates/general_notification_zh.html");
 
-/// Closed classification of outgoing emails, determining queue priority, sender identity
+/// Closed classification of outgoing emails, determining queue dispatch rank, sender identity
 /// (`From` / `Reply-To`), retry policy, and low-cardinality metric labels.
 /// @since 261219
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EmailKind {
-    /// Verification codes, account security alerts, and undo links. Highest priority (`0`).
+    /// Verification codes, account security alerts, and undo links.
     Security,
-    /// Core workflow outcomes (e.g. song review results). Priority `10`.
+    /// Core workflow outcomes (e.g. song review results).
     Transactional,
-    /// Batched or priority community interaction reminders (#1771). Priority `20`.
+    /// Batched or priority community interaction reminders (#1771).
     ActivityDigest,
-    /// Dormant user recall and community highlight emails (#1569). Priority `30`.
+    /// Dormant user recall and community highlight emails (#1569).
     Campaign,
 }
 
@@ -59,13 +54,26 @@ impl EmailKind {
         }
     }
 
-    pub fn priority(self) -> i16 {
+    pub const fn dispatch_rank(self) -> DispatchRank {
         match self {
-            Self::Security => PRIORITY_SECURITY,
-            Self::Transactional => PRIORITY_TRANSACTIONAL,
-            Self::ActivityDigest => PRIORITY_ACTIVITY_DIGEST,
-            Self::Campaign => PRIORITY_CAMPAIGN,
+            Self::Security => DispatchRank::new(0),
+            Self::Transactional => DispatchRank::new(10),
+            Self::ActivityDigest => DispatchRank::new(20),
+            Self::Campaign => DispatchRank::new(30),
         }
+    }
+
+    /// Mandatory account-security and core transactional notices that never carry
+    /// `List-Unsubscribe`, never yield to bulk pacing, retry with full attempts, and self-heal
+    /// stale hard-bounce suppressions on successful delivery.
+    pub const fn is_mandatory(self) -> bool {
+        matches!(self, Self::Security | Self::Transactional)
+    }
+
+    /// Optional digest/campaign bulk lanes subject to pacing, OTP yield, bounce suppression,
+    /// and mid-batch preemption by mandatory emails.
+    pub const fn is_bulk(self) -> bool {
+        !self.is_mandatory()
     }
 
     pub fn default_from_name(self) -> &'static str {
@@ -77,8 +85,8 @@ impl EmailKind {
 
     /// Mandatory security and core transactional notices must never carry `List-Unsubscribe`,
     /// preventing users from accidentally muting verification codes or submission verdicts.
-    pub fn allows_list_unsubscribe(self) -> bool {
-        matches!(self, Self::ActivityDigest | Self::Campaign)
+    pub const fn allows_list_unsubscribe(self) -> bool {
+        self.is_bulk()
     }
 
     pub fn from_stored(raw: &str) -> Self {
@@ -969,7 +977,14 @@ mod tests {
             DeliveryErrorKind::ConfigError
         );
 
-        // Stored label fallback & error Display formatting
+        // Stored label fallback, dispatch ranks, lane semantics & error Display formatting
+        assert!(EmailKind::Security.dispatch_rank().as_i16() < EmailKind::Transactional.dispatch_rank().as_i16());
+        assert!(EmailKind::Transactional.dispatch_rank().as_i16() < EmailKind::ActivityDigest.dispatch_rank().as_i16());
+        assert!(EmailKind::ActivityDigest.dispatch_rank().as_i16() < EmailKind::Campaign.dispatch_rank().as_i16());
+        assert!(EmailKind::Security.is_mandatory() && !EmailKind::Security.is_bulk());
+        assert!(EmailKind::Transactional.is_mandatory() && !EmailKind::Transactional.is_bulk());
+        assert!(EmailKind::ActivityDigest.is_bulk() && !EmailKind::ActivityDigest.is_mandatory());
+        assert!(EmailKind::Campaign.is_bulk() && !EmailKind::Campaign.is_mandatory());
         assert_eq!(EmailKind::from_stored("unknown_future_kind"), EmailKind::Transactional);
         assert_eq!(EmailKind::sanitize_label("unknown_future_kind"), "other");
         let fmt_err = SmtpDeliveryError {

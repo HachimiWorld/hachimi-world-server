@@ -14,10 +14,7 @@ use crate::service::mailer::{
     self, classify_email_provider, DeliveryErrorKind, EmailConfig, NotificationEmail,
     OutboxMailPayload, SmtpDeliveryError, SmtpTransportCache, ValidatedUnsubscribeUrl,
 };
-pub use crate::service::mailer::{
-    EmailKind, PRIORITY_ACTIVITY_DIGEST, PRIORITY_CAMPAIGN, PRIORITY_SECURITY,
-    PRIORITY_TRANSACTIONAL,
-};
+pub use crate::service::mailer::EmailKind;
 use crate::util::redlock::RedLock;
 use crate::web::state::AppState;
 use chrono::{DateTime, Duration, Utc};
@@ -85,7 +82,7 @@ impl EnqueueOptions {
     }
 }
 
-/// Adds a transactional email (`priority = 10`) to the outbox. It is sent after `tx` commits, and
+/// Adds a transactional email to the outbox. It is sent after `tx` commits, and
 /// never if it rolls back. Call [wake_relay] after committing to send it right away.
 pub async fn enqueue(tx: &mut Transaction<'_, Postgres>, to: &str, email: NotificationEmail) -> sqlx::Result<Uuid> {
     enqueue_at(tx, to, email, Utc::now()).await
@@ -102,7 +99,7 @@ pub async fn enqueue_at(
     enqueue_with_options(tx, to, email, EnqueueOptions::transactional_at(available_time)).await
 }
 
-/// Enqueues a high-priority account security email (`priority = 0`) that always preempts
+/// Enqueues a high-priority account security email that always preempts
 /// transactional, digest, and campaign queues.
 /// @since 261219
 pub async fn enqueue_security(
@@ -141,7 +138,7 @@ pub async fn enqueue_with_options(
         subject: email.subject,
         body: email.body,
         kind: options.kind.as_str().to_string(),
-        priority: options.kind.priority(),
+        dispatch_rank: options.kind.dispatch_rank(),
         html_body: options.html_body,
         list_unsubscribe_url: options.list_unsubscribe_url.map(|u| u.as_str().to_string()),
         available_time: options.available_time,
@@ -217,7 +214,7 @@ pub async fn relay(pool: &PgPool, red_lock: &RedLock, email_cfg: &EmailConfig) -
     relay_with_pacing(pool, red_lock, email_cfg, bulk_interval).await
 }
 
-/// [relay] with an explicit minimum interval between bulk/digest (`priority >= 20`) SMTP sends.
+/// [relay] with an explicit minimum interval between bulk/digest SMTP sends.
 /// @since 261219
 pub async fn relay_with_pacing(
     pool: &PgPool,
@@ -250,14 +247,15 @@ pub async fn relay_with_pacing(
                 return Ok(attempted);
             }
 
-            let is_optional_bulk = email.priority >= PRIORITY_ACTIVITY_DIGEST;
+            let kind = EmailKind::from_stored(&email.kind);
+            let is_optional_bulk = kind.is_bulk();
             if is_optional_bulk {
                 // Mid-batch preemption: if a security or transactional email became due while
-                // draining bulk/digest items, re-query so the high-priority email sends first.
-                if EmailOutboxDao::exists_higher_priority_pending_at(
+                // draining bulk/digest items, re-query so the mandatory email sends first.
+                if EmailOutboxDao::exists_pending_before_rank_at(
                     pool,
                     Utc::now(),
-                    PRIORITY_ACTIVITY_DIGEST,
+                    EmailKind::ActivityDigest.dispatch_rank(),
                 )
                 .await?
                 {
@@ -369,6 +367,7 @@ async fn record_attempt(
     elapsed_secs: f64,
 ) -> sqlx::Result<()> {
     let now = Utc::now();
+    let kind = EmailKind::from_stored(&email.kind);
     let kind_label = EmailKind::sanitize_label(&email.kind);
     let provider_bucket = classify_email_provider(&email.to_address);
     email.attempt_count += 1;
@@ -380,7 +379,7 @@ async fn record_attempt(
             email.last_error = None;
             // Self-heal stale hard-bounce suppressions when a mandatory security/transactional
             // email later delivers successfully to the same recipient address.
-            if email.priority < PRIORITY_ACTIVITY_DIGEST {
+            if kind.is_mandatory() {
                 match email_preferences::clear_hard_bounce_suppression(pool, &email.to_address).await {
                     Ok(true) => info!(
                         id = %email.id,
@@ -436,7 +435,7 @@ async fn record_attempt(
                     email.dead_time = Some(now);
                 }
                 DeliveryErrorKind::SoftBounce => {
-                    let max_attempts = if email.priority >= PRIORITY_ACTIVITY_DIGEST {
+                    let max_attempts = if kind.is_bulk() {
                         MAX_BULK_ATTEMPTS
                     } else {
                         MAX_ATTEMPTS

@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO email_outbox(\n                id,\n                to_address,\n                subject,\n                body,\n                kind,\n                dispatch_rank,\n                html_body,\n                list_unsubscribe_url,\n                available_time,\n                attempt_count,\n                sent_time,\n                dead_time,\n                error_kind,\n                last_error,\n                create_time\n            ) VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Int2",
+        "Text",
+        "Text",
+        "Timestamptz",
+        "Int4",
+        "Timestamptz",
+        "Timestamptz",
+        "Text",
+        "Text",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "47f0345d14126ef0db4e25a4194c48ca6b05683d1da390d8240bf68e2cf855db"
+}
