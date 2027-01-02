@@ -40,8 +40,8 @@ pub fn router() -> ApiRouter<AppState> {
         .api_route("/followers", get_with(get_followers, since_experimental("260626")))
         .api_route("/follow", post_with(follow, since_experimental("260626")))
         .api_route("/unfollow", post_with(unfollow, since_experimental("260626")))
-        .api_route("/email_preferences", get_with(get_email_preferences, since("261219")))
-        .api_route("/update_email_preferences", post_with(update_email_preferences, since("261219")))
+        .api_route("/email_preferences", get_with(get_email_preferences, since("270102")))
+        .api_route("/update_email_preferences", post_with(update_email_preferences, since("270102")))
 }
 
 async fn greet() -> WebResult<&'static str> {

@@ -6,7 +6,7 @@ use uuid::Uuid;
 /// Queue ordering rank stored in `email_outbox.dispatch_rank` (smaller rank dispatches earlier).
 /// Intentionally does not implement `Ord` so service code expresses lane semantics via
 /// [crate::service::mailer::EmailKind] rather than comparing raw integers.
-/// @since 261219
+/// @since 270102
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
 #[serde(transparent)]
 #[sqlx(transparent)]
@@ -84,17 +84,17 @@ pub struct EmailOutbox {
     pub body: String,
     /// Closed lane tag: `security` | `transactional` | `activity_digest` | `campaign`.
     /// Nullable during Step 1 expand migration (`None` = legacy `transactional` row).
-    /// @since 261219
+    /// @since 270102
     pub kind: Option<String>,
     /// Derived queue sort rank (smaller rank dispatches earlier).
     /// Nullable during Step 1 expand migration (`None` = legacy `transactional` row).
-    /// @since 261219
+    /// @since 270102
     pub dispatch_rank: Option<DispatchRank>,
     /// Optional pre-rendered HTML body; when `None`, wrapped with `general_notification_zh.html`.
-    /// @since 261219
+    /// @since 270102
     pub html_body: Option<String>,
     /// Validated HTTPS (or localhost test HTTP) one-click unsubscribe URL for RFC 8058 headers.
-    /// @since 261219
+    /// @since 270102
     pub list_unsubscribe_url: Option<String>,
     /// Not sent before this.
     pub available_time: DateTime<Utc>,
@@ -103,7 +103,7 @@ pub struct EmailOutbox {
     /// When it was given up.
     pub dead_time: Option<DateTime<Utc>>,
     /// Structured terminal/retry failure class (`hard_bounce`, `policy_block`, `soft_bounce`, `suppressed`, `config_error`).
-    /// @since 261219
+    /// @since 270102
     pub error_kind: Option<String>,
     pub last_error: Option<String>,
     pub create_time: DateTime<Utc>,
@@ -174,7 +174,7 @@ impl EmailOutboxDao {
     /// Checks whether any pending email ranked ahead of `before_rank` (`dispatch_rank IS NULL`
     /// from legacy/old replicas or `dispatch_rank < before_rank`) is currently due.
     /// Used by the relay to preempt bulk/digest waves when a mandatory email arrives.
-    /// @since 261219
+    /// @since 270102
     pub async fn exists_pending_before_rank_at<'e>(
         executor: impl PgExecutor<'e>,
         time: DateTime<Utc>,

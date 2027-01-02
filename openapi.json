@@ -1174,7 +1174,7 @@
         "tags": [
           "email"
         ],
-        "description": "@since 261219",
+        "description": "@since 270102",
         "parameters": [
           {
             "in": "query",
@@ -1242,9 +1242,9 @@
         "tags": [
           "email"
         ],
-        "description": "@since 261219",
+        "description": "@since 270102",
         "requestBody": {
-          "description": "@since 261219",
+          "description": "@since 270102",
           "content": {
             "application/json": {
               "schema": {
@@ -2342,7 +2342,7 @@
         "tags": [
           "user"
         ],
-        "description": "@since 261219",
+        "description": "@since 270102",
         "responses": {
           "200": {
             "description": "",
@@ -2399,9 +2399,9 @@
         "tags": [
           "user"
         ],
-        "description": "@since 261219",
+        "description": "@since 270102",
         "requestBody": {
-          "description": "Partial update payload accepted by logged-in preference update endpoints.\n Omitted categories remain unchanged.\n @since 261219",
+          "description": "Partial update payload accepted by logged-in preference update endpoints.\n Omitted categories remain unchanged.\n @since 270102",
           "content": {
             "application/json": {
               "schema": {
@@ -14666,7 +14666,7 @@
         ]
       },
       "EmailPreferenceItem": {
-        "description": "Single category entry in HTTP API responses.\n Uses string keys (`category`, `group`) so adding future categories stays backwards-compatible\n for OpenAPI (`oasdiff`) and released clients.\n @since 261231",
+        "description": "Single category entry in HTTP API responses.\n Uses string keys (`category`, `group`) so adding future categories stays backwards-compatible\n for OpenAPI (`oasdiff`) and released clients.\n @since 270102",
         "type": "object",
         "properties": {
           "category": {
@@ -14690,7 +14690,7 @@
         ]
       },
       "EmailPreferenceItemInput": {
-        "description": "Single category update entry in HTTP update requests (symmetric with [EmailPreferenceItem]).\n Each entry is dispatched to its category's [EmailPreferenceAdapter::parse_update].\n @since 261231",
+        "description": "Single category update entry in HTTP update requests (symmetric with [EmailPreferenceItem]).\n Each entry is dispatched to its category's [EmailPreferenceAdapter::parse_update].\n @since 270102",
         "type": "object",
         "properties": {
           "category": {
@@ -14707,7 +14707,7 @@
         ]
       },
       "EmailPreferencesResp": {
-        "description": "Resolved email subscription state returned by logged-in preference endpoints,\n ordered by [EmailCategory::iter].\n @since 261219",
+        "description": "Resolved email subscription state returned by logged-in preference endpoints,\n ordered by [EmailCategory::iter].\n @since 270102",
         "type": "object",
         "properties": {
           "items": {
@@ -20543,7 +20543,7 @@
         ]
       },
       "TokenEmailPreferencesResp": {
-        "description": "@since 261219",
+        "description": "@since 270102",
         "type": "object",
         "properties": {
           "items": {
@@ -20583,7 +20583,7 @@
         ]
       },
       "TokenQueryReq": {
-        "description": "@since 261219",
+        "description": "@since 270102",
         "type": "object",
         "properties": {
           "token": {
@@ -20872,7 +20872,7 @@
         ]
       },
       "UpdateEmailPreferencesReq": {
-        "description": "Partial update payload accepted by logged-in preference update endpoints.\n Omitted categories remain unchanged.\n @since 261219",
+        "description": "Partial update payload accepted by logged-in preference update endpoints.\n Omitted categories remain unchanged.\n @since 270102",
         "type": "object",
         "properties": {
           "items": {
@@ -20937,7 +20937,7 @@
         ]
       },
       "UpdateTokenEmailPreferencesReq": {
-        "description": "@since 261219",
+        "description": "@since 270102",
         "type": "object",
         "properties": {
           "items": {

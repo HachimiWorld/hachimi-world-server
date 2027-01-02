@@ -53,7 +53,7 @@ const DEAD_RETENTION_DAYS: i64 = 90;
 static RELAY_WAKE: Notify = Notify::const_new();
 
 /// Extended options when enqueueing an email into the transactional outbox.
-/// @since 261219
+/// @since 270102
 #[derive(Debug, Clone)]
 pub struct EnqueueOptions {
     pub kind: EmailKind,
@@ -101,7 +101,7 @@ pub async fn enqueue_at(
 
 /// Enqueues a high-priority account security email that always preempts
 /// transactional, digest, and campaign queues.
-/// @since 261219
+/// @since 270102
 pub async fn enqueue_security(
     tx: &mut Transaction<'_, Postgres>,
     to: &str,
@@ -111,7 +111,7 @@ pub async fn enqueue_security(
 }
 
 /// [enqueue_security], but not sent before `available_time`.
-/// @since 261219
+/// @since 270102
 pub async fn enqueue_security_at(
     tx: &mut Transaction<'_, Postgres>,
     to: &str,
@@ -123,7 +123,7 @@ pub async fn enqueue_security_at(
 
 /// Enqueues an email with explicit priority lane, optional HTML body, and validated RFC 8058
 /// `List-Unsubscribe` URL.
-/// @since 261219
+/// @since 270102
 pub async fn enqueue_with_options(
     tx: &mut Transaction<'_, Postgres>,
     to: &str,
@@ -231,7 +231,7 @@ pub async fn relay(pool: &PgPool, red_lock: &RedLock, email_cfg: &EmailConfig) -
 }
 
 /// [relay] with an explicit minimum interval between bulk/digest SMTP sends.
-/// @since 261219
+/// @since 270102
 pub async fn relay_with_pacing(
     pool: &PgPool,
     red_lock: &RedLock,

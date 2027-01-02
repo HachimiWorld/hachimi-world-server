@@ -44,7 +44,7 @@ pub const REASON_DISPOSABLE_BLOCKED: &str = "disposable_blocked";
 static SECRET_FALLBACK_WARN: Once = Once::new();
 
 /// Optional fields under `email:` in `config.yaml` for unsubscribe signing, URLs, and outbox pacing.
-/// @since 261219
+/// @since 270102
 #[derive(Debug, Clone, Deserialize)]
 pub struct EmailDeliveryExtrasCfg {
     /// Dedicated HMAC secret (>= 32 random bytes recommended) so rotating `server.jwt_secret`
@@ -123,7 +123,7 @@ pub fn resolve_unsubscribe_secret(config: &Config) -> anyhow::Result<Vec<u8>> {
 
 /// Logical umbrella group of email preference categories (used for master switches and
 /// one-click unsubscribe scopes on mixed emails, such as `activity_digest`).
-/// @since 261231
+/// @since 270102
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, EnumIter, EnumString, IntoStaticStr,
 )]
@@ -157,7 +157,7 @@ impl EmailPreferenceGroup {
 /// and API rendering. Adding a new category requires only adding an adapter and a variant on
 /// [EmailCategory]; [EmailCategory::iter], [EmailCategory::parse], group membership, [UnsubscribeScope],
 /// and HTTP endpoints discover it automatically.
-/// @since 261231
+/// @since 270102
 #[enum_dispatch]
 pub trait EmailPreferenceAdapter {
     /// Stable wire and storage key (e.g. `comment`, `reply`, `campaign`).
@@ -264,7 +264,7 @@ impl EmailPreferenceAdapter for CampaignPref {
 ///
 /// Each variant carries its [EmailPreferenceAdapter] forwarded via `#[enum_dispatch]`, and
 /// [EnumIter] lists every registered category in canonical API display order.
-/// @since 261219
+/// @since 270102
 #[enum_dispatch(EmailPreferenceAdapter)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, EnumIter)]
 pub enum EmailCategory {
@@ -291,7 +291,7 @@ impl EmailCategory {
 /// Either an umbrella [EmailPreferenceGroup] (e.g. `activity_digest`, covering every category in
 /// that group without touching unrelated categories like `campaign`) or a single [EmailCategory].
 /// Serializes on the wire as a plain snake_case string (`"activity_digest"`, `"comment"`, etc.).
-/// @since 261219
+/// @since 270102
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum UnsubscribeScope {
     Group(EmailPreferenceGroup),
@@ -356,7 +356,7 @@ impl PreferenceUpdateVia {
 /// Single category entry in HTTP API responses.
 /// Uses string keys (`category`, `group`) so adding future categories stays backwards-compatible
 /// for OpenAPI (`oasdiff`) and released clients.
-/// @since 261231
+/// @since 270102
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct EmailPreferenceItem {
     /// Stable category key (e.g. `comment`, `reply`, `mention`, `like`, `follow`, `campaign`).
@@ -368,7 +368,7 @@ pub struct EmailPreferenceItem {
 
 /// Resolved email subscription state returned by logged-in preference endpoints,
 /// ordered by [EmailCategory::iter].
-/// @since 261219
+/// @since 270102
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct EmailPreferencesResp {
     pub items: Vec<EmailPreferenceItem>,
@@ -376,7 +376,7 @@ pub struct EmailPreferencesResp {
 
 /// Single category update entry in HTTP update requests (symmetric with [EmailPreferenceItem]).
 /// Each entry is dispatched to its category's [EmailPreferenceAdapter::parse_update].
-/// @since 261231
+/// @since 270102
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct EmailPreferenceItemInput {
     /// Stable category key (e.g. `comment`, `reply`, `mention`, `like`, `follow`, `campaign`).
@@ -386,14 +386,14 @@ pub struct EmailPreferenceItemInput {
 
 /// Partial update payload accepted by logged-in preference update endpoints.
 /// Omitted categories remain unchanged.
-/// @since 261219
+/// @since 270102
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct UpdateEmailPreferencesReq {
     pub items: Vec<EmailPreferenceItemInput>,
 }
 
 /// Validation failure returned when parsing incoming [EmailPreferenceItemInput] entries.
-/// @since 261231
+/// @since 270102
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PreferenceUpdateError {
     #[error("Unknown email preference category: {0}")]
@@ -404,7 +404,7 @@ pub enum PreferenceUpdateError {
 
 /// Resolved email subscription state for one user (each category defaults to
 /// [EmailPreferenceAdapter::default_enabled] when unconfigured).
-/// @since 261219
+/// @since 270102
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EmailPreferences {
     values: BTreeMap<EmailCategory, bool>,
@@ -445,7 +445,7 @@ impl EmailPreferences {
 }
 
 /// Validated partial update patch mapping known [EmailCategory] keys to desired enabled states.
-/// @since 261219
+/// @since 270102
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EmailPreferencesPatch {
     updates: BTreeMap<EmailCategory, bool>,
@@ -458,7 +458,7 @@ impl EmailPreferencesPatch {
 
     /// Dispatches each wire update entry to its category's [EmailPreferenceAdapter::parse_update],
     /// rejecting unknown category keys loudly.
-    /// @since 261231
+    /// @since 270102
     pub fn try_from_items(items: &[EmailPreferenceItemInput]) -> Result<Self, PreferenceUpdateError> {
         let mut patch = Self::default();
         for item in items {
@@ -477,7 +477,7 @@ impl EmailPreferencesPatch {
 }
 
 /// Reads the user's current email preferences, defaulting unset categories to `true`.
-/// @since 261219
+/// @since 270102
 pub async fn get_preferences(pool: &PgPool, user_id: UserId) -> sqlx::Result<EmailPreferences> {
     let rows = UserEmailPreferenceDao::list_by_user_id(pool, user_id).await?;
     let mut prefs = EmailPreferences::default();
@@ -492,7 +492,7 @@ pub async fn get_preferences(pool: &PgPool, user_id: UserId) -> sqlx::Result<Ema
 /// Applies a partial preference update inside one transaction, atomically appending one
 /// `email_preference_events` row per actual state transition (carrying any opaque `attribution`
 /// envelope verbatim), and emits low-cardinality metrics. Returns the updated preferences.
-/// @since 261219
+/// @since 270102
 pub async fn update_preferences(
     pool: &PgPool,
     user_id: UserId,
@@ -586,7 +586,7 @@ pub async fn list_preference_events_by_attribution(
 }
 
 /// Unsubscribes all categories covered by `scope` (`enabled = false`). Idempotent.
-/// @since 261219
+/// @since 270102
 pub async fn unsubscribe_scope(
     pool: &PgPool,
     user_id: UserId,
@@ -604,7 +604,7 @@ pub async fn unsubscribe_scope(
 // ─── Address-Level Hard Bounce Suppression ───────────────────────────
 
 /// Canonical SHA-256 hex of `lower(btrim(email))` so suppression tables never store raw email PII.
-/// @since 261219
+/// @since 270102
 pub fn email_address_sha256(email: &str) -> String {
     let normalized = email.trim().to_ascii_lowercase();
     hex::encode(Sha256::digest(normalized.as_bytes()))
@@ -613,7 +613,7 @@ pub fn email_address_sha256(email: &str) -> String {
 /// First 16 hex chars (64 bits) of [email_address_sha256], embedded into unsubscribe tokens so
 /// changing an account's email immediately invalidates tokens sitting in the old mailbox without
 /// leaking raw email PII in URLs.
-/// @since 261231
+/// @since 270102
 pub fn email_address_fingerprint(email: &str) -> String {
     email_address_sha256(email)[..16].to_string()
 }
@@ -625,7 +625,7 @@ pub async fn is_address_suppressed(pool: &PgPool, email: &str) -> sqlx::Result<b
 
 /// Clears a `hard_bounce` suppression record when a mandatory email later delivers successfully
 /// to the same address. Non-bounce suppressions (such as `spam_complaint`) are left untouched.
-/// @since 261231
+/// @since 270102
 pub async fn clear_hard_bounce_suppression(pool: &PgPool, email: &str) -> sqlx::Result<bool> {
     let hash = email_address_sha256(email);
     EmailAddressSuppressionDao::delete_by_hash_and_reason(pool, &hash, REASON_HARD_BOUNCE).await
@@ -660,13 +660,13 @@ pub async fn record_address_suppression(
 /// Never contains raw email addresses or PII; binds to the recipient's current email via `efp`.
 /// `attr` is an optional opaque attribution envelope supplied by the caller and echoed into
 /// `email_preference_events.attribution` when the link triggers a preference change.
-/// @since 261219
+/// @since 270102
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnsubscribeTokenClaims {
     pub u: UserId,
     pub c: UnsubscribeScope,
     /// First 16 hex chars of `SHA-256(lower(btrim(recipient_email)))` at signing time.
-    /// @since 261231
+    /// @since 270102
     pub efp: String,
     /// Optional opaque attribution envelope (<= [MAX_ATTRIBUTION_LEN] bytes, no control chars).
     /// @since 270102
@@ -749,7 +749,7 @@ pub fn verify_unsubscribe_token(
 /// Verifies the stateless HMAC token signature/expiry AND checks that the token's email
 /// fingerprint (`efp`) still matches the user's current account email in PostgreSQL.
 /// Rejects links sitting in an old mailbox once the user has changed their email address.
-/// @since 261231
+/// @since 270102
 pub async fn verify_unsubscribe_token_for_user(
     pool: &PgPool,
     secret: &[u8],
@@ -774,7 +774,7 @@ pub async fn verify_unsubscribe_token_for_user(
 /// Pair of URLs attached to an outgoing non-mandatory email:
 /// - `one_click_api_url`: placed in `List-Unsubscribe` MIME header (`POST` by mail clients);
 /// - `web_page_url`: placed in the visible email footer (`GET` in browser).
-/// @since 261219
+/// @since 270102
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignedUnsubscribeLinks {
     pub token: String,

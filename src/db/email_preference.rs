@@ -67,7 +67,7 @@ macro_rules! query_email_preference_events {
 
 /// Source-of-truth current per-category email preference state for a user.
 /// Categories without a row default to their adapter's `default_enabled()`.
-/// @since 261219
+/// @since 270102
 #[derive(sqlx::FromRow, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UserEmailPreference {
     pub user_id: UserId,
@@ -92,7 +92,7 @@ pub struct EmailPreferenceEvent {
 }
 
 /// Source-of-truth suppression record keyed by `SHA-256(lower(btrim(email)))`.
-/// @since 261219
+/// @since 270102
 #[derive(sqlx::FromRow, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EmailAddressSuppression {
     pub email_sha256: String,

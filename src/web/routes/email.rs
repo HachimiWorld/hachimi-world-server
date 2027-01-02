@@ -28,17 +28,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tracing::error;
 
-/// @since 261219
+/// @since 270102
 pub fn router() -> ApiRouter<AppState> {
     ApiRouter::new()
         .route("/unsubscribe", get(unsubscribe_redirect).post(one_click_unsubscribe))
         .api_route(
             "/preferences_by_token",
-            get_with(get_preferences_by_token, since("261219")),
+            get_with(get_preferences_by_token, since("270102")),
         )
         .api_route(
             "/update_preferences_by_token",
-            post_with(update_preferences_by_token, since("261219")),
+            post_with(update_preferences_by_token, since("270102")),
         )
 }
 
@@ -47,13 +47,13 @@ struct OptionalTokenQuery {
     token: Option<String>,
 }
 
-/// @since 261219
+/// @since 270102
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct TokenQueryReq {
     pub token: String,
 }
 
-/// @since 261219
+/// @since 270102
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct TokenEmailPreferencesResp {
     /// Target scope key of the email link (e.g. `activity_digest`, `comment`, `campaign`).
@@ -61,7 +61,7 @@ pub struct TokenEmailPreferencesResp {
     pub items: Vec<EmailPreferenceItem>,
 }
 
-/// @since 261219
+/// @since 270102
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct UpdateTokenEmailPreferencesReq {
     pub token: String,

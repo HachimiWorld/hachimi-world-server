@@ -24,7 +24,7 @@ const EMAIL_NOTIFICATION_TEMPLATE: &str = include_str!("templates/general_notifi
 
 /// Closed classification of outgoing emails, determining queue dispatch rank, sender identity
 /// (`From` / `Reply-To`), retry policy, and low-cardinality metric labels.
-/// @since 261219
+/// @since 270102
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, EnumIter, EnumString,
     IntoStaticStr,
@@ -92,7 +92,7 @@ impl EmailKind {
 }
 
 /// Per-lane sender identity override under `email.lanes.<kind>`.
-/// @since 261221
+/// @since 270102
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EmailLaneCfg {
     /// Sender address (`From:` & envelope `MAIL FROM`). Defaults to `email.no_reply_email` when omitted.
@@ -108,7 +108,7 @@ pub struct EmailLaneCfg {
 }
 
 /// Optional per-lane overrides under `email.lanes`.
-/// @since 261221
+/// @since 270102
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EmailLanesCfg {
     #[serde(default)]
@@ -141,13 +141,13 @@ pub struct EmailConfig {
     pub password: String,
     pub no_reply_email: String,
     /// Optional per-lane sender identity (`from_email`, `from_name`, `reply_to`) overrides.
-    /// @since 261221
+    /// @since 270102
     #[serde(default)]
     pub lanes: EmailLanesCfg,
 }
 
 /// Validated sender identity resolved for a single [EmailKind].
-/// @since 261221
+/// @since 270102
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedSenderProfile {
     pub kind: EmailKind,
@@ -160,7 +160,7 @@ pub struct ResolvedSenderProfile {
 
 impl EmailConfig {
     /// Resolves and validates the sender identity for `kind`.
-    /// @since 261221
+    /// @since 270102
     pub fn resolve_lane(&self, kind: EmailKind) -> Result<ResolvedSenderProfile, SmtpDeliveryError> {
         let lane = self.lanes.get(kind);
 
@@ -213,7 +213,7 @@ impl EmailConfig {
     }
 
     /// Validates all four lanes eagerly (called at server startup).
-    /// @since 261221
+    /// @since 270102
     pub fn validate(&self) -> anyhow::Result<()> {
         for kind in EmailKind::iter() {
             self.resolve_lane(kind)
@@ -225,7 +225,7 @@ impl EmailConfig {
 
 /// Reuses a single built [SmtpTransport] across emails in one relay run so pooled TLS connections
 /// are reused instead of re-handshaking on every message.
-/// @since 261221
+/// @since 270102
 #[derive(Clone, Default)]
 pub struct SmtpTransportCache {
     inner: Arc<Mutex<Option<SmtpTransport>>>,
@@ -278,7 +278,7 @@ impl Drop for ActiveAuthSendGuard {
 
 /// Returns `true` while a direct verification-code email is actively transmitting, so lower-priority
 /// outbox bulk/digest lanes using the default shared MTA can yield immediately.
-/// @since 261219
+/// @since 270102
 pub fn is_auth_send_active() -> bool {
     ACTIVE_AUTH_SENDS.load(Ordering::Acquire) > 0
 }
@@ -309,7 +309,7 @@ pub fn classify_email_provider(email: &str) -> &'static str {
 
 /// Validated HTTPS (or local test HTTP) URL safe to place inside RFC 8058 `List-Unsubscribe: <...>`.
 /// Rejects CR/LF, angle brackets, whitespace, credentials, and non-HTTPS external schemes at construction.
-/// @since 261219
+/// @since 270102
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidatedUnsubscribeUrl(String);
 
@@ -396,7 +396,7 @@ impl Header for ListUnsubscribePostHeader {
 
 /// Classification of SMTP delivery failures so permanent 5xx user-unknown bounces stop immediately
 /// without damaging shared MTA IP reputation.
-/// @since 261219
+/// @since 270102
 #[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr)]
 #[strum(serialize_all = "snake_case")]
 pub enum DeliveryErrorKind {
@@ -439,7 +439,7 @@ impl StdError for SmtpDeliveryError {}
 /// RFC 3463 `5.1.*` mailbox-invalid signals are present. Transient `552` quota errors retry as
 /// [DeliveryErrorKind::SoftBounce], and unrecognized `550`/`554`/`5xx` rejections fail as
 /// [DeliveryErrorKind::PolicyBlock] (no retry, no permanent address suppression).
-/// @since 261219
+/// @since 270102
 pub fn classify_smtp_failure(smtp_code: Option<u16>, message: &str) -> DeliveryErrorKind {
     let lower = message.to_ascii_lowercase();
     let looks_like_policy = lower.contains("5.7.")
@@ -619,7 +619,7 @@ pub struct NotificationEmail {
 }
 
 /// Full outbox email payload supporting lane routing, custom HTML, and RFC 8058 one-click unsubscribe headers.
-/// @since 261219
+/// @since 270102
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutboxMailPayload {
     pub kind: EmailKind,
@@ -631,13 +631,13 @@ pub struct OutboxMailPayload {
 
 /// Renders the default notification HTML card with properly escaped `<title>`, `<br>` body,
 /// dark-mode-safe `alt="基米天堂"` logo badge, and dynamic footer based on `reply_to`.
-/// @since 261219
+/// @since 270102
 pub fn render_general_notification_html(subject: &str, plain_body: &str) -> String {
     render_general_notification_html_with_reply_to(subject, plain_body, None)
 }
 
 /// [render_general_notification_html] with an optional `Reply-To` contact hint in the card footer.
-/// @since 261221
+/// @since 270102
 pub fn render_general_notification_html_with_reply_to(
     subject: &str,
     plain_body: &str,
@@ -663,7 +663,7 @@ pub fn render_general_notification_html_with_reply_to(
 /// Builds the MIME message for an outbox email using a resolved lane profile, attaching `Reply-To`
 /// and RFC 8058 `List-Unsubscribe` / `List-Unsubscribe-Post` headers when applicable.
 /// Rejects `List-Unsubscribe` on `security` and `transactional` lanes at construction time.
-/// @since 261221
+/// @since 270102
 pub fn build_outbox_message_for_profile(
     profile: &ResolvedSenderProfile,
     to: &str,
@@ -733,7 +733,7 @@ pub fn build_outbox_message_for_profile(
 
 /// Sends an outbox payload synchronously using the lane's resolved identity & cached [SmtpTransport].
 /// Call off the async runtime via `spawn_blocking`.
-/// @since 261221
+/// @since 270102
 pub fn send_outbox_with_cache_blocking(
     cfg: &EmailConfig,
     cache: &SmtpTransportCache,
