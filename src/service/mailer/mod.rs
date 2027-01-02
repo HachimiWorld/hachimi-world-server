@@ -10,6 +10,7 @@ use std::error::Error as StdError;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use strum::{EnumIter, EnumString, IntoEnumIterator, IntoStaticStr};
 use url::Url;
 
 pub const METRIC_AUTH_EMAIL_SEND_DURATION: &str = "auth_email_send_duration_seconds";
@@ -24,8 +25,12 @@ const EMAIL_NOTIFICATION_TEMPLATE: &str = include_str!("templates/general_notifi
 /// Closed classification of outgoing emails, determining queue dispatch rank, sender identity
 /// (`From` / `Reply-To`), retry policy, and low-cardinality metric labels.
 /// @since 261219
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, EnumIter, EnumString,
+    IntoStaticStr,
+)]
 #[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
 pub enum EmailKind {
     /// Verification codes, account security alerts, and undo links.
     Security,
@@ -38,20 +43,8 @@ pub enum EmailKind {
 }
 
 impl EmailKind {
-    pub const ALL: [Self; 4] = [
-        Self::Security,
-        Self::Transactional,
-        Self::ActivityDigest,
-        Self::Campaign,
-    ];
-
     pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Security => "security",
-            Self::Transactional => "transactional",
-            Self::ActivityDigest => "activity_digest",
-            Self::Campaign => "campaign",
-        }
+        self.into()
     }
 
     pub const fn dispatch_rank(self) -> DispatchRank {
@@ -90,23 +83,11 @@ impl EmailKind {
     }
 
     pub fn from_stored(raw: &str) -> Self {
-        match raw {
-            "security" => Self::Security,
-            "transactional" => Self::Transactional,
-            "activity_digest" => Self::ActivityDigest,
-            "campaign" => Self::Campaign,
-            _ => Self::Transactional,
-        }
+        raw.parse().unwrap_or(Self::Transactional)
     }
 
     pub fn sanitize_label(raw: &str) -> &'static str {
-        match raw {
-            "security" => "security",
-            "transactional" => "transactional",
-            "activity_digest" => "activity_digest",
-            "campaign" => "campaign",
-            _ => "other",
-        }
+        raw.parse::<Self>().map(Self::as_str).unwrap_or("other")
     }
 }
 
@@ -234,7 +215,7 @@ impl EmailConfig {
     /// Validates all four lanes eagerly (called at server startup).
     /// @since 261221
     pub fn validate(&self) -> anyhow::Result<()> {
-        for kind in EmailKind::ALL {
+        for kind in EmailKind::iter() {
             self.resolve_lane(kind)
                 .map_err(|e| anyhow!("invalid email configuration: {}", e.message))?;
         }
@@ -416,7 +397,8 @@ impl Header for ListUnsubscribePostHeader {
 /// Classification of SMTP delivery failures so permanent 5xx user-unknown bounces stop immediately
 /// without damaging shared MTA IP reputation.
 /// @since 261219
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr)]
+#[strum(serialize_all = "snake_case")]
 pub enum DeliveryErrorKind {
     /// Permanent recipient failure (e.g. `550 User unknown`). 0 retries + record address suppression.
     HardBounce,
@@ -431,12 +413,7 @@ pub enum DeliveryErrorKind {
 
 impl DeliveryErrorKind {
     pub fn as_str(self) -> &'static str {
-        match self {
-            Self::HardBounce => "hard_bounce",
-            Self::PolicyBlock => "policy_block",
-            Self::SoftBounce => "soft_bounce",
-            Self::ConfigError => "config_error",
-        }
+        self.into()
     }
 }
 
