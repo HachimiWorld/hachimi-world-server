@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO email_address_suppressions (\n                email_sha256,\n                reason,\n                last_smtp_code,\n                last_error,\n                first_suppressed_at,\n                updated_at\n            ) VALUES ($1, $2, $3, $4, $5, $6)\n            ON CONFLICT (email_sha256) DO UPDATE SET\n                reason = EXCLUDED.reason,\n                last_smtp_code = EXCLUDED.last_smtp_code,\n                last_error = EXCLUDED.last_error,\n                updated_at = EXCLUDED.updated_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Int4",
+        "Text",
+        "Timestamptz",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f562537f7e37d7b9b094a46fde1d16e53a03c2460b078ef5457ad3bc48ed6b79"
+}

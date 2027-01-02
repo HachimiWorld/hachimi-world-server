@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE email_outbox SET\n                available_time = $2,\n                attempt_count = $3,\n                sent_time = $4,\n                dead_time = $5,\n                error_kind = $6,\n                last_error = $7\n            WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Timestamptz",
+        "Int4",
+        "Timestamptz",
+        "Timestamptz",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f0104d96f85650b8e57fa13fb2e3c8bcd8d2e28b40a24e422324a76da4265184"
+}

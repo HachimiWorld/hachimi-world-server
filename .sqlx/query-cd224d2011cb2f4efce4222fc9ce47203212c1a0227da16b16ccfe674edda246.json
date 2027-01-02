@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO user_email_preferences (\n                user_id,\n                category,\n                enabled,\n                updated_at\n            ) VALUES ($1, $2, $3, $4)\n            ON CONFLICT (user_id, category) DO UPDATE SET\n                enabled = EXCLUDED.enabled,\n                updated_at = EXCLUDED.updated_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Bool",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "cd224d2011cb2f4efce4222fc9ce47203212c1a0227da16b16ccfe674edda246"
+}

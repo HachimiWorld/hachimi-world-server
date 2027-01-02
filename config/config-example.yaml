@@ -24,6 +24,29 @@ email:
   username: noreply@example.com
   password: 12345678
   no_reply_email: noreply@example.com
+  # Optional: dedicated HMAC secret (>= 32 random bytes) for stateless RFC 8058 unsubscribe tokens,
+  # public unsubscribe endpoints, and minimum spacing between bulk/digest outbox sends.
+  # unsubscribe_hmac_secret: "change-me-to-a-32-byte-random-secret"
+  # unsubscribe_api_url: "https://api.hachimi.world/email/unsubscribe"
+  # unsubscribe_page_url: "https://hachimi.world/account/unsubscribe/"
+  # bulk_min_interval_ms: 1500
+  # Optional: per-lane sender identity (From / Display Name / Reply-To).
+  # lanes:
+  #   security:
+  #     from_email: noreply@hachimi.world
+  #     from_name: "基米天堂"
+  #   transactional:
+  #     from_email: notifications@hachimi.world
+  #     from_name: "基米天堂"
+  #     reply_to: support@hachimi.world
+  #   activity_digest:
+  #     from_email: notifications@hachimi.world
+  #     from_name: "基米天堂通知"
+  #     reply_to: support@hachimi.world
+  #   campaign:
+  #     from_email: notifications@hachimi.world
+  #     from_name: "基米天堂"
+  #     reply_to: support@hachimi.world
 s3:
   bucket_name: bucket-name
   endpoint_url: https://endpoint.example.com

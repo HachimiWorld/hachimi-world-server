@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM email_address_suppressions WHERE email_sha256 = $1 AND reason = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b8982cb17d03bc4ff2a7416468102c05c7e89fd020476673912d5024f9ffeb70"
+}

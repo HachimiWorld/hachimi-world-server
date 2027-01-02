@@ -10,6 +10,7 @@
 
 pub mod user;
 pub mod auth;
+pub mod email;
 pub mod email_change;
 pub mod song;
 pub mod playlist;
@@ -92,6 +93,7 @@ fn module(name: &str, router: ApiRouter<AppState>) -> ApiRouter<AppState> {
 fn api_router() -> ApiRouter<AppState> {
     ApiRouter::new()
         .nest("/auth", module("auth", auth::router()))
+        .nest("/email", module("email", email::router()))
         .nest("/user", module("user", user::router()))
         .nest("/song", module("song", song::router()))
         .nest("/play_history", module("play_history", play_history::router()))

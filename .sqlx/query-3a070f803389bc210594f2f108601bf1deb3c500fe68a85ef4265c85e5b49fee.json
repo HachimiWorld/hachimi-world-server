@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            SELECT\n                id,\n                to_address,\n                subject,\n                body,\n                available_time,\n                attempt_count,\n                sent_time,\n                dead_time,\n                last_error,\n                create_time\n            FROM email_outbox\n            WHERE sent_time IS NULL AND dead_time IS NULL AND available_time <= $1\n            ORDER BY available_time, id\n            LIMIT $2",
+  "query": "\n            SELECT\n                id,\n                to_address,\n                subject,\n                body,\n                kind,\n                dispatch_rank AS \"dispatch_rank: DispatchRank\",\n                html_body,\n                list_unsubscribe_url,\n                available_time,\n                attempt_count,\n                sent_time,\n                dead_time,\n                error_kind,\n                last_error,\n                create_time\n            FROM email_outbox\n            WHERE sent_time IS NULL AND dead_time IS NULL AND available_time <= $1\n            ORDER BY dispatch_rank ASC NULLS FIRST, available_time ASC, id ASC\n            LIMIT $2",
   "describe": {
     "columns": [
       {
@@ -49,6 +49,50 @@
       },
       {
         "ordinal": 4,
+        "name": "kind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "email_outbox",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "dispatch_rank: DispatchRank",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "email_outbox",
+            "name": "dispatch_rank"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "html_body",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "email_outbox",
+            "name": "html_body"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "list_unsubscribe_url",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "email_outbox",
+            "name": "list_unsubscribe_url"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
         "name": "available_time",
         "type_info": "Timestamptz",
         "origin": {
@@ -59,7 +103,7 @@
         }
       },
       {
-        "ordinal": 5,
+        "ordinal": 9,
         "name": "attempt_count",
         "type_info": "Int4",
         "origin": {
@@ -70,7 +114,7 @@
         }
       },
       {
-        "ordinal": 6,
+        "ordinal": 10,
         "name": "sent_time",
         "type_info": "Timestamptz",
         "origin": {
@@ -81,7 +125,7 @@
         }
       },
       {
-        "ordinal": 7,
+        "ordinal": 11,
         "name": "dead_time",
         "type_info": "Timestamptz",
         "origin": {
@@ -92,7 +136,18 @@
         }
       },
       {
-        "ordinal": 8,
+        "ordinal": 12,
+        "name": "error_kind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "email_outbox",
+            "name": "error_kind"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
         "name": "last_error",
         "type_info": "Text",
         "origin": {
@@ -103,7 +158,7 @@
         }
       },
       {
-        "ordinal": 9,
+        "ordinal": 14,
         "name": "create_time",
         "type_info": "Timestamptz",
         "origin": {
@@ -125,13 +180,18 @@
       false,
       false,
       false,
+      true,
+      true,
+      true,
+      true,
       false,
       false,
+      true,
       true,
       true,
       true,
       false
     ]
   },
-  "hash": "49b2adc5c474fd0652af12b7810a5613ab921db1507c8c05a5c82a4ef57104a9"
+  "hash": "3a070f803389bc210594f2f108601bf1deb3c500fe68a85ef4265c85e5b49fee"
 }

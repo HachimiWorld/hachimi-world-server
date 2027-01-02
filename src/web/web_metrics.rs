@@ -1,4 +1,4 @@
-use crate::service::{content_check, creator, creator_analytics, mailer};
+use crate::service::{content_check, creator, creator_analytics, email_outbox, mailer};
 use crate::util::client_ua::parse_user_agent;
 use crate::web::activity::RequestClientContext;
 use crate::web::jwt::try_extract_bearer_uid;
@@ -133,6 +133,11 @@ fn prometheus_builder() -> PrometheusBuilder {
         .set_buckets_for_metric(
             Matcher::Full(mailer::METRIC_AUTH_EMAIL_SEND_DURATION.to_string()),
             mailer::AUTH_EMAIL_DURATION_BUCKETS,
+        )
+        .unwrap()
+        .set_buckets_for_metric(
+            Matcher::Full(email_outbox::METRIC_OUTBOX_SEND_DURATION.to_string()),
+            email_outbox::OUTBOX_DURATION_BUCKETS,
         )
         .unwrap()
 }

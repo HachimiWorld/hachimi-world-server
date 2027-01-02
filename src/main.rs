@@ -47,6 +47,9 @@ async fn main() -> anyhow::Result<()> {
     info!("Loading config from {}", config_path);
     let config = Config::parse(config_path)?;
     let server_cfg = config.get_and_parse::<ServerCfg>("server")?;
+    config
+        .get_and_parse::<app::service::mailer::EmailConfig>("email")?
+        .validate()?;
     let sql_pool = get_database_pool(config.clone()).await?;
     let content_checker = get_content_checker(&config, &sql_pool).await?;
     let all = async {
