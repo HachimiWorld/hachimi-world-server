@@ -6,9 +6,9 @@ use chrono::Utc;
 use hachimi_world_server::db::user::UserId;
 use hachimi_world_server::service::email_preferences::{
     build_unsubscribe_links, list_preference_events_by_attribution, list_preference_events_by_user,
-    EmailCategory, EmailPreferenceItem, EmailPreferenceItemInput, EmailPreferences,
-    EmailPreferencesPatch, EmailPreferencesResp, PreferenceUpdateVia, UnsubscribeScope,
-    UpdateEmailPreferencesReq,
+    CampaignPref, CommentPref, EmailPreferenceItem, EmailPreferenceItemInput, EmailPreferences,
+    EmailPreferencesPatch, EmailPreferencesResp, MentionPref, PreferenceUpdateVia, ReplyPref,
+    UnsubscribeScope, UpdateEmailPreferencesReq,
 };
 use hachimi_world_server::web::routes::email::{
     TokenEmailPreferencesResp, UpdateTokenEmailPreferencesReq,
@@ -255,15 +255,15 @@ async fn test_get_unsubscribe_redirects_without_mutating_and_post_executes_rfc80
             &env.app_state.config,
             uid,
             &user.email,
-            UnsubscribeScope::Category(EmailCategory::COMMENT),
+            UnsubscribeScope::Category(CommentPref.into()),
             None,
             Utc::now(),
         )
         .unwrap();
         let mut re_enable = EmailPreferencesPatch::default();
-        re_enable.set(EmailCategory::COMMENT, true);
-        re_enable.set(EmailCategory::REPLY, true);
-        re_enable.set(EmailCategory::MENTION, true);
+        re_enable.set(CommentPref.into(), true);
+        re_enable.set(ReplyPref.into(), true);
+        re_enable.set(MentionPref.into(), true);
         hachimi_world_server::service::email_preferences::update_preferences(
             &env.pool,
             uid,
@@ -292,15 +292,15 @@ async fn test_get_unsubscribe_redirects_without_mutating_and_post_executes_rfc80
             hachimi_world_server::service::email_preferences::get_preferences(&env.pool, uid)
                 .await
                 .unwrap();
-        assert!(!prefs_after_form.get(EmailCategory::COMMENT));
-        assert!(prefs_after_form.get(EmailCategory::REPLY));
+        assert!(!prefs_after_form.get(CommentPref.into()));
+        assert!(prefs_after_form.get(ReplyPref.into()));
 
         // 4. Apple Mail / RFC 8058 §3.2 multipart/form-data POST with opaque attribution envelope
         let campaign_links = build_unsubscribe_links(
             &env.app_state.config,
             uid,
             &user.email,
-            UnsubscribeScope::Category(EmailCategory::CAMPAIGN),
+            UnsubscribeScope::Category(CampaignPref.into()),
             Some("opaque:batch-42"),
             Utc::now(),
         )
@@ -341,7 +341,7 @@ async fn test_get_unsubscribe_redirects_without_mutating_and_post_executes_rfc80
         // Opaque attribution envelope is queryable by upstream callers and preserved even after
         // the user later changes the preference in-app
         let mut re_enable_campaign = EmailPreferencesPatch::default();
-        re_enable_campaign.set(EmailCategory::CAMPAIGN, true);
+        re_enable_campaign.set(CampaignPref.into(), true);
         hachimi_world_server::service::email_preferences::update_preferences(
             &env.pool,
             uid,

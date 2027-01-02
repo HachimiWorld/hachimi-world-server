@@ -26,7 +26,7 @@ use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use std::collections::BTreeMap;
 use std::sync::Once;
-use strum::{EnumIter, IntoEnumIterator};
+use strum::{EnumIter, EnumString, IntoEnumIterator, IntoStaticStr};
 use tracing::warn;
 
 /// Unsubscribe tokens remain valid for 365 days from issuance.
@@ -124,21 +124,22 @@ pub fn resolve_unsubscribe_secret(config: &Config) -> anyhow::Result<Vec<u8>> {
 /// Logical umbrella group of email preference categories (used for master switches and
 /// one-click unsubscribe scopes on mixed emails, such as `activity_digest`).
 /// @since 261231
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, EnumIter)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, EnumIter, EnumString, IntoStaticStr,
+)]
+#[strum(serialize_all = "snake_case")]
 pub enum EmailPreferenceGroup {
     /// All community interaction categories (comments, replies, `@` mentions, likes, new followers).
     ActivityDigest,
 }
 
 impl EmailPreferenceGroup {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::ActivityDigest => "activity_digest",
-        }
+    pub fn as_str(self) -> &'static str {
+        self.into()
     }
 
     pub fn parse(raw: &str) -> Option<Self> {
-        Self::iter().find(|g| g.as_str() == raw)
+        raw.parse().ok()
     }
 
     /// Categories belonging to this group, discovered automatically via [EmailCategory::iter].
@@ -276,13 +277,6 @@ pub enum EmailCategory {
 }
 
 impl EmailCategory {
-    pub const COMMENT: Self = Self::Comment(CommentPref);
-    pub const REPLY: Self = Self::Reply(ReplyPref);
-    pub const MENTION: Self = Self::Mention(MentionPref);
-    pub const LIKE: Self = Self::Like(LikePref);
-    pub const FOLLOW: Self = Self::Follow(FollowPref);
-    pub const CAMPAIGN: Self = Self::Campaign(CampaignPref);
-
     pub fn as_str(self) -> &'static str {
         self.name()
     }
@@ -345,7 +339,8 @@ impl<'de> Deserialize<'de> for UnsubscribeScope {
 /// Channel through which a preference transition was initiated (`email_preference_events.via`
 /// and Prometheus metric label `method`).
 /// @since 270102
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr)]
+#[strum(serialize_all = "snake_case")]
 pub enum PreferenceUpdateVia {
     InApp,
     WebPage,
@@ -354,11 +349,7 @@ pub enum PreferenceUpdateVia {
 
 impl PreferenceUpdateVia {
     pub fn as_str(self) -> &'static str {
-        match self {
-            Self::InApp => "in_app",
-            Self::WebPage => "web_page",
-            Self::OneClickPost => "one_click_post",
-        }
+        self.into()
     }
 }
 
@@ -1074,7 +1065,7 @@ mod tests {
         let entries: Vec<_> = patch.entries().collect();
         assert_eq!(
             entries,
-            vec![(EmailCategory::COMMENT, true), (EmailCategory::LIKE, false)]
+            vec![(CommentPref.into(), true), (LikePref.into(), false)]
         );
 
         let err = EmailPreferencesPatch::try_from_items(&[
