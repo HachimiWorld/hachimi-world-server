@@ -7,13 +7,13 @@
 
 use crate::config::Config;
 use crate::db::email_preference::{
-    EmailAddressSuppression, EmailAddressSuppressionDao, UserEmailPreference,
-    UserEmailPreferenceDao,
+    EmailAddressSuppression, EmailAddressSuppressionDao, EmailPreferenceEvent,
+    EmailPreferenceEventDao, UserEmailPreference, UserEmailPreferenceDao,
 };
 use crate::db::user::{UserDao, UserId};
 use crate::db::CrudDao;
 use crate::service::mailer::ValidatedUnsubscribeUrl;
-use anyhow::Context;
+use anyhow::{bail, Context};
 use chrono::{DateTime, Utc};
 use enum_dispatch::enum_dispatch;
 use metrics::counter;
@@ -31,6 +31,9 @@ use tracing::warn;
 
 /// Unsubscribe tokens remain valid for 365 days from issuance.
 pub const TOKEN_MAX_AGE_SECS: i64 = 365 * 24 * 3600;
+/// Maximum byte length of an opaque attribution envelope (`ctx`) embedded in an unsubscribe token
+/// and stored in `email_preference_events.context`.
+pub const MAX_ATTRIBUTION_CONTEXT_LEN: usize = 128;
 const MAX_CLOCK_SKEW_SECS: i64 = 300;
 const TOKEN_VERSION_PREFIX: &str = "v1";
 
@@ -339,23 +342,22 @@ impl<'de> Deserialize<'de> for UnsubscribeScope {
     }
 }
 
-/// How a preference mutation was initiated (`user_email_preferences.source`).
-/// @since 261219
+/// Channel through which a preference transition was initiated (`email_preference_events.via`
+/// and Prometheus metric label `method`).
+/// @since 270102
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PreferenceSource {
+pub enum PreferenceUpdateVia {
     InApp,
     WebPage,
     OneClickPost,
-    Admin,
 }
 
-impl PreferenceSource {
+impl PreferenceUpdateVia {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::InApp => "in_app",
             Self::WebPage => "web_page",
             Self::OneClickPost => "one_click_post",
-            Self::Admin => "admin",
         }
     }
 }
@@ -496,17 +498,19 @@ pub async fn get_preferences(pool: &PgPool, user_id: UserId) -> sqlx::Result<Ema
     Ok(prefs)
 }
 
-/// Applies a partial preference update inside one transaction and emits low-cardinality metrics
-/// for actual state transitions. Returns the updated preferences.
+/// Applies a partial preference update inside one transaction, atomically appending one
+/// `email_preference_events` row per actual state transition (carrying any opaque `context`
+/// envelope verbatim), and emits low-cardinality metrics. Returns the updated preferences.
 /// @since 261219
 pub async fn update_preferences(
     pool: &PgPool,
     user_id: UserId,
     patch: EmailPreferencesPatch,
-    source: PreferenceSource,
-    source_campaign_id: Option<i64>,
+    via: PreferenceUpdateVia,
+    context: Option<&str>,
 ) -> sqlx::Result<EmailPreferences> {
     let now = Utc::now();
+    let normalized_ctx = context.map(str::trim).filter(|s| !s.is_empty());
     let mut tx = pool.begin().await?;
     let existing_rows = UserEmailPreferenceDao::list_by_user_id(&mut *tx, user_id).await?;
     let mut current = EmailPreferences::default();
@@ -525,14 +529,22 @@ pub async fn update_preferences(
                 user_id,
                 category: category.as_str().to_string(),
                 enabled,
-                source: source.as_str().to_string(),
-                source_campaign_id,
                 updated_at: now,
             },
         )
         .await?;
         current.set(category, enabled);
         if before != enabled {
+            EmailPreferenceEventDao::insert(
+                &mut *tx,
+                user_id,
+                category.as_str(),
+                enabled,
+                via.as_str(),
+                normalized_ctx,
+                now,
+            )
+            .await?;
             transitions.push((category, enabled));
         }
     }
@@ -544,14 +556,14 @@ pub async fn update_preferences(
             counter!(
                 "email_resubscribe_total",
                 "category" => category.as_str(),
-                "method" => source.as_str()
+                "method" => via.as_str()
             )
             .increment(1);
         } else {
             counter!(
                 "email_unsubscribe_total",
                 "category" => category.as_str(),
-                "method" => source.as_str()
+                "method" => via.as_str()
             )
             .increment(1);
         }
@@ -560,20 +572,42 @@ pub async fn update_preferences(
     Ok(current)
 }
 
+/// Lists recent preference transition events for a user (newest first).
+/// @since 270102
+pub async fn list_preference_events_by_user(
+    pool: &PgPool,
+    user_id: UserId,
+    limit: i64,
+) -> sqlx::Result<Vec<EmailPreferenceEvent>> {
+    EmailPreferenceEventDao::list_by_user_id(pool, user_id, limit).await
+}
+
+/// Lists recent preference transition events tagged with an opaque caller `context` envelope
+/// (newest first), allowing upstream domains (e.g. campaigns, digests) to query attribution
+/// without coupling this module to their schema.
+/// @since 270102
+pub async fn list_preference_events_by_context(
+    pool: &PgPool,
+    context: &str,
+    limit: i64,
+) -> sqlx::Result<Vec<EmailPreferenceEvent>> {
+    EmailPreferenceEventDao::list_by_context(pool, context, limit).await
+}
+
 /// Unsubscribes all categories covered by `scope` (`enabled = false`). Idempotent.
 /// @since 261219
 pub async fn unsubscribe_scope(
     pool: &PgPool,
     user_id: UserId,
     scope: UnsubscribeScope,
-    source: PreferenceSource,
-    source_campaign_id: Option<i64>,
+    via: PreferenceUpdateVia,
+    context: Option<&str>,
 ) -> sqlx::Result<EmailPreferences> {
     let mut patch = EmailPreferencesPatch::default();
     for cat in scope.categories() {
         patch.set(cat, false);
     }
-    update_preferences(pool, user_id, patch, source, source_campaign_id).await
+    update_preferences(pool, user_id, patch, via, context).await
 }
 
 // ─── Address-Level Hard Bounce Suppression ───────────────────────────
@@ -633,6 +667,8 @@ pub async fn record_address_suppression(
 
 /// Compact signed payload inside `v1.<payload_b64url>.<hmac_b64url>`.
 /// Never contains raw email addresses or PII; binds to the recipient's current email via `efp`.
+/// `ctx` is an optional opaque attribution envelope supplied by the caller and echoed into
+/// `email_preference_events.context` when the link triggers a preference change.
 /// @since 261219
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnsubscribeTokenClaims {
@@ -641,9 +677,28 @@ pub struct UnsubscribeTokenClaims {
     /// First 16 hex chars of `SHA-256(lower(btrim(recipient_email)))` at signing time.
     /// @since 261231
     pub efp: String,
+    /// Optional opaque attribution envelope (<= [MAX_ATTRIBUTION_CONTEXT_LEN] bytes, no control chars).
+    /// @since 270102
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cid: Option<i64>,
+    pub ctx: Option<String>,
     pub iat: i64,
+}
+
+/// Validates and trims an opaque caller attribution context before embedding it in a signed URL.
+/// @since 270102
+pub fn normalize_attribution_context(raw: Option<&str>) -> anyhow::Result<Option<String>> {
+    let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    if trimmed.len() > MAX_ATTRIBUTION_CONTEXT_LEN {
+        bail!(
+            "attribution context exceeds maximum length of {MAX_ATTRIBUTION_CONTEXT_LEN} bytes"
+        );
+    }
+    if trimmed.chars().any(|c| c.is_control()) {
+        bail!("attribution context must not contain control characters");
+    }
+    Ok(Some(trimmed.to_string()))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -757,18 +812,19 @@ pub fn build_unsubscribe_links(
     user_id: UserId,
     recipient_email: &str,
     scope: UnsubscribeScope,
-    campaign_id: Option<i64>,
+    attribution_context: Option<&str>,
     now: DateTime<Utc>,
 ) -> anyhow::Result<SignedUnsubscribeLinks> {
     let extras = delivery_extras_cfg(config)?;
     let secret = resolve_unsubscribe_secret(config)?;
+    let ctx = normalize_attribution_context(attribution_context)?;
     let token = sign_unsubscribe_token(
         &secret,
         &UnsubscribeTokenClaims {
             u: user_id,
             c: scope,
             efp: email_address_fingerprint(recipient_email),
-            cid: campaign_id,
+            ctx,
             iat: now.timestamp(),
         },
     )?;
@@ -897,7 +953,7 @@ mod tests {
             u: UserId(100042),
             c: UnsubscribeScope::ACTIVITY_DIGEST,
             efp: email_address_fingerprint("alice@qq.com"),
-            cid: None,
+            ctx: Some("opaque:digest-42".into()),
             iat: now.timestamp(),
         };
 
@@ -990,11 +1046,23 @@ mod tests {
         );
         assert!(serde_json::from_str::<UnsubscribeScope>("\"unknown_scope\"").is_err());
 
-        // PreferenceSource labels
-        assert_eq!(PreferenceSource::InApp.as_str(), "in_app");
-        assert_eq!(PreferenceSource::WebPage.as_str(), "web_page");
-        assert_eq!(PreferenceSource::OneClickPost.as_str(), "one_click_post");
-        assert_eq!(PreferenceSource::Admin.as_str(), "admin");
+        // PreferenceUpdateVia labels
+        assert_eq!(PreferenceUpdateVia::InApp.as_str(), "in_app");
+        assert_eq!(PreferenceUpdateVia::WebPage.as_str(), "web_page");
+        assert_eq!(PreferenceUpdateVia::OneClickPost.as_str(), "one_click_post");
+    }
+
+    #[test]
+    fn normalize_attribution_context_trims_and_enforces_envelope_bounds() {
+        assert_eq!(normalize_attribution_context(None).unwrap(), None);
+        assert_eq!(normalize_attribution_context(Some("   ")).unwrap(), None);
+        assert_eq!(
+            normalize_attribution_context(Some("  campaign:42 ")).unwrap().as_deref(),
+            Some("campaign:42")
+        );
+        assert!(normalize_attribution_context(Some("bad\nctx")).is_err());
+        let too_long = "a".repeat(MAX_ATTRIBUTION_CONTEXT_LEN + 1);
+        assert!(normalize_attribution_context(Some(&too_long)).is_err());
     }
 
     #[test]

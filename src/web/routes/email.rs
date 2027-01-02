@@ -9,7 +9,7 @@
 
 use crate::service::email_preferences::{
     self, append_token_query, delivery_extras_cfg, resolve_unsubscribe_secret, EmailPreferenceItem,
-    EmailPreferenceItemInput, EmailPreferencesPatch, PreferenceSource, PreferenceUpdateError,
+    EmailPreferenceItemInput, EmailPreferencesPatch, PreferenceUpdateError, PreferenceUpdateVia,
 };
 use crate::web::result::WebResult;
 use crate::web::routes::since;
@@ -142,8 +142,8 @@ async fn one_click_unsubscribe(
         &state.sql_pool,
         claims.u,
         claims.c,
-        PreferenceSource::OneClickPost,
-        claims.cid,
+        PreferenceUpdateVia::OneClickPost,
+        claims.ctx.as_deref(),
     )
     .await
     {
@@ -218,8 +218,8 @@ async fn update_preferences_by_token(
         &state.sql_pool,
         claims.u,
         patch,
-        PreferenceSource::WebPage,
-        claims.cid,
+        PreferenceUpdateVia::WebPage,
+        claims.ctx.as_deref(),
     )
     .await?;
     ok!(TokenEmailPreferencesResp {

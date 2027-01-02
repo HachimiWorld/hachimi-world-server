@@ -11,8 +11,6 @@ macro_rules! query_user_email_preferences {
                 user_id as "user_id: _",
                 category,
                 enabled,
-                source,
-                source_campaign_id,
                 updated_at
             FROM user_email_preferences
             "#
@@ -25,8 +23,6 @@ macro_rules! query_user_email_preferences {
                 user_id as "user_id: _",
                 category,
                 enabled,
-                source,
-                source_campaign_id,
                 updated_at
             FROM user_email_preferences
             "# + $extra,
@@ -35,17 +31,64 @@ macro_rules! query_user_email_preferences {
     };
 }
 
-/// Source-of-truth per-category email preference for a user.
-/// Categories without a row default to `enabled = true`.
+macro_rules! query_email_preference_events {
+    () => {
+        sqlx::query_as!(
+            EmailPreferenceEvent, r#"
+            SELECT
+                id,
+                user_id as "user_id: _",
+                category,
+                enabled,
+                via,
+                context,
+                create_time
+            FROM email_preference_events
+            "#
+        )
+    };
+    ($extra:literal $(, $arg:expr)* $(,)?) => {
+        sqlx::query_as!(
+            EmailPreferenceEvent, r#"
+            SELECT
+                id,
+                user_id as "user_id: _",
+                category,
+                enabled,
+                via,
+                context,
+                create_time
+            FROM email_preference_events
+            "# + $extra,
+            $($arg),*
+        )
+    };
+}
+
+/// Source-of-truth current per-category email preference state for a user.
+/// Categories without a row default to their adapter's `default_enabled()`.
 /// @since 261219
 #[derive(sqlx::FromRow, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UserEmailPreference {
     pub user_id: UserId,
     pub category: String,
     pub enabled: bool,
-    pub source: String,
-    pub source_campaign_id: Option<i64>,
     pub updated_at: DateTime<Utc>,
+}
+
+/// Append-only record of an email preference state transition.
+/// `context` is an opaque attribution envelope passed in by the upstream caller (e.g. embedded in
+/// an unsubscribe link) and stored verbatim without interpretation by the email module.
+/// @since 270102
+#[derive(sqlx::FromRow, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EmailPreferenceEvent {
+    pub id: i64,
+    pub user_id: UserId,
+    pub category: String,
+    pub enabled: bool,
+    pub via: String,
+    pub context: Option<String>,
+    pub create_time: DateTime<Utc>,
 }
 
 /// Source-of-truth suppression record keyed by `SHA-256(lower(btrim(email)))`.
@@ -84,25 +127,82 @@ impl UserEmailPreferenceDao {
                 user_id,
                 category,
                 enabled,
-                source,
-                source_campaign_id,
                 updated_at
-            ) VALUES ($1, $2, $3, $4, $5, $6)
+            ) VALUES ($1, $2, $3, $4)
             ON CONFLICT (user_id, category) DO UPDATE SET
                 enabled = EXCLUDED.enabled,
-                source = EXCLUDED.source,
-                source_campaign_id = EXCLUDED.source_campaign_id,
                 updated_at = EXCLUDED.updated_at",
             value.user_id as UserId,
             value.category,
             value.enabled,
-            value.source,
-            value.source_campaign_id,
             value.updated_at,
         )
         .execute(executor)
         .await?;
         Ok(())
+    }
+}
+
+pub struct EmailPreferenceEventDao;
+
+impl EmailPreferenceEventDao {
+    pub async fn insert<'e>(
+        executor: impl PgExecutor<'e>,
+        user_id: UserId,
+        category: &str,
+        enabled: bool,
+        via: &str,
+        context: Option<&str>,
+        create_time: DateTime<Utc>,
+    ) -> sqlx::Result<i64> {
+        sqlx::query!(
+            "INSERT INTO email_preference_events (
+                user_id,
+                category,
+                enabled,
+                via,
+                context,
+                create_time
+            ) VALUES ($1, $2, $3, $4, $5, $6)
+            RETURNING id",
+            user_id as UserId,
+            category,
+            enabled,
+            via,
+            context,
+            create_time,
+        )
+        .fetch_one(executor)
+        .await
+        .map(|row| row.id)
+    }
+
+    pub async fn list_by_user_id<'e>(
+        executor: impl PgExecutor<'e>,
+        user_id: UserId,
+        limit: i64,
+    ) -> sqlx::Result<Vec<EmailPreferenceEvent>> {
+        query_email_preference_events!(
+            "WHERE user_id = $1 ORDER BY create_time DESC, id DESC LIMIT $2",
+            user_id as UserId,
+            limit
+        )
+        .fetch_all(executor)
+        .await
+    }
+
+    pub async fn list_by_context<'e>(
+        executor: impl PgExecutor<'e>,
+        context: &str,
+        limit: i64,
+    ) -> sqlx::Result<Vec<EmailPreferenceEvent>> {
+        query_email_preference_events!(
+            "WHERE context = $1 ORDER BY create_time DESC, id DESC LIMIT $2",
+            context,
+            limit
+        )
+        .fetch_all(executor)
+        .await
     }
 }
 

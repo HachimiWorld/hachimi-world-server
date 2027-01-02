@@ -580,7 +580,7 @@ async fn update_email_preferences(
         &state.sql_pool,
         claims.uid(),
         patch,
-        service::email_preferences::PreferenceSource::InApp,
+        service::email_preferences::PreferenceUpdateVia::InApp,
         None,
     )
     .await?;

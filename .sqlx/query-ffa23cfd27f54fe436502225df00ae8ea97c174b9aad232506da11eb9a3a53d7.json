@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            SELECT\n                user_id as \"user_id: _\",\n                category,\n                enabled,\n                source,\n                source_campaign_id,\n                updated_at\n            FROM user_email_preferences\n            WHERE user_id = $1 ORDER BY category",
+  "query": "\n            SELECT\n                user_id as \"user_id: _\",\n                category,\n                enabled,\n                updated_at\n            FROM user_email_preferences\n            WHERE user_id = $1 ORDER BY category",
   "describe": {
     "columns": [
       {
@@ -38,28 +38,6 @@
       },
       {
         "ordinal": 3,
-        "name": "source",
-        "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "user_email_preferences",
-            "name": "source"
-          }
-        }
-      },
-      {
-        "ordinal": 4,
-        "name": "source_campaign_id",
-        "type_info": "Int8",
-        "origin": {
-          "Table": {
-            "table": "user_email_preferences",
-            "name": "source_campaign_id"
-          }
-        }
-      },
-      {
-        "ordinal": 5,
         "name": "updated_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -79,10 +57,8 @@
       false,
       false,
       false,
-      false,
-      true,
       false
     ]
   },
-  "hash": "74c9ab44d50c823007dc9bb6a830b7db3ac515fb5ce179d46f3dd7ecda725795"
+  "hash": "ffa23cfd27f54fe436502225df00ae8ea97c174b9aad232506da11eb9a3a53d7"
 }
