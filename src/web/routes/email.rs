@@ -1,17 +1,21 @@
-//! Unauthenticated email unsubscribe & token-authenticated preference management endpoints.
+//! Email preference management & RFC 8058 unsubscribe endpoints (`/api/email/*`).
 //!
+//! - `GET /api/email/preferences` & `POST /api/email/update_preferences`: Logged-in (`Claims`)
+//!   read/update of the current user's email subscription categories.
+//! - `GET /api/email/preferences_by_token` & `POST /api/email/update_preferences_by_token`: Read and update
+//!   email subscription categories from the static web page without requiring account sign-in or exposing PII.
 //! - `POST /api/email/unsubscribe`: RFC 8058 One-Click Unsubscribe (`List-Unsubscribe-Post: List-Unsubscribe=One-Click`).
 //!   Returns HTTP `200 OK` on valid token and HTTP `400 Bad Request` on invalid/expired token.
 //! - `GET /api/email/unsubscribe`: Link-scanner safe! Never mutates database state; redirects (`302 Found`)
 //!   to the static web preference page (`/account/unsubscribe/?token=...`).
-//! - `GET /api/email/preferences_by_token` & `POST /api/email/update_preferences_by_token`: Read and update
-//!   email subscription categories from the static web page without requiring account sign-in or exposing PII.
 
 use crate::service::email_preferences::{
     self, append_token_query, delivery_extras_cfg, resolve_unsubscribe_secret, EmailPreferenceItem,
-    EmailPreferenceItemInput, EmailPreferencesPatch, PreferenceUpdateError, PreferenceUpdateVia,
+    EmailPreferenceItemInput, EmailPreferencesPatch, EmailPreferencesResp, PreferenceUpdateError,
+    PreferenceUpdateVia, UpdateEmailPreferencesReq,
 };
-use crate::web::result::WebResult;
+use crate::web::jwt::Claims;
+use crate::web::result::{CommonError, WebError, WebResult};
 use crate::web::routes::since;
 use crate::web::state::AppState;
 use crate::{err, ok};
@@ -31,6 +35,11 @@ use tracing::error;
 /// @since 270102
 pub fn router() -> ApiRouter<AppState> {
     ApiRouter::new()
+        .api_route("/preferences", get_with(get_preferences, since("270102")))
+        .api_route(
+            "/update_preferences",
+            post_with(update_preferences, since("270102")),
+        )
         .route("/unsubscribe", get(unsubscribe_redirect).post(one_click_unsubscribe))
         .api_route(
             "/preferences_by_token",
@@ -168,6 +177,45 @@ fn extract_form_token(headers: &HeaderMap, body: &Bytes) -> Option<String> {
         .filter(|s| !s.trim().is_empty())
 }
 
+fn parse_preference_patch(
+    items: &[EmailPreferenceItemInput],
+) -> Result<EmailPreferencesPatch, WebError<CommonError>> {
+    match EmailPreferencesPatch::try_from_items(items) {
+        Ok(p) => Ok(p),
+        Err(PreferenceUpdateError::UnknownCategory(unknown)) => {
+            err!("invalid_category", "Unknown email preference category: {unknown}")
+        }
+        Err(PreferenceUpdateError::InvalidValue { category, msg }) => {
+            err!("invalid_preference", "Invalid value for `{category}`: {msg}")
+        }
+    }
+}
+
+async fn get_preferences(
+    claims: Claims,
+    State(state): State<AppState>,
+) -> WebResult<EmailPreferencesResp> {
+    let prefs = email_preferences::get_preferences(&state.sql_pool, claims.uid()).await?;
+    ok!(prefs.to_resp())
+}
+
+async fn update_preferences(
+    claims: Claims,
+    State(state): State<AppState>,
+    Json(req): Json<UpdateEmailPreferencesReq>,
+) -> WebResult<EmailPreferencesResp> {
+    let patch = parse_preference_patch(&req.items)?;
+    let prefs = email_preferences::update_preferences(
+        &state.sql_pool,
+        claims.uid(),
+        patch,
+        PreferenceUpdateVia::InApp,
+        None,
+    )
+    .await?;
+    ok!(prefs.to_resp())
+}
+
 async fn get_preferences_by_token(
     State(state): State<AppState>,
     Query(req): Query<TokenQueryReq>,
@@ -205,15 +253,7 @@ async fn update_preferences_by_token(
     else {
         err!("invalid_token", "Invalid or expired unsubscribe token");
     };
-    let patch = match EmailPreferencesPatch::try_from_items(&req.items) {
-        Ok(p) => p,
-        Err(PreferenceUpdateError::UnknownCategory(unknown)) => {
-            err!("invalid_category", "Unknown email preference category: {unknown}")
-        }
-        Err(PreferenceUpdateError::InvalidValue { category, msg }) => {
-            err!("invalid_preference", "Invalid value for `{category}`: {msg}")
-        }
-    };
+    let patch = parse_preference_patch(&req.items)?;
     let preferences = email_preferences::update_preferences(
         &state.sql_pool,
         claims.u,

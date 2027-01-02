@@ -1169,6 +1169,131 @@
         }
       }
     },
+    "/email/preferences": {
+      "get": {
+        "tags": [
+          "email"
+        ],
+        "description": "@since 270102",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/EmailPreferencesResp"
+                        },
+                        "ok": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "ok",
+                        "data"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/CommonError"
+                        },
+                        "ok": {
+                          "const": false
+                        }
+                      },
+                      "required": [
+                        "ok",
+                        "data"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "text/plain; charset=utf-8": {}
+            }
+          }
+        }
+      }
+    },
+    "/email/update_preferences": {
+      "post": {
+        "tags": [
+          "email"
+        ],
+        "description": "@since 270102",
+        "requestBody": {
+          "description": "Partial update payload accepted by logged-in preference update endpoints.\n Omitted categories remain unchanged.\n @since 270102",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateEmailPreferencesReq"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/EmailPreferencesResp"
+                        },
+                        "ok": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "ok",
+                        "data"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/CommonError"
+                        },
+                        "ok": {
+                          "const": false
+                        }
+                      },
+                      "required": [
+                        "ok",
+                        "data"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "text/plain; charset=utf-8": {}
+            }
+          }
+        }
+      }
+    },
     "/email/preferences_by_token": {
       "get": {
         "tags": [
@@ -2298,131 +2423,6 @@
                       "properties": {
                         "data": {
                           "$ref": "#/components/schemas/FollowResp"
-                        },
-                        "ok": {
-                          "const": true
-                        }
-                      },
-                      "required": [
-                        "ok",
-                        "data"
-                      ]
-                    },
-                    {
-                      "type": "object",
-                      "properties": {
-                        "data": {
-                          "$ref": "#/components/schemas/CommonError"
-                        },
-                        "ok": {
-                          "const": false
-                        }
-                      },
-                      "required": [
-                        "ok",
-                        "data"
-                      ]
-                    }
-                  ]
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "Internal error",
-            "content": {
-              "text/plain; charset=utf-8": {}
-            }
-          }
-        }
-      }
-    },
-    "/user/email_preferences": {
-      "get": {
-        "tags": [
-          "user"
-        ],
-        "description": "@since 270102",
-        "responses": {
-          "200": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "oneOf": [
-                    {
-                      "type": "object",
-                      "properties": {
-                        "data": {
-                          "$ref": "#/components/schemas/EmailPreferencesResp"
-                        },
-                        "ok": {
-                          "const": true
-                        }
-                      },
-                      "required": [
-                        "ok",
-                        "data"
-                      ]
-                    },
-                    {
-                      "type": "object",
-                      "properties": {
-                        "data": {
-                          "$ref": "#/components/schemas/CommonError"
-                        },
-                        "ok": {
-                          "const": false
-                        }
-                      },
-                      "required": [
-                        "ok",
-                        "data"
-                      ]
-                    }
-                  ]
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "Internal error",
-            "content": {
-              "text/plain; charset=utf-8": {}
-            }
-          }
-        }
-      }
-    },
-    "/user/update_email_preferences": {
-      "post": {
-        "tags": [
-          "user"
-        ],
-        "description": "@since 270102",
-        "requestBody": {
-          "description": "Partial update payload accepted by logged-in preference update endpoints.\n Omitted categories remain unchanged.\n @since 270102",
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/UpdateEmailPreferencesReq"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "oneOf": [
-                    {
-                      "type": "object",
-                      "properties": {
-                        "data": {
-                          "$ref": "#/components/schemas/EmailPreferencesResp"
                         },
                         "ok": {
                           "const": true

@@ -45,7 +45,7 @@ async fn test_logged_in_email_preferences_default_opt_in_and_partial_patch() {
     with_test_environment(|mut env| async move {
         // Unauthenticated requests are rejected with 401
         assert_eq!(
-            env.api.get("/user/email_preferences").await.status(),
+            env.api.get("/email/preferences").await.status(),
             StatusCode::UNAUTHORIZED
         );
 
@@ -55,7 +55,7 @@ async fn test_logged_in_email_preferences_default_opt_in_and_partial_patch() {
         // Default opt-in when user has no rows in user_email_preferences, with group metadata
         let initial: EmailPreferencesResp = env
             .api
-            .get("/user/email_preferences")
+            .get("/email/preferences")
             .await
             .parse_resp()
             .await
@@ -82,7 +82,7 @@ async fn test_logged_in_email_preferences_default_opt_in_and_partial_patch() {
         let updated: EmailPreferencesResp = env
             .api
             .post(
-                "/user/update_email_preferences",
+                "/email/update_preferences",
                 &UpdateEmailPreferencesReq {
                     items: inputs_of(&[("comment", false), ("like", false)]),
                 },
@@ -106,7 +106,7 @@ async fn test_logged_in_email_preferences_default_opt_in_and_partial_patch() {
         // Subsequent GET reflects persisted state
         let reloaded: EmailPreferencesResp = env
             .api
-            .get("/user/email_preferences")
+            .get("/email/preferences")
             .await
             .parse_resp()
             .await
@@ -126,7 +126,7 @@ async fn test_logged_in_email_preferences_default_opt_in_and_partial_patch() {
         let _: EmailPreferencesResp = env
             .api
             .post(
-                "/user/update_email_preferences",
+                "/email/update_preferences",
                 &UpdateEmailPreferencesReq {
                     items: inputs_of(&[("comment", false), ("like", false)]),
                 },
@@ -147,7 +147,7 @@ async fn test_logged_in_email_preferences_default_opt_in_and_partial_patch() {
         let bad_err = env
             .api
             .post(
-                "/user/update_email_preferences",
+                "/email/update_preferences",
                 &UpdateEmailPreferencesReq {
                     items: inputs_of(&[("nonexistent_category", false)]),
                 },

@@ -14,7 +14,7 @@ use anyhow::Context;
 use async_backtrace::framed;
 use axum::extract::{DefaultBodyLimit, Multipart, Query};
 use aide::axum::routing::{get, post, get_with, post_with};
-use crate::web::routes::{since, since_experimental};
+use crate::web::routes::since_experimental;
 use aide::axum::ApiRouter;
 use axum::{extract::State, Json};
 use chrono::Utc;
@@ -40,8 +40,6 @@ pub fn router() -> ApiRouter<AppState> {
         .api_route("/followers", get_with(get_followers, since_experimental("260626")))
         .api_route("/follow", post_with(follow, since_experimental("260626")))
         .api_route("/unfollow", post_with(unfollow, since_experimental("260626")))
-        .api_route("/email_preferences", get_with(get_email_preferences, since("270102")))
-        .api_route("/update_email_preferences", post_with(update_email_preferences, since("270102")))
 }
 
 async fn greet() -> WebResult<&'static str> {
@@ -550,39 +548,4 @@ async fn get_followers(
     ).await?;
 
     ok!(FollowersListResp { items, next_cursor })
-}
-
-// ─── Email Notification Preferences ──────────────────────────────────
-
-async fn get_email_preferences(
-    claims: Claims,
-    state: State<AppState>,
-) -> WebResult<service::email_preferences::EmailPreferencesResp> {
-    let prefs = service::email_preferences::get_preferences(&state.sql_pool, claims.uid()).await?;
-    ok!(prefs.to_resp())
-}
-
-async fn update_email_preferences(
-    claims: Claims,
-    state: State<AppState>,
-    Json(req): Json<service::email_preferences::UpdateEmailPreferencesReq>,
-) -> WebResult<service::email_preferences::EmailPreferencesResp> {
-    let patch = match service::email_preferences::EmailPreferencesPatch::try_from_items(&req.items) {
-        Ok(p) => p,
-        Err(service::email_preferences::PreferenceUpdateError::UnknownCategory(unknown)) => {
-            err!("invalid_category", "Unknown email preference category: {unknown}")
-        }
-        Err(service::email_preferences::PreferenceUpdateError::InvalidValue { category, msg }) => {
-            err!("invalid_preference", "Invalid value for `{category}`: {msg}")
-        }
-    };
-    let prefs = service::email_preferences::update_preferences(
-        &state.sql_pool,
-        claims.uid(),
-        patch,
-        service::email_preferences::PreferenceUpdateVia::InApp,
-        None,
-    )
-    .await?;
-    ok!(prefs.to_resp())
 }
