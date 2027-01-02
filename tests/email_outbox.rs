@@ -205,42 +205,17 @@ async fn test_priority_ordering_sends_security_and_transactional_ahead_of_bulk()
             NotificationEmail { subject: "Email Change".into(), body: "B".into() },
             now - Duration::seconds(5),
         ).await.unwrap();
-        // Legacy/rolling-deploy row inserted by an older replica (kind/dispatch_rank NULL)
-        let legacy_id = Uuid::now_v7();
-        EmailOutboxDao::insert(
-            &mut *tx,
-            &EmailOutbox {
-                id: legacy_id,
-                to_address: "legacy@example.com".into(),
-                subject: "Legacy".into(),
-                body: "B".into(),
-                kind: None,
-                dispatch_rank: None,
-                html_body: None,
-                list_unsubscribe_url: None,
-                available_time: now - Duration::seconds(1),
-                attempt_count: 0,
-                sent_time: None,
-                dead_time: None,
-                error_kind: None,
-                last_error: None,
-                create_time: now,
-            },
-        )
-        .await
-        .unwrap();
         tx.commit().await.unwrap();
 
         let pending = EmailOutboxDao::list_pending_available_at(&env.pool, now, 20).await.unwrap();
         let ordered_ids: Vec<Uuid> = pending.iter().map(|e| e.id).collect();
         assert_eq!(
             ordered_ids,
-            vec![legacy_id, sec_id, tx_id, digest_id, campaign_id],
-            "legacy NULL rows (NULLS FIRST) and security (0) > transactional (10) > activity_digest (20) > campaign (30)"
+            vec![sec_id, tx_id, digest_id, campaign_id],
+            "security (0) > transactional (10) > activity_digest (20) > campaign (30)"
         );
 
-        // Even if only the legacy NULL row remains alongside bulk rows, preemption still sees it
-        EmailOutboxDao::delete_pending_by_ids(&env.pool, &[sec_id, tx_id]).await.unwrap();
+        // Preemption query sees mandatory rows ranked ahead of ActivityDigest, and stops seeing them once cleared
         assert!(
             EmailOutboxDao::exists_pending_before_rank_at(
                 &env.pool,
@@ -250,10 +225,16 @@ async fn test_priority_ordering_sends_security_and_transactional_ahead_of_bulk()
             .await
             .unwrap()
         );
-        let red_lock = RedLock::new(env.redis.clone()).unwrap();
-        assert_eq!(email_outbox::relay(&env.pool, &red_lock, &disabled_email()).await.unwrap(), 3);
-        let sent_legacy = EmailOutboxDao::get_by_id(&env.pool, legacy_id).await.unwrap().unwrap();
-        assert!(sent_legacy.sent_time.is_some());
+        EmailOutboxDao::delete_pending_by_ids(&env.pool, &[sec_id, tx_id]).await.unwrap();
+        assert!(
+            !EmailOutboxDao::exists_pending_before_rank_at(
+                &env.pool,
+                now,
+                email_outbox::EmailKind::ActivityDigest.dispatch_rank(),
+            )
+            .await
+            .unwrap()
+        );
     }).await
 }
 
@@ -485,8 +466,8 @@ async fn test_config_error_dead_letters_without_suppressing_and_bulk_pacing_appl
                 to_address: "configerr@example.com".into(),
                 subject: "Digest".into(),
                 body: "Body".into(),
-                kind: Some(email_outbox::EmailKind::ActivityDigest.as_str().into()),
-                dispatch_rank: Some(email_outbox::EmailKind::ActivityDigest.dispatch_rank()),
+                kind: email_outbox::EmailKind::ActivityDigest.as_str().into(),
+                dispatch_rank: email_outbox::EmailKind::ActivityDigest.dispatch_rank(),
                 html_body: None,
                 list_unsubscribe_url: Some("http://evil.example.com/unsub".into()),
                 available_time: now,
