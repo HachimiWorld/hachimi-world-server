@@ -30,17 +30,7 @@ email:
   # unsubscribe_api_url: "https://api.hachimi.world/email/unsubscribe"
   # unsubscribe_page_url: "https://hachimi.world/account/unsubscribe/"
   # bulk_min_interval_ms: 1500
-  # Optional: named external SMTP relays (e.g. dedicated ESP to isolate campaign IP reputation from OTPs).
-  # transports:
-  #   campaign_esp:
-  #     host: smtp.esp.example.com
-  #     port: 587
-  #     # auto (587 -> starttls, other ports -> implicit_tls) | implicit_tls | starttls
-  #     tls_mode: auto
-  #     username: "apikey"
-  #     password: "change-me"
-  #     timeout_secs: 10
-  # Optional: per-lane sender identity (From / Display Name / Reply-To) and transport routing.
+  # Optional: per-lane sender identity (From / Display Name / Reply-To).
   # lanes:
   #   security:
   #     from_email: noreply@hachimi.world
@@ -54,10 +44,9 @@ email:
   #     from_name: "基米天堂通知"
   #     reply_to: support@hachimi.world
   #   campaign:
-  #     from_email: hello@news.hachimi.world
+  #     from_email: notifications@hachimi.world
   #     from_name: "基米天堂"
   #     reply_to: support@hachimi.world
-  #     transport: campaign_esp
 s3:
   bucket_name: bucket-name
   endpoint_url: https://endpoint.example.com

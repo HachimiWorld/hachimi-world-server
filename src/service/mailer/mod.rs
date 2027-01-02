@@ -5,7 +5,6 @@ use lettre::message::{Mailbox, MultiPart, SinglePart};
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::{Address, SmtpTransport, Transport};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 use std::error::Error as StdError;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -22,18 +21,13 @@ pub const PRIORITY_ACTIVITY_DIGEST: i16 = 20;
 pub const PRIORITY_CAMPAIGN: i16 = 30;
 
 const DEFAULT_SMTP_TIMEOUT_SECS: u64 = 10;
-const DEFAULT_TRANSPORT_KEY: &str = "default";
 
 const EMAIL_TEMPLATE: &str = include_str!("templates/code_mail_template_zh.html");
 const EMAIL_PLAIN_TEMPLATE: &str = include_str!("templates/code_mail_template_zh.txt");
 const EMAIL_NOTIFICATION_TEMPLATE: &str = include_str!("templates/general_notification_zh.html");
 
-fn default_smtp_timeout_secs() -> u64 {
-    DEFAULT_SMTP_TIMEOUT_SECS
-}
-
-/// Closed classification of outgoing emails, determining queue priority, sender lane (`From` / `Reply-To` /
-/// SMTP transport), retry policy, and low-cardinality metric labels.
+/// Closed classification of outgoing emails, determining queue priority, sender identity
+/// (`From` / `Reply-To`), retry policy, and low-cardinality metric labels.
 /// @since 261219
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -108,48 +102,7 @@ impl EmailKind {
     }
 }
 
-/// TLS negotiation mode for a named SMTP relay transport.
-/// @since 261231
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SmtpTlsMode {
-    /// Uses `STARTTLS` when `port == Some(587)` and implicit TLS (SMTPS, port 465) otherwise.
-    #[default]
-    Auto,
-    /// Implicit TLS from connection start (typically port 465).
-    ImplicitTls,
-    /// Upgrade a plaintext SMTP connection via `STARTTLS` (typically port 587).
-    StartTls,
-}
-
-/// Named external SMTP relay transport (e.g. dedicated ESP for `campaign` to physically isolate IP reputation).
-/// @since 261221
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SmtpTransportCfg {
-    pub host: String,
-    #[serde(default)]
-    pub port: Option<u16>,
-    #[serde(default)]
-    pub tls_mode: SmtpTlsMode,
-    pub username: String,
-    pub password: String,
-    #[serde(default = "default_smtp_timeout_secs")]
-    pub timeout_secs: u64,
-}
-
-impl SmtpTransportCfg {
-    /// Returns `true` when this transport should connect with `STARTTLS` instead of implicit TLS.
-    /// @since 261231
-    pub fn uses_starttls(&self) -> bool {
-        match self.tls_mode {
-            SmtpTlsMode::Auto => self.port == Some(587),
-            SmtpTlsMode::ImplicitTls => false,
-            SmtpTlsMode::StartTls => true,
-        }
-    }
-}
-
-/// Per-lane sender identity and transport override under `email.lanes.<kind>`.
+/// Per-lane sender identity override under `email.lanes.<kind>`.
 /// @since 261221
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EmailLaneCfg {
@@ -163,10 +116,6 @@ pub struct EmailLaneCfg {
     /// emails render a calm reply-supported footer instead of `"此为系统邮件，请勿回复。"`.
     #[serde(default)]
     pub reply_to: Option<String>,
-    /// Optional key into `email.transports`. Referencing an unknown transport fails fast rather than
-    /// silently falling back to the primary MTA IP.
-    #[serde(default)]
-    pub transport: Option<String>,
 }
 
 /// Optional per-lane overrides under `email.lanes`.
@@ -202,17 +151,13 @@ pub struct EmailConfig {
     pub username: String,
     pub password: String,
     pub no_reply_email: String,
-    /// Optional named SMTP transports (e.g. external ESP for `campaign`).
-    /// @since 261221
-    #[serde(default)]
-    pub transports: HashMap<String, SmtpTransportCfg>,
-    /// Optional per-lane sender identity (`from_email`, `from_name`, `reply_to`) and `transport` overrides.
+    /// Optional per-lane sender identity (`from_email`, `from_name`, `reply_to`) overrides.
     /// @since 261221
     #[serde(default)]
     pub lanes: EmailLanesCfg,
 }
 
-/// Validated sender identity and SMTP endpoint resolved for a single [EmailKind].
+/// Validated sender identity resolved for a single [EmailKind].
 /// @since 261221
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedSenderProfile {
@@ -222,14 +167,10 @@ pub struct ResolvedSenderProfile {
     pub from_address: Address,
     pub reply_to_email: Option<String>,
     pub reply_to_address: Option<Address>,
-    pub transport_key: String,
-    pub smtp: SmtpTransportCfg,
 }
 
 impl EmailConfig {
-    /// Resolves and validates the sender identity and SMTP transport for `kind`.
-    /// Fails fast with [DeliveryErrorKind::ConfigError] if an unknown `transport` name or malformed
-    /// email address is configured, never silently falling back to the primary MTA IP.
+    /// Resolves and validates the sender identity for `kind`.
     /// @since 261221
     pub fn resolve_lane(&self, kind: EmailKind) -> Result<ResolvedSenderProfile, SmtpDeliveryError> {
         let lane = self.lanes.get(kind);
@@ -272,45 +213,6 @@ impl EmailConfig {
             None => (None, None),
         };
 
-        let (transport_key, smtp) = match lane
-            .transport
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            None => (
-                DEFAULT_TRANSPORT_KEY.to_string(),
-                SmtpTransportCfg {
-                    host: self.host.trim().to_string(),
-                    port: None,
-                    tls_mode: SmtpTlsMode::Auto,
-                    username: self.username.clone(),
-                    password: self.password.clone(),
-                    timeout_secs: DEFAULT_SMTP_TIMEOUT_SECS,
-                },
-            ),
-            Some(key) => {
-                let Some(custom) = self.transports.get(key) else {
-                    return Err(SmtpDeliveryError {
-                        kind: DeliveryErrorKind::ConfigError,
-                        smtp_code: None,
-                        message: format!(
-                            "lane `{}` references undefined email.transports key `{key}`",
-                            kind.as_str()
-                        ),
-                    });
-                };
-                if custom.host.trim().is_empty() {
-                    return Err(SmtpDeliveryError {
-                        kind: DeliveryErrorKind::ConfigError,
-                        smtp_code: None,
-                        message: format!("email.transports.{key}.host must not be empty"),
-                    });
-                }
-                (key.to_string(), custom.clone())
-            }
-        };
-
         Ok(ResolvedSenderProfile {
             kind,
             from_name,
@@ -318,19 +220,12 @@ impl EmailConfig {
             from_address,
             reply_to_email,
             reply_to_address,
-            transport_key,
-            smtp,
         })
     }
 
-    /// Validates all four lanes and named transports eagerly (called at server startup).
+    /// Validates all four lanes eagerly (called at server startup).
     /// @since 261221
     pub fn validate(&self) -> anyhow::Result<()> {
-        for (name, transport) in &self.transports {
-            if transport.host.trim().is_empty() {
-                bail!("email.transports.{name}.host must not be empty");
-            }
-        }
         for kind in EmailKind::ALL {
             self.resolve_lane(kind)
                 .map_err(|e| anyhow!("invalid email configuration: {}", e.message))?;
@@ -339,50 +234,39 @@ impl EmailConfig {
     }
 }
 
-/// Reuses built [SmtpTransport] handles by transport key across emails in a single relay run so
-/// pooled TLS connections are reused instead of re-handshaking on every message.
+/// Reuses a single built [SmtpTransport] across emails in one relay run so pooled TLS connections
+/// are reused instead of re-handshaking on every message.
 /// @since 261221
 #[derive(Clone, Default)]
-pub struct SmtpTransportPool {
-    inner: Arc<Mutex<HashMap<String, SmtpTransport>>>,
+pub struct SmtpTransportCache {
+    inner: Arc<Mutex<Option<SmtpTransport>>>,
 }
 
-impl SmtpTransportPool {
+impl SmtpTransportCache {
     pub fn new() -> Self {
         Self::default()
     }
 
-    pub fn get_or_try_init(
-        &self,
-        key: &str,
-        cfg: &SmtpTransportCfg,
-    ) -> Result<SmtpTransport, SmtpDeliveryError> {
-        let mut guard = self.inner.lock().expect("smtp transport pool poisoned");
-        if let Some(existing) = guard.get(key) {
+    pub fn get_or_try_init(&self, cfg: &EmailConfig) -> Result<SmtpTransport, SmtpDeliveryError> {
+        let mut guard = self.inner.lock().expect("smtp transport cache poisoned");
+        if let Some(existing) = guard.as_ref() {
             return Ok(existing.clone());
         }
         let built = build_smtp_transport(cfg)?;
-        guard.insert(key.to_string(), built.clone());
+        *guard = Some(built.clone());
         Ok(built)
     }
 }
 
-fn build_smtp_transport(cfg: &SmtpTransportCfg) -> Result<SmtpTransport, SmtpDeliveryError> {
+fn build_smtp_transport(cfg: &EmailConfig) -> Result<SmtpTransport, SmtpDeliveryError> {
+    let host = cfg.host.trim();
     let creds = Credentials::new(cfg.username.clone(), cfg.password.clone());
-    let timeout = Duration::from_secs(cfg.timeout_secs.max(1));
-    let mut builder = if cfg.uses_starttls() {
-        SmtpTransport::starttls_relay(cfg.host.as_str())
-    } else {
-        SmtpTransport::relay(cfg.host.as_str())
-    }
-    .map_err(|e| SmtpDeliveryError {
+    let timeout = Duration::from_secs(DEFAULT_SMTP_TIMEOUT_SECS);
+    let builder = SmtpTransport::relay(host).map_err(|e| SmtpDeliveryError {
         kind: DeliveryErrorKind::ConfigError,
         smtp_code: None,
-        message: format!("invalid SMTP relay host `{}`: {e}", cfg.host),
+        message: format!("invalid SMTP relay host `{host}`: {e}"),
     })?;
-    if let Some(port) = cfg.port {
-        builder = builder.port(port);
-    }
     Ok(builder.credentials(creds).timeout(Some(timeout)).build())
 }
 
@@ -729,7 +613,7 @@ fn send_verification_code_blocking(cfg: &EmailConfig, to: &str, code: &str) -> a
             ),
     )?;
 
-    let mailer = build_smtp_transport(&profile.smtp).map_err(|e| anyhow!("{}", e.message))?;
+    let mailer = build_smtp_transport(cfg).map_err(|e| anyhow!("{}", e.message))?;
     mailer.send(&email_msg)?;
     Ok(())
 }
@@ -858,34 +742,34 @@ pub fn build_outbox_message_for_profile(
 /// Sends an outbox payload synchronously using the lane's resolved identity & cached [SmtpTransport].
 /// Call off the async runtime via `spawn_blocking`.
 /// @since 261221
-pub fn send_outbox_with_pool_blocking(
+pub fn send_outbox_with_cache_blocking(
     cfg: &EmailConfig,
-    pool: &SmtpTransportPool,
+    cache: &SmtpTransportCache,
     to: &str,
     payload: &OutboxMailPayload,
 ) -> Result<(), SmtpDeliveryError> {
     // Always resolve & validate lane + MIME headers even when `cfg.disabled` is true so tests and
-    // dry-run environments catch invalid lane/transport configs immediately.
+    // dry-run environments catch invalid lane configs immediately.
     let profile = cfg.resolve_lane(payload.kind)?;
     let email_msg = build_outbox_message_for_profile(&profile, to, payload)?;
     if cfg.disabled {
         return Ok(());
     }
 
-    let mailer = pool.get_or_try_init(&profile.transport_key, &profile.smtp)?;
+    let mailer = cache.get_or_try_init(cfg)?;
     mailer.send(&email_msg).map_err(map_smtp_error)?;
     Ok(())
 }
 
-/// Sends an outbox payload synchronously without a shared pool.
+/// Sends an outbox payload synchronously without a shared transport cache.
 /// @since 261219
 pub fn send_outbox_blocking(
     cfg: &EmailConfig,
     to: &str,
     payload: &OutboxMailPayload,
 ) -> Result<(), SmtpDeliveryError> {
-    let pool = SmtpTransportPool::new();
-    send_outbox_with_pool_blocking(cfg, &pool, to, payload)
+    let cache = SmtpTransportCache::new();
+    send_outbox_with_cache_blocking(cfg, &cache, to, payload)
 }
 
 /// Blocks until the SMTP server accepts the transactional email or `SMTP_TIMEOUT` passes.
@@ -1029,36 +913,22 @@ mod tests {
     }
 
     #[test]
-    fn multi_lane_resolves_sender_identity_reply_to_and_fails_fast_on_unknown_transport() {
+    fn multi_lane_resolves_sender_identity_and_reply_to() {
         let mut cfg = sample_cfg();
-        cfg.transports.insert(
-            "campaign_esp".into(),
-            SmtpTransportCfg {
-                host: "smtp.esp.example.com".into(),
-                port: Some(465),
-                tls_mode: SmtpTlsMode::Auto,
-                username: "apikey".into(),
-                password: "pw".into(),
-                timeout_secs: 12,
-            },
-        );
         cfg.lanes.transactional = EmailLaneCfg {
             from_email: Some("notifications@hachimi.world".into()),
             from_name: Some("基米天堂".into()),
             reply_to: Some("support@hachimi.world".into()),
-            transport: None,
         };
         cfg.lanes.activity_digest = EmailLaneCfg {
             from_email: Some("notifications@hachimi.world".into()),
             from_name: None, // defaults to "基米天堂通知"
             reply_to: Some("support@hachimi.world".into()),
-            transport: None,
         };
         cfg.lanes.campaign = EmailLaneCfg {
-            from_email: Some("hello@news.hachimi.world".into()),
+            from_email: Some("notifications@hachimi.world".into()),
             from_name: Some("基米天堂".into()),
             reply_to: Some("support@hachimi.world".into()),
-            transport: Some("campaign_esp".into()),
         };
 
         cfg.validate().unwrap();
@@ -1067,22 +937,18 @@ mod tests {
         assert_eq!(sec.from_email, "noreply@hachimi.world");
         assert_eq!(sec.from_name, "基米天堂");
         assert_eq!(sec.reply_to_email, None);
-        assert_eq!(sec.transport_key, "default");
 
         let digest = cfg.resolve_lane(EmailKind::ActivityDigest).unwrap();
         assert_eq!(digest.from_email, "notifications@hachimi.world");
         assert_eq!(digest.from_name, "基米天堂通知");
         assert_eq!(digest.reply_to_email.as_deref(), Some("support@hachimi.world"));
-        assert_eq!(digest.transport_key, "default");
 
         let camp = cfg.resolve_lane(EmailKind::Campaign).unwrap();
-        assert_eq!(camp.from_email, "hello@news.hachimi.world");
-        assert_eq!(camp.transport_key, "campaign_esp");
-        assert_eq!(camp.smtp.host, "smtp.esp.example.com");
-        assert_eq!(camp.smtp.port, Some(465));
+        assert_eq!(camp.from_email, "notifications@hachimi.world");
+        assert_eq!(camp.reply_to_email.as_deref(), Some("support@hachimi.world"));
 
-        // Unknown transport must fail fast rather than silently falling back to primary MTA IP
-        cfg.lanes.campaign.transport = Some("typo_esp".into());
+        // Invalid email address on any lane fails fast at startup validation
+        cfg.lanes.campaign.from_email = Some("not-an-email".into());
         assert!(cfg.validate().is_err());
         assert_eq!(
             cfg.resolve_lane(EmailKind::Campaign).unwrap_err().kind,
@@ -1097,7 +963,6 @@ mod tests {
             from_email: Some("notifications@hachimi.world".into()),
             from_name: None,
             reply_to: Some("support@hachimi.world".into()),
-            transport: None,
         };
         let digest_profile = cfg.resolve_lane(EmailKind::ActivityDigest).unwrap();
         let unsub =
@@ -1139,44 +1004,6 @@ mod tests {
             .unwrap_err();
             assert_eq!(err.kind, DeliveryErrorKind::ConfigError);
         }
-    }
-
-    #[test]
-    fn smtp_transport_selects_starttls_on_587_and_respects_explicit_tls_mode() {
-        let base = SmtpTransportCfg {
-            host: "smtp.esp.example.com".into(),
-            port: None,
-            tls_mode: SmtpTlsMode::Auto,
-            username: "apikey".into(),
-            password: "pw".into(),
-            timeout_secs: 10,
-        };
-        assert!(!base.uses_starttls());
-        assert!(build_smtp_transport(&base).is_ok());
-
-        let auto_465 = SmtpTransportCfg { port: Some(465), ..base.clone() };
-        assert!(!auto_465.uses_starttls());
-        assert!(build_smtp_transport(&auto_465).is_ok());
-
-        let auto_587 = SmtpTransportCfg { port: Some(587), ..base.clone() };
-        assert!(auto_587.uses_starttls());
-        assert!(build_smtp_transport(&auto_587).is_ok());
-
-        let explicit_starttls_2587 = SmtpTransportCfg {
-            port: Some(2587),
-            tls_mode: SmtpTlsMode::StartTls,
-            ..base.clone()
-        };
-        assert!(explicit_starttls_2587.uses_starttls());
-        assert!(build_smtp_transport(&explicit_starttls_2587).is_ok());
-
-        let explicit_implicit_587 = SmtpTransportCfg {
-            port: Some(587),
-            tls_mode: SmtpTlsMode::ImplicitTls,
-            ..base
-        };
-        assert!(!explicit_implicit_587.uses_starttls());
-        assert!(build_smtp_transport(&explicit_implicit_587).is_ok());
     }
 
     #[test]

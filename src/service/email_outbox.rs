@@ -12,7 +12,7 @@ use crate::service::email_preferences::{
 };
 use crate::service::mailer::{
     self, classify_email_provider, DeliveryErrorKind, EmailConfig, NotificationEmail,
-    OutboxMailPayload, SmtpDeliveryError, SmtpTransportPool, ValidatedUnsubscribeUrl,
+    OutboxMailPayload, SmtpDeliveryError, SmtpTransportCache, ValidatedUnsubscribeUrl,
 };
 pub use crate::service::mailer::{
     EmailKind, PRIORITY_ACTIVITY_DIGEST, PRIORITY_CAMPAIGN, PRIORITY_SECURITY,
@@ -234,7 +234,7 @@ pub async fn relay_with_pacing(
     };
 
     let started = Instant::now();
-    let transport_pool = SmtpTransportPool::new();
+    let transport_cache = SmtpTransportCache::new();
     let mut last_bulk_send: Option<Instant> = None;
     let mut attempted = 0;
     loop {
@@ -265,16 +265,8 @@ pub async fn relay_with_pacing(
                     break;
                 }
 
-                // Yield while a direct OTP verification code is actively transmitting on the shared default MTA.
-                let uses_default_mta = email_cfg
-                    .lanes
-                    .get(EmailKind::from_stored(&email.kind))
-                    .transport
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .is_none();
-                if uses_default_mta && mailer::is_auth_send_active() {
+                // Yield while a direct OTP verification code is actively transmitting on the shared MTA.
+                if mailer::is_auth_send_active() {
                     if started.elapsed() + AUTH_YIELD_PAUSE >= RUN_BUDGET {
                         return Ok(attempted);
                     }
@@ -303,7 +295,7 @@ pub async fn relay_with_pacing(
             }
 
             let send_started = Instant::now();
-            let result = send(email_cfg, &transport_pool, &email).await;
+            let result = send(email_cfg, &transport_cache, &email).await;
             let elapsed_secs = send_started.elapsed().as_secs_f64();
             if is_optional_bulk {
                 last_bulk_send = Some(Instant::now());
@@ -320,7 +312,7 @@ pub async fn relay_with_pacing(
 
 async fn send(
     email_cfg: &EmailConfig,
-    transport_pool: &SmtpTransportPool,
+    transport_cache: &SmtpTransportCache,
     email: &EmailOutbox,
 ) -> Result<(), SmtpDeliveryError> {
     let list_unsubscribe_url = match &email.list_unsubscribe_url {
@@ -332,7 +324,7 @@ async fn send(
         None => None,
     };
     let email_cfg = email_cfg.clone();
-    let transport_pool = transport_pool.clone();
+    let transport_cache = transport_cache.clone();
     let to = email.to_address.clone();
     let payload = OutboxMailPayload {
         kind: EmailKind::from_stored(&email.kind),
@@ -342,7 +334,7 @@ async fn send(
         list_unsubscribe_url,
     };
     tokio::task::spawn_blocking(move || {
-        mailer::send_outbox_with_pool_blocking(&email_cfg, &transport_pool, &to, &payload)
+        mailer::send_outbox_with_cache_blocking(&email_cfg, &transport_cache, &to, &payload)
     })
     .await
     .map_err(|join_err| SmtpDeliveryError {
