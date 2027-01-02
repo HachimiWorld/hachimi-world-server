@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            SELECT\n                id,\n                user_id as \"user_id: _\",\n                category,\n                enabled,\n                via,\n                context,\n                create_time\n            FROM email_preference_events\n            WHERE user_id = $1 ORDER BY create_time DESC, id DESC LIMIT $2",
+  "query": "\n            SELECT\n                id,\n                user_id as \"user_id: _\",\n                category,\n                enabled,\n                via,\n                attribution,\n                create_time\n            FROM email_preference_events\n            WHERE user_id = $1 ORDER BY create_time DESC, id DESC LIMIT $2",
   "describe": {
     "columns": [
       {
@@ -60,12 +60,12 @@
       },
       {
         "ordinal": 5,
-        "name": "context",
+        "name": "attribution",
         "type_info": "Text",
         "origin": {
           "Table": {
             "table": "email_preference_events",
-            "name": "context"
+            "name": "attribution"
           }
         }
       },
@@ -97,5 +97,5 @@
       false
     ]
   },
-  "hash": "0ad45cf748172dc262aa3271268463d8214e56c8065ee0e9656b73b147eb6f78"
+  "hash": "299e6e7812d19c6f84ad24c01df35b46d174cd329000ea91e536f7cd27246b7b"
 }

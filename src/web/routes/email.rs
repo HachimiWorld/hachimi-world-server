@@ -143,7 +143,7 @@ async fn one_click_unsubscribe(
         claims.u,
         claims.c,
         PreferenceUpdateVia::OneClickPost,
-        claims.ctx.as_deref(),
+        claims.attr.as_deref(),
     )
     .await
     {
@@ -219,7 +219,7 @@ async fn update_preferences_by_token(
         claims.u,
         patch,
         PreferenceUpdateVia::WebPage,
-        claims.ctx.as_deref(),
+        claims.attr.as_deref(),
     )
     .await?;
     ok!(TokenEmailPreferencesResp {

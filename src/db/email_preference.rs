@@ -41,7 +41,7 @@ macro_rules! query_email_preference_events {
                 category,
                 enabled,
                 via,
-                context,
+                attribution,
                 create_time
             FROM email_preference_events
             "#
@@ -56,7 +56,7 @@ macro_rules! query_email_preference_events {
                 category,
                 enabled,
                 via,
-                context,
+                attribution,
                 create_time
             FROM email_preference_events
             "# + $extra,
@@ -77,7 +77,7 @@ pub struct UserEmailPreference {
 }
 
 /// Append-only record of an email preference state transition.
-/// `context` is an opaque attribution envelope passed in by the upstream caller (e.g. embedded in
+/// `attribution` is an opaque envelope passed in by the upstream caller (e.g. embedded in
 /// an unsubscribe link) and stored verbatim without interpretation by the email module.
 /// @since 270102
 #[derive(sqlx::FromRow, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,7 +87,7 @@ pub struct EmailPreferenceEvent {
     pub category: String,
     pub enabled: bool,
     pub via: String,
-    pub context: Option<String>,
+    pub attribution: Option<String>,
     pub create_time: DateTime<Utc>,
 }
 
@@ -152,7 +152,7 @@ impl EmailPreferenceEventDao {
         category: &str,
         enabled: bool,
         via: &str,
-        context: Option<&str>,
+        attribution: Option<&str>,
         create_time: DateTime<Utc>,
     ) -> sqlx::Result<i64> {
         sqlx::query!(
@@ -161,7 +161,7 @@ impl EmailPreferenceEventDao {
                 category,
                 enabled,
                 via,
-                context,
+                attribution,
                 create_time
             ) VALUES ($1, $2, $3, $4, $5, $6)
             RETURNING id",
@@ -169,7 +169,7 @@ impl EmailPreferenceEventDao {
             category,
             enabled,
             via,
-            context,
+            attribution,
             create_time,
         )
         .fetch_one(executor)
@@ -191,14 +191,14 @@ impl EmailPreferenceEventDao {
         .await
     }
 
-    pub async fn list_by_context<'e>(
+    pub async fn list_by_attribution<'e>(
         executor: impl PgExecutor<'e>,
-        context: &str,
+        attribution: &str,
         limit: i64,
     ) -> sqlx::Result<Vec<EmailPreferenceEvent>> {
         query_email_preference_events!(
-            "WHERE context = $1 ORDER BY create_time DESC, id DESC LIMIT $2",
-            context,
+            "WHERE attribution = $1 ORDER BY create_time DESC, id DESC LIMIT $2",
+            attribution,
             limit
         )
         .fetch_all(executor)

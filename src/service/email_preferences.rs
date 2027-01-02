@@ -31,9 +31,9 @@ use tracing::warn;
 
 /// Unsubscribe tokens remain valid for 365 days from issuance.
 pub const TOKEN_MAX_AGE_SECS: i64 = 365 * 24 * 3600;
-/// Maximum byte length of an opaque attribution envelope (`ctx`) embedded in an unsubscribe token
-/// and stored in `email_preference_events.context`.
-pub const MAX_ATTRIBUTION_CONTEXT_LEN: usize = 128;
+/// Maximum byte length of an opaque attribution envelope (`attr`) embedded in an unsubscribe token
+/// and stored in `email_preference_events.attribution`.
+pub const MAX_ATTRIBUTION_LEN: usize = 128;
 const MAX_CLOCK_SKEW_SECS: i64 = 300;
 const TOKEN_VERSION_PREFIX: &str = "v1";
 
@@ -499,7 +499,7 @@ pub async fn get_preferences(pool: &PgPool, user_id: UserId) -> sqlx::Result<Ema
 }
 
 /// Applies a partial preference update inside one transaction, atomically appending one
-/// `email_preference_events` row per actual state transition (carrying any opaque `context`
+/// `email_preference_events` row per actual state transition (carrying any opaque `attribution`
 /// envelope verbatim), and emits low-cardinality metrics. Returns the updated preferences.
 /// @since 261219
 pub async fn update_preferences(
@@ -507,10 +507,10 @@ pub async fn update_preferences(
     user_id: UserId,
     patch: EmailPreferencesPatch,
     via: PreferenceUpdateVia,
-    context: Option<&str>,
+    attribution: Option<&str>,
 ) -> sqlx::Result<EmailPreferences> {
     let now = Utc::now();
-    let normalized_ctx = context.map(str::trim).filter(|s| !s.is_empty());
+    let normalized_attr = attribution.map(str::trim).filter(|s| !s.is_empty());
     let mut tx = pool.begin().await?;
     let existing_rows = UserEmailPreferenceDao::list_by_user_id(&mut *tx, user_id).await?;
     let mut current = EmailPreferences::default();
@@ -541,7 +541,7 @@ pub async fn update_preferences(
                 category.as_str(),
                 enabled,
                 via.as_str(),
-                normalized_ctx,
+                normalized_attr,
                 now,
             )
             .await?;
@@ -582,16 +582,16 @@ pub async fn list_preference_events_by_user(
     EmailPreferenceEventDao::list_by_user_id(pool, user_id, limit).await
 }
 
-/// Lists recent preference transition events tagged with an opaque caller `context` envelope
+/// Lists recent preference transition events tagged with an opaque caller `attribution` envelope
 /// (newest first), allowing upstream domains (e.g. campaigns, digests) to query attribution
 /// without coupling this module to their schema.
 /// @since 270102
-pub async fn list_preference_events_by_context(
+pub async fn list_preference_events_by_attribution(
     pool: &PgPool,
-    context: &str,
+    attribution: &str,
     limit: i64,
 ) -> sqlx::Result<Vec<EmailPreferenceEvent>> {
-    EmailPreferenceEventDao::list_by_context(pool, context, limit).await
+    EmailPreferenceEventDao::list_by_attribution(pool, attribution, limit).await
 }
 
 /// Unsubscribes all categories covered by `scope` (`enabled = false`). Idempotent.
@@ -601,13 +601,13 @@ pub async fn unsubscribe_scope(
     user_id: UserId,
     scope: UnsubscribeScope,
     via: PreferenceUpdateVia,
-    context: Option<&str>,
+    attribution: Option<&str>,
 ) -> sqlx::Result<EmailPreferences> {
     let mut patch = EmailPreferencesPatch::default();
     for cat in scope.categories() {
         patch.set(cat, false);
     }
-    update_preferences(pool, user_id, patch, via, context).await
+    update_preferences(pool, user_id, patch, via, attribution).await
 }
 
 // ─── Address-Level Hard Bounce Suppression ───────────────────────────
@@ -667,8 +667,8 @@ pub async fn record_address_suppression(
 
 /// Compact signed payload inside `v1.<payload_b64url>.<hmac_b64url>`.
 /// Never contains raw email addresses or PII; binds to the recipient's current email via `efp`.
-/// `ctx` is an optional opaque attribution envelope supplied by the caller and echoed into
-/// `email_preference_events.context` when the link triggers a preference change.
+/// `attr` is an optional opaque attribution envelope supplied by the caller and echoed into
+/// `email_preference_events.attribution` when the link triggers a preference change.
 /// @since 261219
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnsubscribeTokenClaims {
@@ -677,26 +677,24 @@ pub struct UnsubscribeTokenClaims {
     /// First 16 hex chars of `SHA-256(lower(btrim(recipient_email)))` at signing time.
     /// @since 261231
     pub efp: String,
-    /// Optional opaque attribution envelope (<= [MAX_ATTRIBUTION_CONTEXT_LEN] bytes, no control chars).
+    /// Optional opaque attribution envelope (<= [MAX_ATTRIBUTION_LEN] bytes, no control chars).
     /// @since 270102
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ctx: Option<String>,
+    pub attr: Option<String>,
     pub iat: i64,
 }
 
-/// Validates and trims an opaque caller attribution context before embedding it in a signed URL.
+/// Validates and trims an opaque caller attribution envelope before embedding it in a signed URL.
 /// @since 270102
-pub fn normalize_attribution_context(raw: Option<&str>) -> anyhow::Result<Option<String>> {
+pub fn normalize_attribution(raw: Option<&str>) -> anyhow::Result<Option<String>> {
     let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(None);
     };
-    if trimmed.len() > MAX_ATTRIBUTION_CONTEXT_LEN {
-        bail!(
-            "attribution context exceeds maximum length of {MAX_ATTRIBUTION_CONTEXT_LEN} bytes"
-        );
+    if trimmed.len() > MAX_ATTRIBUTION_LEN {
+        bail!("attribution exceeds maximum length of {MAX_ATTRIBUTION_LEN} bytes");
     }
     if trimmed.chars().any(|c| c.is_control()) {
-        bail!("attribution context must not contain control characters");
+        bail!("attribution must not contain control characters");
     }
     Ok(Some(trimmed.to_string()))
 }
@@ -812,19 +810,19 @@ pub fn build_unsubscribe_links(
     user_id: UserId,
     recipient_email: &str,
     scope: UnsubscribeScope,
-    attribution_context: Option<&str>,
+    attribution: Option<&str>,
     now: DateTime<Utc>,
 ) -> anyhow::Result<SignedUnsubscribeLinks> {
     let extras = delivery_extras_cfg(config)?;
     let secret = resolve_unsubscribe_secret(config)?;
-    let ctx = normalize_attribution_context(attribution_context)?;
+    let attr = normalize_attribution(attribution)?;
     let token = sign_unsubscribe_token(
         &secret,
         &UnsubscribeTokenClaims {
             u: user_id,
             c: scope,
             efp: email_address_fingerprint(recipient_email),
-            ctx,
+            attr,
             iat: now.timestamp(),
         },
     )?;
@@ -953,7 +951,7 @@ mod tests {
             u: UserId(100042),
             c: UnsubscribeScope::ACTIVITY_DIGEST,
             efp: email_address_fingerprint("alice@qq.com"),
-            ctx: Some("opaque:digest-42".into()),
+            attr: Some("opaque:digest-42".into()),
             iat: now.timestamp(),
         };
 
@@ -1053,16 +1051,16 @@ mod tests {
     }
 
     #[test]
-    fn normalize_attribution_context_trims_and_enforces_envelope_bounds() {
-        assert_eq!(normalize_attribution_context(None).unwrap(), None);
-        assert_eq!(normalize_attribution_context(Some("   ")).unwrap(), None);
+    fn normalize_attribution_trims_and_enforces_envelope_bounds() {
+        assert_eq!(normalize_attribution(None).unwrap(), None);
+        assert_eq!(normalize_attribution(Some("   ")).unwrap(), None);
         assert_eq!(
-            normalize_attribution_context(Some("  campaign:42 ")).unwrap().as_deref(),
+            normalize_attribution(Some("  campaign:42 ")).unwrap().as_deref(),
             Some("campaign:42")
         );
-        assert!(normalize_attribution_context(Some("bad\nctx")).is_err());
-        let too_long = "a".repeat(MAX_ATTRIBUTION_CONTEXT_LEN + 1);
-        assert!(normalize_attribution_context(Some(&too_long)).is_err());
+        assert!(normalize_attribution(Some("bad\nattr")).is_err());
+        let too_long = "a".repeat(MAX_ATTRIBUTION_LEN + 1);
+        assert!(normalize_attribution(Some(&too_long)).is_err());
     }
 
     #[test]

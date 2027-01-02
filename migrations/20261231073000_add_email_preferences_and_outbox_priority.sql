@@ -12,7 +12,7 @@ CREATE TABLE user_email_preferences
 );
 
 -- Append-only event log of email preference state transitions.
--- `context` is an opaque attribution envelope supplied by the upstream caller (e.g. when minting an
+-- `attribution` is an opaque envelope supplied by the upstream caller (e.g. when minting an
 -- unsubscribe link) and recorded verbatim without this module interpreting its business meaning.
 CREATE TABLE email_preference_events
 (
@@ -21,16 +21,16 @@ CREATE TABLE email_preference_events
     category    TEXT        NOT NULL,
     enabled     BOOLEAN     NOT NULL,
     via         TEXT        NOT NULL, -- 'in_app' | 'web_page' | 'one_click_post'
-    context     TEXT,
+    attribution TEXT,
     create_time TIMESTAMPTZ NOT NULL
 );
 
 CREATE INDEX idx_email_preference_events_user_time
     ON email_preference_events (user_id, create_time DESC, id DESC);
 
-CREATE INDEX idx_email_preference_events_context_time
-    ON email_preference_events (context, create_time DESC, id DESC)
-    WHERE context IS NOT NULL;
+CREATE INDEX idx_email_preference_events_attribution_time
+    ON email_preference_events (attribution, create_time DESC, id DESC)
+    WHERE attribution IS NOT NULL;
 
 -- Address-level suppression list keyed by SHA-256 hex of lower(btrim(email)) so raw email PII is not duplicated.
 -- Hard bounces (e.g. SMTP 550 user unknown) are recorded immediately without retrying, protecting shared MTA IP reputation.

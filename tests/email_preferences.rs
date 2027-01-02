@@ -5,7 +5,7 @@ use crate::common::{CommonParse, with_test_environment};
 use chrono::Utc;
 use hachimi_world_server::db::user::UserId;
 use hachimi_world_server::service::email_preferences::{
-    build_unsubscribe_links, list_preference_events_by_context, list_preference_events_by_user,
+    build_unsubscribe_links, list_preference_events_by_attribution, list_preference_events_by_user,
     EmailCategory, EmailPreferenceItem, EmailPreferenceItemInput, EmailPreferences,
     EmailPreferencesPatch, EmailPreferencesResp, PreferenceUpdateVia, UnsubscribeScope,
     UpdateEmailPreferencesReq,
@@ -113,14 +113,14 @@ async fn test_logged_in_email_preferences_default_opt_in_and_partial_patch() {
             .unwrap();
         assert_eq!(reloaded, updated);
 
-        // Append-only event log recorded the 2 real transitions (`in_app`, no opaque context)
+        // Append-only event log recorded the 2 real transitions (`in_app`, no attribution)
         let events_after_first = list_preference_events_by_user(&env.pool, user.uid, 20)
             .await
             .unwrap();
         assert_eq!(events_after_first.len(), 2);
         assert!(events_after_first
             .iter()
-            .all(|e| !e.enabled && e.via == "in_app" && e.context.is_none()));
+            .all(|e| !e.enabled && e.via == "in_app" && e.attribution.is_none()));
 
         // Re-submitting the identical state is idempotent and appends 0 duplicate events
         let _: EmailPreferencesResp = env
@@ -295,7 +295,7 @@ async fn test_get_unsubscribe_redirects_without_mutating_and_post_executes_rfc80
         assert!(!prefs_after_form.get(EmailCategory::COMMENT));
         assert!(prefs_after_form.get(EmailCategory::REPLY));
 
-        // 4. Apple Mail / RFC 8058 §3.2 multipart/form-data POST with opaque attribution context envelope
+        // 4. Apple Mail / RFC 8058 §3.2 multipart/form-data POST with opaque attribution envelope
         let campaign_links = build_unsubscribe_links(
             &env.app_state.config,
             uid,
@@ -352,7 +352,7 @@ async fn test_get_unsubscribe_redirects_without_mutating_and_post_executes_rfc80
         .await
         .unwrap();
 
-        let attributed = list_preference_events_by_context(&env.pool, "opaque:batch-42", 10)
+        let attributed = list_preference_events_by_attribution(&env.pool, "opaque:batch-42", 10)
             .await
             .unwrap();
         assert_eq!(attributed.len(), 1);
@@ -360,7 +360,7 @@ async fn test_get_unsubscribe_redirects_without_mutating_and_post_executes_rfc80
         assert_eq!(attributed[0].category, "campaign");
         assert!(!attributed[0].enabled);
         assert_eq!(attributed[0].via, "one_click_post");
-        assert_eq!(attributed[0].context.as_deref(), Some("opaque:batch-42"));
+        assert_eq!(attributed[0].attribution.as_deref(), Some("opaque:batch-42"));
 
         // 5. Missing token or tampered token returns HTTP 400 Bad Request
         let missing_resp = no_redirect
@@ -475,7 +475,7 @@ async fn test_web_token_preferences_read_update_and_one_click_resubscribe() {
         assert_eq!(resubscribed.items, EmailPreferences::default().items());
 
         // Both unsubscribe (5 rows) and resubscribe (5 rows) are preserved in append-only event log
-        let web_events = list_preference_events_by_context(&env.pool, "digest:2027-01-02", 20)
+        let web_events = list_preference_events_by_attribution(&env.pool, "digest:2027-01-02", 20)
             .await
             .unwrap();
         assert_eq!(web_events.len(), 10);
