@@ -429,3 +429,104 @@ async fn test_bulk_soft_bounce_gives_up_after_three_attempts() {
         assert!(final_row.dead_time.is_some());
     }).await
 }
+
+#[tokio::test]
+async fn test_config_error_dead_letters_without_suppressing_and_bulk_pacing_applies() {
+    with_test_environment(|env| async move {
+        let red_lock = RedLock::new(env.redis.clone()).unwrap();
+        let now = Utc::now();
+
+        // 1. A malformed list_unsubscribe_url in DB fails with ConfigError on attempt 1 without suppressing the address.
+        let bad_url_id = Uuid::now_v7();
+        EmailOutboxDao::insert(
+            &env.pool,
+            &EmailOutbox {
+                id: bad_url_id,
+                to_address: "configerr@example.com".into(),
+                subject: "Digest".into(),
+                body: "Body".into(),
+                kind: email_outbox::EmailKind::ActivityDigest.as_str().into(),
+                priority: email_outbox::PRIORITY_ACTIVITY_DIGEST,
+                html_body: None,
+                list_unsubscribe_url: Some("http://evil.example.com/unsub".into()),
+                available_time: now,
+                attempt_count: 0,
+                sent_time: None,
+                dead_time: None,
+                error_kind: None,
+                last_error: None,
+                create_time: now,
+            },
+        )
+        .await
+        .unwrap();
+
+        // 2. Two valid bulk emails spaced by `bulk_min_interval` (30ms) both succeed and respect pacing.
+        let valid_unsub = hachimi_world_server::service::mailer::ValidatedUnsubscribeUrl::parse(
+            "https://api.hachimi.world/email/unsubscribe?token=v1.a.b",
+        )
+        .unwrap();
+        let mut tx = env.pool.begin().await.unwrap();
+        let bulk1 = email_outbox::enqueue_with_options(
+            &mut tx,
+            "paced1@example.com",
+            NotificationEmail { subject: "D1".into(), body: "B1".into() },
+            email_outbox::EnqueueOptions {
+                kind: email_outbox::EmailKind::ActivityDigest,
+                available_time: now,
+                html_body: Some("<p>D1</p>".into()),
+                list_unsubscribe_url: Some(valid_unsub.clone()),
+            },
+        )
+        .await
+        .unwrap();
+        let bulk2 = email_outbox::enqueue_with_options(
+            &mut tx,
+            "paced2@example.com",
+            NotificationEmail { subject: "D2".into(), body: "B2".into() },
+            email_outbox::EnqueueOptions {
+                kind: email_outbox::EmailKind::ActivityDigest,
+                available_time: now,
+                html_body: None,
+                list_unsubscribe_url: Some(valid_unsub),
+            },
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+
+        let started = std::time::Instant::now();
+        let attempted = email_outbox::relay_with_pacing(
+            &env.pool,
+            &red_lock,
+            &disabled_email(),
+            std::time::Duration::from_millis(30),
+        )
+        .await
+        .unwrap();
+        let elapsed = started.elapsed();
+
+        assert_eq!(attempted, 3);
+        assert!(
+            elapsed >= std::time::Duration::from_millis(25),
+            "bulk pacing interval must separate consecutive bulk sends (elapsed: {elapsed:?})"
+        );
+
+        let bad_row = EmailOutboxDao::get_by_id(&env.pool, bad_url_id).await.unwrap().unwrap();
+        assert_eq!(bad_row.attempt_count, 1);
+        assert!(bad_row.dead_time.is_some() && bad_row.sent_time.is_none());
+        assert_eq!(bad_row.error_kind.as_deref(), Some("config_error"));
+        assert!(
+            !hachimi_world_server::service::email_preferences::is_address_suppressed(
+                &env.pool,
+                "configerr@example.com"
+            )
+            .await
+            .unwrap(),
+            "ConfigError must not permanently suppress the recipient address"
+        );
+
+        assert!(EmailOutboxDao::get_by_id(&env.pool, bulk1).await.unwrap().unwrap().sent_time.is_some());
+        assert!(EmailOutboxDao::get_by_id(&env.pool, bulk2).await.unwrap().unwrap().sent_time.is_some());
+    }).await
+}

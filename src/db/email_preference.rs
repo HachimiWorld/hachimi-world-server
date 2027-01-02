@@ -35,38 +35,6 @@ macro_rules! query_user_email_preferences {
     };
 }
 
-macro_rules! query_email_address_suppressions {
-    () => {
-        sqlx::query_as!(
-            EmailAddressSuppression, r#"
-            SELECT
-                email_sha256,
-                reason,
-                last_smtp_code,
-                last_error,
-                first_suppressed_at,
-                updated_at
-            FROM email_address_suppressions
-            "#
-        )
-    };
-    ($extra:literal $(, $arg:expr)* $(,)?) => {
-        sqlx::query_as!(
-            EmailAddressSuppression, r#"
-            SELECT
-                email_sha256,
-                reason,
-                last_smtp_code,
-                last_error,
-                first_suppressed_at,
-                updated_at
-            FROM email_address_suppressions
-            "# + $extra,
-            $($arg),*
-        )
-    };
-}
-
 /// Source-of-truth per-category email preference for a user.
 /// Categories without a row default to `enabled = true`.
 /// @since 261219
@@ -107,20 +75,6 @@ impl UserEmailPreferenceDao {
         .await
     }
 
-    pub async fn get_by_user_and_category<'e>(
-        executor: impl PgExecutor<'e>,
-        user_id: UserId,
-        category: &str,
-    ) -> sqlx::Result<Option<UserEmailPreference>> {
-        query_user_email_preferences!(
-            "WHERE user_id = $1 AND category = $2",
-            user_id as UserId,
-            category
-        )
-        .fetch_optional(executor)
-        .await
-    }
-
     pub async fn upsert<'e>(
         executor: impl PgExecutor<'e>,
         value: &UserEmailPreference,
@@ -155,15 +109,6 @@ impl UserEmailPreferenceDao {
 pub struct EmailAddressSuppressionDao;
 
 impl EmailAddressSuppressionDao {
-    pub async fn get_by_hash<'e>(
-        executor: impl PgExecutor<'e>,
-        email_sha256: &str,
-    ) -> sqlx::Result<Option<EmailAddressSuppression>> {
-        query_email_address_suppressions!("WHERE email_sha256 = $1", email_sha256)
-            .fetch_optional(executor)
-            .await
-    }
-
     pub async fn exists_by_hash<'e>(
         executor: impl PgExecutor<'e>,
         email_sha256: &str,
@@ -207,19 +152,6 @@ impl EmailAddressSuppressionDao {
         .execute(executor)
         .await?;
         Ok(())
-    }
-
-    pub async fn delete_by_hash<'e>(
-        executor: impl PgExecutor<'e>,
-        email_sha256: &str,
-    ) -> sqlx::Result<bool> {
-        sqlx::query!(
-            "DELETE FROM email_address_suppressions WHERE email_sha256 = $1",
-            email_sha256
-        )
-        .execute(executor)
-        .await
-        .map(|res| res.rows_affected() > 0)
     }
 
     pub async fn delete_by_hash_and_reason<'e>(

@@ -9,7 +9,7 @@
 
 use crate::service::email_preferences::{
     self, append_token_query, delivery_extras_cfg, resolve_unsubscribe_secret, EmailPreferenceItem,
-    EmailPreferencesPatch, PreferenceSource,
+    EmailPreferenceItemInput, EmailPreferencesPatch, PreferenceSource, PreferenceUpdateError,
 };
 use crate::web::result::WebResult;
 use crate::web::routes::since;
@@ -26,7 +26,6 @@ use axum::Json;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::collections::BTreeMap;
 use tracing::error;
 
 /// @since 261219
@@ -66,8 +65,12 @@ pub struct TokenEmailPreferencesResp {
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct UpdateTokenEmailPreferencesReq {
     pub token: String,
-    /// Map of category key -> desired enabled state; omitted categories remain unchanged.
-    pub updates: BTreeMap<String, bool>,
+    /// Category updates dispatched to each category's adapter; omitted categories remain unchanged.
+    pub items: Vec<EmailPreferenceItemInput>,
+}
+
+fn json_error(status: StatusCode, code: &str, msg: &str) -> Response {
+    (status, Json(json!({ "ok": false, "data": { "code": code, "msg": msg } }))).into_response()
 }
 
 /// `GET /api/email/unsubscribe?token=...`: never mutates state so mail link scanners and anti-phishing
@@ -102,28 +105,14 @@ async fn one_click_unsubscribe(
         .or_else(|| extract_form_token(&headers, &body));
 
     let Some(token) = token else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({
-                "ok": false,
-                "data": { "code": "invalid_token", "msg": "Missing unsubscribe token" }
-            })),
-        )
-            .into_response();
+        return json_error(StatusCode::BAD_REQUEST, "invalid_token", "Missing unsubscribe token");
     };
 
     let secret = match resolve_unsubscribe_secret(&state.config) {
         Ok(s) => s,
         Err(e) => {
             error!("Failed to resolve unsubscribe HMAC secret: {e:#}");
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({
-                    "ok": false,
-                    "data": { "code": "internal_error", "msg": "Internal server error" }
-                })),
-            )
-                .into_response();
+            return json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", "Internal server error");
         }
     };
 
@@ -137,25 +126,15 @@ async fn one_click_unsubscribe(
     {
         Ok(Ok(claims)) => claims,
         Ok(Err(_)) => {
-            return (
+            return json_error(
                 StatusCode::BAD_REQUEST,
-                Json(json!({
-                    "ok": false,
-                    "data": { "code": "invalid_token", "msg": "Invalid or expired unsubscribe token" }
-                })),
-            )
-                .into_response();
+                "invalid_token",
+                "Invalid or expired unsubscribe token",
+            );
         }
         Err(e) => {
             error!("Failed to verify one-click unsubscribe token: {e:#}");
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({
-                    "ok": false,
-                    "data": { "code": "internal_error", "msg": "Internal server error" }
-                })),
-            )
-                .into_response();
+            return json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", "Internal server error");
         }
     };
 
@@ -169,14 +148,7 @@ async fn one_click_unsubscribe(
     .await
     {
         error!(uid = claims.u.0, "Failed to persist one-click email unsubscribe: {e:#}");
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({
-                "ok": false,
-                "data": { "code": "internal_error", "msg": "Internal server error" }
-            })),
-        )
-            .into_response();
+        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", "Internal server error");
     }
 
     (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
@@ -233,9 +205,14 @@ async fn update_preferences_by_token(
     else {
         err!("invalid_token", "Invalid or expired unsubscribe token");
     };
-    let patch = match EmailPreferencesPatch::try_from_raw(&req.updates) {
+    let patch = match EmailPreferencesPatch::try_from_items(&req.items) {
         Ok(p) => p,
-        Err(unknown) => err!("invalid_category", "Unknown email preference category: {unknown}"),
+        Err(PreferenceUpdateError::UnknownCategory(unknown)) => {
+            err!("invalid_category", "Unknown email preference category: {unknown}")
+        }
+        Err(PreferenceUpdateError::InvalidValue { category, msg }) => {
+            err!("invalid_preference", "Invalid value for `{category}`: {msg}")
+        }
     };
     let preferences = email_preferences::update_preferences(
         &state.sql_pool,

@@ -15,6 +15,7 @@ use crate::db::CrudDao;
 use crate::service::mailer::ValidatedUnsubscribeUrl;
 use anyhow::Context;
 use chrono::{DateTime, Utc};
+use enum_dispatch::enum_dispatch;
 use metrics::counter;
 use openssl::hash::MessageDigest;
 use openssl::memcmp;
@@ -145,65 +146,146 @@ impl EmailPreferenceGroup {
     }
 }
 
+/// Per-category preference adapter implemented by each notification category/module.
+///
+/// Mirrors [crate::service::ugc::UgcAdapter] and [crate::service::moment::attachment::AttachmentAdapter]:
+/// each category declares its own key, optional umbrella group, default opt-in state, update parsing,
+/// and API rendering. Adding a new category requires only adding an adapter and a variant on
+/// [EmailCategory]; [EmailCategory::iter], [EmailCategory::parse], group membership, [UnsubscribeScope],
+/// and HTTP endpoints discover it automatically.
+/// @since 261231
+#[enum_dispatch]
+pub trait EmailPreferenceAdapter {
+    /// Stable wire and storage key (e.g. `comment`, `reply`, `campaign`).
+    fn name(&self) -> &'static str;
+
+    /// Optional umbrella group this category belongs to (e.g. `activity_digest`).
+    fn group(&self) -> Option<EmailPreferenceGroup>;
+
+    /// Default opt-in state when the user has no persisted row for this category.
+    fn default_enabled(&self) -> bool {
+        true
+    }
+
+    /// Parses and validates an incoming update item for this category.
+    /// Currently resolves a boolean toggle; future categories with richer per-module config can
+    /// override this method without changing the shared endpoint handler.
+    fn parse_update(&self, input: &EmailPreferenceItemInput) -> Result<bool, PreferenceUpdateError> {
+        Ok(input.enabled)
+    }
+
+    /// Renders this category's resolved state as an API response item.
+    fn to_item(&self, enabled: bool) -> EmailPreferenceItem {
+        EmailPreferenceItem {
+            category: self.name().to_string(),
+            group: self.group().map(|g| g.as_str().to_string()),
+            enabled,
+        }
+    }
+}
+
+/// Top-level comments on the user's works, moments, or posts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
+pub struct CommentPref;
+impl EmailPreferenceAdapter for CommentPref {
+    fn name(&self) -> &'static str {
+        "comment"
+    }
+    fn group(&self) -> Option<EmailPreferenceGroup> {
+        Some(EmailPreferenceGroup::ActivityDigest)
+    }
+}
+
+/// Direct replies to the user's comments.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
+pub struct ReplyPref;
+impl EmailPreferenceAdapter for ReplyPref {
+    fn name(&self) -> &'static str {
+        "reply"
+    }
+    fn group(&self) -> Option<EmailPreferenceGroup> {
+        Some(EmailPreferenceGroup::ActivityDigest)
+    }
+}
+
+/// Inline `@` mentions in comments or moments.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
+pub struct MentionPref;
+impl EmailPreferenceAdapter for MentionPref {
+    fn name(&self) -> &'static str {
+        "mention"
+    }
+    fn group(&self) -> Option<EmailPreferenceGroup> {
+        Some(EmailPreferenceGroup::ActivityDigest)
+    }
+}
+
+/// Received likes on works.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
+pub struct LikePref;
+impl EmailPreferenceAdapter for LikePref {
+    fn name(&self) -> &'static str {
+        "like"
+    }
+    fn group(&self) -> Option<EmailPreferenceGroup> {
+        Some(EmailPreferenceGroup::ActivityDigest)
+    }
+}
+
+/// New followers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
+pub struct FollowPref;
+impl EmailPreferenceAdapter for FollowPref {
+    fn name(&self) -> &'static str {
+        "follow"
+    }
+    fn group(&self) -> Option<EmailPreferenceGroup> {
+        Some(EmailPreferenceGroup::ActivityDigest)
+    }
+}
+
+/// Re-engagement / major update / curated community highlight emails (#1569).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
+pub struct CampaignPref;
+impl EmailPreferenceAdapter for CampaignPref {
+    fn name(&self) -> &'static str {
+        "campaign"
+    }
+    fn group(&self) -> Option<EmailPreferenceGroup> {
+        None
+    }
+}
+
 /// Extensible set of persisted user email preference categories (`user_email_preferences.category`).
 ///
-/// Follows the same single-source-of-truth pattern as [crate::service::ugc::UgcKind]: adding a new
-/// category requires only adding a variant here and defining its metadata methods below;
-/// [EmailCategory::iter], [EmailCategory::parse], group membership, [UnsubscribeScope], default
-/// resolution, and HTTP API payloads all discover it automatically.
+/// Each variant carries its [EmailPreferenceAdapter] forwarded via `#[enum_dispatch]`, and
+/// [EnumIter] lists every registered category in canonical API display order.
 /// @since 261219
+#[enum_dispatch(EmailPreferenceAdapter)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, EnumIter)]
 pub enum EmailCategory {
-    /// Top-level comments on the user's works, moments, or posts.
-    Comment,
-    /// Direct replies to the user's comments.
-    Reply,
-    /// Inline `@` mentions in comments or moments.
-    Mention,
-    /// Received likes on works.
-    Like,
-    /// New followers.
-    Follow,
-    /// Re-engagement / major update / curated community highlight emails (#1569).
-    Campaign,
+    Comment(CommentPref),
+    Reply(ReplyPref),
+    Mention(MentionPref),
+    Like(LikePref),
+    Follow(FollowPref),
+    Campaign(CampaignPref),
 }
 
 impl EmailCategory {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Comment => "comment",
-            Self::Reply => "reply",
-            Self::Mention => "mention",
-            Self::Like => "like",
-            Self::Follow => "follow",
-            Self::Campaign => "campaign",
-        }
+    pub const COMMENT: Self = Self::Comment(CommentPref);
+    pub const REPLY: Self = Self::Reply(ReplyPref);
+    pub const MENTION: Self = Self::Mention(MentionPref);
+    pub const LIKE: Self = Self::Like(LikePref);
+    pub const FOLLOW: Self = Self::Follow(FollowPref);
+    pub const CAMPAIGN: Self = Self::Campaign(CampaignPref);
+
+    pub fn as_str(self) -> &'static str {
+        self.name()
     }
 
     pub fn parse(raw: &str) -> Option<Self> {
-        Self::iter().find(|c| c.as_str() == raw)
-    }
-
-    /// Optional umbrella group this category belongs to.
-    pub const fn group(self) -> Option<EmailPreferenceGroup> {
-        match self {
-            Self::Comment | Self::Reply | Self::Mention | Self::Like | Self::Follow => {
-                Some(EmailPreferenceGroup::ActivityDigest)
-            }
-            Self::Campaign => None,
-        }
-    }
-
-    /// Default opt-in state when the user has no persisted row for this category.
-    pub const fn default_enabled(self) -> bool {
-        match self {
-            Self::Comment
-            | Self::Reply
-            | Self::Mention
-            | Self::Like
-            | Self::Follow
-            | Self::Campaign => true,
-        }
+        Self::iter().find(|c| c.name() == raw)
     }
 }
 
@@ -222,7 +304,7 @@ pub enum UnsubscribeScope {
 impl UnsubscribeScope {
     pub const ACTIVITY_DIGEST: Self = Self::Group(EmailPreferenceGroup::ActivityDigest);
 
-    pub const fn as_str(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             Self::Group(group) => group.as_str(),
             Self::Category(category) => category.as_str(),
@@ -299,16 +381,36 @@ pub struct EmailPreferencesResp {
     pub items: Vec<EmailPreferenceItem>,
 }
 
+/// Single category update entry in HTTP update requests (symmetric with [EmailPreferenceItem]).
+/// Each entry is dispatched to its category's [EmailPreferenceAdapter::parse_update].
+/// @since 261231
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct EmailPreferenceItemInput {
+    /// Stable category key (e.g. `comment`, `reply`, `mention`, `like`, `follow`, `campaign`).
+    pub category: String,
+    pub enabled: bool,
+}
+
 /// Partial update payload accepted by logged-in preference update endpoints.
-/// Maps category key -> desired enabled boolean; omitted categories remain unchanged.
+/// Omitted categories remain unchanged.
 /// @since 261219
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct UpdateEmailPreferencesReq {
-    pub updates: BTreeMap<String, bool>,
+    pub items: Vec<EmailPreferenceItemInput>,
+}
+
+/// Validation failure returned when parsing incoming [EmailPreferenceItemInput] entries.
+/// @since 261231
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum PreferenceUpdateError {
+    #[error("Unknown email preference category: {0}")]
+    UnknownCategory(String),
+    #[error("Invalid email preference value for `{category}`: {msg}")]
+    InvalidValue { category: &'static str, msg: String },
 }
 
 /// Resolved email subscription state for one user (each category defaults to
-/// [EmailCategory::default_enabled] when unconfigured).
+/// [EmailPreferenceAdapter::default_enabled] when unconfigured).
 /// @since 261219
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EmailPreferences {
@@ -338,11 +440,7 @@ impl EmailPreferences {
 
     pub fn items(&self) -> Vec<EmailPreferenceItem> {
         EmailCategory::iter()
-            .map(|category| EmailPreferenceItem {
-                category: category.as_str().to_string(),
-                group: category.group().map(|g| g.as_str().to_string()),
-                enabled: self.get(category),
-            })
+            .map(|category| category.to_item(self.get(category)))
             .collect()
     }
 
@@ -365,14 +463,16 @@ impl EmailPreferencesPatch {
         self.updates.insert(category, enabled);
     }
 
-    /// Parses raw wire category keys into a typed patch, rejecting unknown keys loudly.
+    /// Dispatches each wire update entry to its category's [EmailPreferenceAdapter::parse_update],
+    /// rejecting unknown category keys loudly.
     /// @since 261231
-    pub fn try_from_raw(raw: &BTreeMap<String, bool>) -> Result<Self, String> {
+    pub fn try_from_items(items: &[EmailPreferenceItemInput]) -> Result<Self, PreferenceUpdateError> {
         let mut patch = Self::default();
-        for (key, &enabled) in raw {
-            let Some(category) = EmailCategory::parse(key) else {
-                return Err(key.clone());
+        for item in items {
+            let Some(category) = EmailCategory::parse(&item.category) else {
+                return Err(PreferenceUpdateError::UnknownCategory(item.category.clone()));
             };
+            let enabled = category.parse_update(item)?;
             patch.set(category, enabled);
         }
         Ok(patch)
@@ -881,12 +981,109 @@ mod tests {
             );
         }
 
-        // Scope wire roundtrip preserves compact snake_case strings
+        // Scope wire roundtrip preserves compact snake_case strings and rejects unknown values
         let scope_json = serde_json::to_string(&UnsubscribeScope::ACTIVITY_DIGEST).unwrap();
         assert_eq!(scope_json, "\"activity_digest\"");
         assert_eq!(
             serde_json::from_str::<UnsubscribeScope>(&scope_json).unwrap(),
             UnsubscribeScope::ACTIVITY_DIGEST
+        );
+        assert!(serde_json::from_str::<UnsubscribeScope>("\"unknown_scope\"").is_err());
+
+        // PreferenceSource labels
+        assert_eq!(PreferenceSource::InApp.as_str(), "in_app");
+        assert_eq!(PreferenceSource::WebPage.as_str(), "web_page");
+        assert_eq!(PreferenceSource::OneClickPost.as_str(), "one_click_post");
+        assert_eq!(PreferenceSource::Admin.as_str(), "admin");
+    }
+
+    #[test]
+    fn patch_from_items_dispatches_via_adapters_and_rejects_unknown_category() {
+        let patch = EmailPreferencesPatch::try_from_items(&[
+            EmailPreferenceItemInput { category: "comment".into(), enabled: false },
+            EmailPreferenceItemInput { category: "like".into(), enabled: false },
+            EmailPreferenceItemInput { category: "comment".into(), enabled: true },
+        ])
+        .unwrap();
+        let entries: Vec<_> = patch.entries().collect();
+        assert_eq!(
+            entries,
+            vec![(EmailCategory::COMMENT, true), (EmailCategory::LIKE, false)]
+        );
+
+        let err = EmailPreferencesPatch::try_from_items(&[
+            EmailPreferenceItemInput { category: "nonexistent".into(), enabled: false },
+        ])
+        .unwrap_err();
+        assert_eq!(err, PreferenceUpdateError::UnknownCategory("nonexistent".into()));
+    }
+
+    #[test]
+    fn append_token_query_handles_existing_query_and_separators() {
+        assert_eq!(
+            append_token_query("https://hachimi.world/account/unsubscribe/", "v1.a+b"),
+            "https://hachimi.world/account/unsubscribe/?token=v1.a%2Bb"
+        );
+        assert_eq!(
+            append_token_query("https://hachimi.world/account/unsubscribe/?lang=zh", "tok"),
+            "https://hachimi.world/account/unsubscribe/?lang=zh&token=tok"
+        );
+        assert_eq!(
+            append_token_query("https://hachimi.world/account/unsubscribe/?", "tok"),
+            "https://hachimi.world/account/unsubscribe/?token=tok"
+        );
+        assert_eq!(
+            append_token_query("https://hachimi.world/account/unsubscribe/?lang=zh&", "tok"),
+            "https://hachimi.world/account/unsubscribe/?lang=zh&token=tok"
+        );
+    }
+
+    #[test]
+    fn resolve_unsubscribe_secret_falls_back_to_jwt_secret_and_handles_missing_email_section() {
+        let cfg_fallback = Config::parse_by_str("server:\n  jwt_secret: my-jwt-secret\n").unwrap();
+        let extras = delivery_extras_cfg(&cfg_fallback).unwrap();
+        assert_eq!(extras.bulk_min_interval_ms, 1500);
+        assert_eq!(extras.unsubscribe_api_url, "https://api.hachimi.world/email/unsubscribe");
+        let secret = resolve_unsubscribe_secret(&cfg_fallback).unwrap();
+        assert_eq!(secret.len(), 32);
+
+        let cfg_explicit = Config::parse_by_str(
+            "server:\n  jwt_secret: my-jwt-secret\nemail:\n  unsubscribe_hmac_secret: explicit-secret-key\n",
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_unsubscribe_secret(&cfg_explicit).unwrap(),
+            b"explicit-secret-key".to_vec()
+        );
+    }
+
+    #[test]
+    fn verify_unsubscribe_token_rejects_malformed_inputs_and_noncanonical_base64() {
+        let secret = b"0123456789abcdef0123456789abcdef";
+        let now = Utc::now();
+        for bad in [
+            "",
+            "v1.onlytwo",
+            "v1.a.b.c",
+            "v2.abc.def",
+            "v1..def",
+            "v1.abc.",
+            "v1.abc.!!!",
+            "v1.AB.AB", // non-canonical trailing bits in 2-char remainder
+            "v1.ABC.ABC", // non-canonical trailing bits in 3-char remainder
+        ] {
+            assert_eq!(
+                verify_unsubscribe_token(secret, bad, now),
+                Err(UnsubscribeTokenError::InvalidToken),
+                "expected invalid token for `{bad}`"
+            );
+        }
+        // Valid HMAC over non-JSON payload is rejected
+        let not_json_b64 = base64url_encode(b"not-json");
+        let sig_b64 = base64url_encode(&hmac_sha256(secret, format!("v1.{not_json_b64}").as_bytes()).unwrap());
+        assert_eq!(
+            verify_unsubscribe_token(secret, &format!("v1.{not_json_b64}.{sig_b64}"), now),
+            Err(UnsubscribeTokenError::InvalidToken)
         );
     }
 }

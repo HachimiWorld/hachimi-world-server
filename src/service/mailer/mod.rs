@@ -583,26 +583,27 @@ pub async fn send_verification_code(
     send_res
 }
 
-fn send_verification_code_blocking(cfg: &EmailConfig, to: &str, code: &str) -> anyhow::Result<()> {
-    let profile = cfg
-        .resolve_lane(EmailKind::Security)
-        .map_err(|e| anyhow!("{}", e.message))?;
+fn build_verification_code_message(
+    profile: &ResolvedSenderProfile,
+    to: &str,
+    code: &str,
+) -> anyhow::Result<lettre::Message> {
     let html_content = EMAIL_TEMPLATE.replace("{{VERIFICATION_CODE}}", code);
     let plain_content = EMAIL_PLAIN_TEMPLATE.replace("{{VERIFICATION_CODE}}", code);
 
     let mut builder = lettre::Message::builder()
         .from(Mailbox::new(
-            Some(profile.from_name),
-            profile.from_address,
+            Some(profile.from_name.clone()),
+            profile.from_address.clone(),
         ))
         .to(Mailbox::new(None, to.parse()?))
         .subject(verification_code_subject(code));
 
-    if let Some(reply_to) = profile.reply_to_address {
-        builder = builder.reply_to(Mailbox::new(None, reply_to));
+    if let Some(reply_to) = &profile.reply_to_address {
+        builder = builder.reply_to(Mailbox::new(None, reply_to.clone()));
     }
 
-    let email_msg = builder.multipart(
+    Ok(builder.multipart(
         MultiPart::alternative()
             .singlepart(SinglePart::plain(plain_content))
             .singlepart(
@@ -611,8 +612,14 @@ fn send_verification_code_blocking(cfg: &EmailConfig, to: &str, code: &str) -> a
                     .header(ContentTransferEncoding::Base64)
                     .body(html_content),
             ),
-    )?;
+    )?)
+}
 
+fn send_verification_code_blocking(cfg: &EmailConfig, to: &str, code: &str) -> anyhow::Result<()> {
+    let profile = cfg
+        .resolve_lane(EmailKind::Security)
+        .map_err(|e| anyhow!("{}", e.message))?;
+    let email_msg = build_verification_code_message(&profile, to, code)?;
     let mailer = build_smtp_transport(cfg).map_err(|e| anyhow!("{}", e.message))?;
     mailer.send(&email_msg)?;
     Ok(())
@@ -761,17 +768,6 @@ pub fn send_outbox_with_cache_blocking(
     Ok(())
 }
 
-/// Sends an outbox payload synchronously without a shared transport cache.
-/// @since 261219
-pub fn send_outbox_blocking(
-    cfg: &EmailConfig,
-    to: &str,
-    payload: &OutboxMailPayload,
-) -> Result<(), SmtpDeliveryError> {
-    let cache = SmtpTransportCache::new();
-    send_outbox_with_cache_blocking(cfg, &cache, to, payload)
-}
-
 /// Blocks until the SMTP server accepts the transactional email or `SMTP_TIMEOUT` passes.
 /// Call off the async runtime, e.g. with `spawn_blocking`.
 pub fn send_notification_blocking(
@@ -779,6 +775,7 @@ pub fn send_notification_blocking(
     to: &str,
     email: &NotificationEmail,
 ) -> anyhow::Result<()> {
+    let cache = SmtpTransportCache::new();
     let payload = OutboxMailPayload {
         kind: EmailKind::Transactional,
         subject: email.subject.clone(),
@@ -786,7 +783,7 @@ pub fn send_notification_blocking(
         html_body: None,
         list_unsubscribe_url: None,
     };
-    send_outbox_blocking(cfg, to, &payload).map_err(|e| anyhow!("{e}"))
+    send_outbox_with_cache_blocking(cfg, &cache, to, &payload).map_err(|e| anyhow!("{e}"))
 }
 
 /// Uses the same celebration as the in-app notification of this review. The subject stays plain,
@@ -907,9 +904,19 @@ mod tests {
     fn validated_unsubscribe_url_rejects_crlf_and_non_https_external() {
         assert!(ValidatedUnsubscribeUrl::parse("https://api.hachimi.world/email/unsubscribe?token=abc").is_ok());
         assert!(ValidatedUnsubscribeUrl::parse("http://localhost:8080/api/email/unsubscribe?token=abc").is_ok());
+        assert!(ValidatedUnsubscribeUrl::parse("   ").is_err());
+        assert!(ValidatedUnsubscribeUrl::parse("https://user:pass@api.hachimi.world/unsub").is_err());
+        assert!(ValidatedUnsubscribeUrl::parse("ftp://api.hachimi.world/unsub").is_err());
         assert!(ValidatedUnsubscribeUrl::parse("http://evil.example.com/unsub").is_err());
         assert!(ValidatedUnsubscribeUrl::parse("https://api.hachimi.world/unsub\r\nBcc: victim@example.com").is_err());
         assert!(ValidatedUnsubscribeUrl::parse("https://api.hachimi.world/unsub> <https://evil.com").is_err());
+
+        // Header parse / display roundtrip
+        let parsed = ListUnsubscribeHeader::parse("<https://api.hachimi.world/email/unsubscribe?token=abc>").unwrap();
+        assert_eq!(parsed.0.as_str(), "https://api.hachimi.world/email/unsubscribe?token=abc");
+        assert!(ListUnsubscribeHeader::parse("<http://evil.example.com/unsub>").is_err());
+        assert!(ListUnsubscribePostHeader::parse("List-Unsubscribe=One-Click").is_ok());
+        assert!(ListUnsubscribePostHeader::parse("wrong").is_err());
     }
 
     #[test]
@@ -954,6 +961,70 @@ mod tests {
             cfg.resolve_lane(EmailKind::Campaign).unwrap_err().kind,
             DeliveryErrorKind::ConfigError
         );
+        cfg.lanes.campaign.from_email = None;
+        cfg.lanes.campaign.reply_to = Some("bad-reply-to".into());
+        assert!(cfg.validate().is_err());
+        assert_eq!(
+            cfg.resolve_lane(EmailKind::Campaign).unwrap_err().kind,
+            DeliveryErrorKind::ConfigError
+        );
+
+        // Stored label fallback & error Display formatting
+        assert_eq!(EmailKind::from_stored("unknown_future_kind"), EmailKind::Transactional);
+        assert_eq!(EmailKind::sanitize_label("unknown_future_kind"), "other");
+        let fmt_err = SmtpDeliveryError {
+            kind: DeliveryErrorKind::PolicyBlock,
+            smtp_code: Some(554),
+            message: "blocked".into(),
+        };
+        assert_eq!(fmt_err.to_string(), "[policy_block] blocked");
+    }
+
+    #[test]
+    fn build_verification_code_message_and_custom_html_outbox_message_work() {
+        let mut cfg = sample_cfg();
+        cfg.lanes.security.reply_to = Some("support@hachimi.world".into());
+        let sec_profile = cfg.resolve_lane(EmailKind::Security).unwrap();
+        let code_msg = build_verification_code_message(&sec_profile, "user@example.com", "654321").unwrap();
+        let raw_code = String::from_utf8(code_msg.formatted()).unwrap();
+        assert!(raw_code.contains("noreply@hachimi.world"));
+        assert!(raw_code.contains("Reply-To: support@hachimi.world"));
+        assert!(raw_code.contains("654321"));
+
+        // Custom HTML body on outbox message bypasses the default card template
+        let digest_profile = cfg.resolve_lane(EmailKind::ActivityDigest).unwrap();
+        let digest_msg = build_outbox_message_for_profile(
+            &digest_profile,
+            "user@example.com",
+            &OutboxMailPayload {
+                kind: EmailKind::ActivityDigest,
+                subject: "自定义汇总".into(),
+                plain_body: "纯文本".into(),
+                html_body: Some("<p>CustomDigestHtml</p>".into()),
+                list_unsubscribe_url: None,
+            },
+        )
+        .unwrap();
+        let raw_digest = String::from_utf8(digest_msg.formatted()).unwrap();
+        assert!(raw_digest.contains("multipart/alternative"));
+
+        // ActiveAuthSendGuard tracks active direct OTP sends accurately
+        assert!(!is_auth_send_active());
+        {
+            let _guard = ActiveAuthSendGuard::acquire();
+            assert!(is_auth_send_active());
+        }
+        assert!(!is_auth_send_active());
+
+        // Disabled config exercises send_notification_blocking validation path without network
+        let mut disabled_cfg = sample_cfg();
+        disabled_cfg.disabled = true;
+        send_notification_blocking(
+            &disabled_cfg,
+            "user@example.com",
+            &NotificationEmail { subject: "S".into(), body: "B".into() },
+        )
+        .unwrap();
     }
 
     #[test]

@@ -2401,7 +2401,7 @@
         ],
         "description": "@since 261219",
         "requestBody": {
-          "description": "Partial update payload accepted by logged-in preference update endpoints.\n Maps category key -> desired enabled boolean; omitted categories remain unchanged.\n @since 261219",
+          "description": "Partial update payload accepted by logged-in preference update endpoints.\n Omitted categories remain unchanged.\n @since 261219",
           "content": {
             "application/json": {
               "schema": {
@@ -14689,6 +14689,23 @@
           "enabled"
         ]
       },
+      "EmailPreferenceItemInput": {
+        "description": "Single category update entry in HTTP update requests (symmetric with [EmailPreferenceItem]).\n Each entry is dispatched to its category's [EmailPreferenceAdapter::parse_update].\n @since 261231",
+        "type": "object",
+        "properties": {
+          "category": {
+            "description": "Stable category key (e.g. `comment`, `reply`, `mention`, `like`, `follow`, `campaign`).",
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "category",
+          "enabled"
+        ]
+      },
       "EmailPreferencesResp": {
         "description": "Resolved email subscription state returned by logged-in preference endpoints,\n ordered by [EmailCategory::iter].\n @since 261219",
         "type": "object",
@@ -20855,18 +20872,18 @@
         ]
       },
       "UpdateEmailPreferencesReq": {
-        "description": "Partial update payload accepted by logged-in preference update endpoints.\n Maps category key -> desired enabled boolean; omitted categories remain unchanged.\n @since 261219",
+        "description": "Partial update payload accepted by logged-in preference update endpoints.\n Omitted categories remain unchanged.\n @since 261219",
         "type": "object",
         "properties": {
-          "updates": {
-            "type": "object",
-            "additionalProperties": {
-              "type": "boolean"
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EmailPreferenceItemInput"
             }
           }
         },
         "required": [
-          "updates"
+          "items"
         ]
       },
       "UpdatePlaylistReq": {
@@ -20923,20 +20940,20 @@
         "description": "@since 261219",
         "type": "object",
         "properties": {
+          "items": {
+            "description": "Category updates dispatched to each category's adapter; omitted categories remain unchanged.",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EmailPreferenceItemInput"
+            }
+          },
           "token": {
             "type": "string"
-          },
-          "updates": {
-            "description": "Map of category key -> desired enabled state; omitted categories remain unchanged.",
-            "type": "object",
-            "additionalProperties": {
-              "type": "boolean"
-            }
           }
         },
         "required": [
           "token",
-          "updates"
+          "items"
         ]
       },
       "UploadAudioFileResp": {

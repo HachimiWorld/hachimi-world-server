@@ -3,10 +3,11 @@ mod common;
 use crate::common::auth::with_new_random_test_user;
 use crate::common::{CommonParse, with_test_environment};
 use chrono::Utc;
+use hachimi_world_server::db::user::UserId;
 use hachimi_world_server::service::email_preferences::{
-    build_unsubscribe_links, EmailCategory, EmailPreferenceItem, EmailPreferences,
-    EmailPreferencesPatch, EmailPreferencesResp, PreferenceSource, UnsubscribeScope,
-    UpdateEmailPreferencesReq,
+    build_unsubscribe_links, EmailCategory, EmailPreferenceItem, EmailPreferenceItemInput,
+    EmailPreferences, EmailPreferencesPatch, EmailPreferencesResp, PreferenceSource,
+    UnsubscribeScope, UpdateEmailPreferencesReq,
 };
 use hachimi_world_server::web::routes::email::{
     TokenEmailPreferencesResp, UpdateTokenEmailPreferencesReq,
@@ -25,6 +26,16 @@ fn map_of(pairs: &[(&str, bool)]) -> BTreeMap<String, bool> {
     pairs
         .iter()
         .map(|(k, v)| ((*k).to_string(), *v))
+        .collect()
+}
+
+fn inputs_of(pairs: &[(&str, bool)]) -> Vec<EmailPreferenceItemInput> {
+    pairs
+        .iter()
+        .map(|(k, v)| EmailPreferenceItemInput {
+            category: (*k).to_string(),
+            enabled: *v,
+        })
         .collect()
 }
 
@@ -72,7 +83,7 @@ async fn test_logged_in_email_preferences_default_opt_in_and_partial_patch() {
             .post(
                 "/user/update_email_preferences",
                 &UpdateEmailPreferencesReq {
-                    updates: map_of(&[("comment", false), ("like", false)]),
+                    items: inputs_of(&[("comment", false), ("like", false)]),
                 },
             )
             .await
@@ -107,7 +118,7 @@ async fn test_logged_in_email_preferences_default_opt_in_and_partial_patch() {
             .post(
                 "/user/update_email_preferences",
                 &UpdateEmailPreferencesReq {
-                    updates: map_of(&[("nonexistent_category", false)]),
+                    items: inputs_of(&[("nonexistent_category", false)]),
                 },
             )
             .await
@@ -138,10 +149,23 @@ async fn test_get_unsubscribe_redirects_without_mutating_and_post_executes_rfc80
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .unwrap();
+        let bare_unsub_endpoint = format!("{}/api/email/unsubscribe", env.api.base_url());
         let unsub_endpoint = format!(
-            "{}/api/email/unsubscribe?token={}",
-            env.api.base_url(),
+            "{bare_unsub_endpoint}?token={}",
             urlencoding::encode(&links.token)
+        );
+
+        // 0. GET without token redirects cleanly to the bare static unsubscribe page
+        let bare_get_resp = no_redirect.get(&bare_unsub_endpoint).send().await.unwrap();
+        assert_eq!(bare_get_resp.status(), StatusCode::FOUND);
+        assert_eq!(
+            bare_get_resp
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            "https://hachimi.world/account/unsubscribe/"
         );
 
         // 1. Link scanner / prefetcher sends GET -> 302 Found to static page, ZERO DB mutation!
@@ -195,20 +219,20 @@ async fn test_get_unsubscribe_redirects_without_mutating_and_post_executes_rfc80
             ])
         );
 
-        // 3. Apple Mail / RFC 8058 §3.2 multipart/form-data POST on Campaign scope only unsubscribes campaign
-        let campaign_links = build_unsubscribe_links(
+        // 3. POST passing token inside `application/x-www-form-urlencoded` body (without query param) also works
+        let comment_links = build_unsubscribe_links(
             &env.app_state.config,
             uid,
             &user.email,
-            UnsubscribeScope::Category(EmailCategory::Campaign),
-            Some(42),
+            UnsubscribeScope::Category(EmailCategory::COMMENT),
+            None,
             Utc::now(),
         )
         .unwrap();
-        // Re-enable `reply` and `mention` first to confirm campaign unsubscribe doesn't clobber them
         let mut re_enable = EmailPreferencesPatch::default();
-        re_enable.set(EmailCategory::Reply, true);
-        re_enable.set(EmailCategory::Mention, true);
+        re_enable.set(EmailCategory::COMMENT, true);
+        re_enable.set(EmailCategory::REPLY, true);
+        re_enable.set(EmailCategory::MENTION, true);
         hachimi_world_server::service::email_preferences::update_preferences(
             &env.pool,
             uid,
@@ -219,9 +243,40 @@ async fn test_get_unsubscribe_redirects_without_mutating_and_post_executes_rfc80
         .await
         .unwrap();
 
+        let form_body_resp = no_redirect
+            .post(&bare_unsub_endpoint)
+            .header(
+                reqwest::header::CONTENT_TYPE,
+                "application/x-www-form-urlencoded",
+            )
+            .body(format!(
+                "List-Unsubscribe=One-Click&token={}",
+                urlencoding::encode(&comment_links.token)
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(form_body_resp.status(), StatusCode::OK);
+        let prefs_after_form =
+            hachimi_world_server::service::email_preferences::get_preferences(&env.pool, uid)
+                .await
+                .unwrap();
+        assert!(!prefs_after_form.get(EmailCategory::COMMENT));
+        assert!(prefs_after_form.get(EmailCategory::REPLY));
+
+        // 4. Apple Mail / RFC 8058 §3.2 multipart/form-data POST on Campaign scope only unsubscribes campaign
+        let campaign_links = build_unsubscribe_links(
+            &env.app_state.config,
+            uid,
+            &user.email,
+            UnsubscribeScope::Category(EmailCategory::CAMPAIGN),
+            Some(42),
+            Utc::now(),
+        )
+        .unwrap();
+
         let campaign_endpoint = format!(
-            "{}/api/email/unsubscribe?token={}",
-            env.api.base_url(),
+            "{bare_unsub_endpoint}?token={}",
             urlencoding::encode(&campaign_links.token)
         );
         let mp_resp = no_redirect
@@ -252,9 +307,30 @@ async fn test_get_unsubscribe_redirects_without_mutating_and_post_executes_rfc80
             ])
         );
 
-        // 4. Tampered or missing token returns HTTP 400 Bad Request
+        // 5. Missing token or tampered token returns HTTP 400 Bad Request
+        let missing_resp = no_redirect
+            .post(&bare_unsub_endpoint)
+            .header(reqwest::header::CONTENT_TYPE, "text/plain")
+            .body("List-Unsubscribe=One-Click")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(missing_resp.status(), StatusCode::BAD_REQUEST);
+
+        let missing_form_resp = no_redirect
+            .post(&bare_unsub_endpoint)
+            .header(
+                reqwest::header::CONTENT_TYPE,
+                "application/x-www-form-urlencoded",
+            )
+            .body("List-Unsubscribe=One-Click")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(missing_form_resp.status(), StatusCode::BAD_REQUEST);
+
         let bad_resp = no_redirect
-            .post(format!("{}/api/email/unsubscribe?token=v1.bad.token", env.api.base_url()))
+            .post(format!("{bare_unsub_endpoint}?token=v1.bad.token"))
             .body("List-Unsubscribe=One-Click")
             .send()
             .await
@@ -296,7 +372,7 @@ async fn test_web_token_preferences_read_update_and_one_click_resubscribe() {
                 "/email/update_preferences_by_token",
                 &UpdateTokenEmailPreferencesReq {
                     token: links.token.clone(),
-                    updates: map_of(&[
+                    items: inputs_of(&[
                         ("comment", false),
                         ("reply", false),
                         ("mention", false),
@@ -328,7 +404,7 @@ async fn test_web_token_preferences_read_update_and_one_click_resubscribe() {
                 "/email/update_preferences_by_token",
                 &UpdateTokenEmailPreferencesReq {
                     token: links.token.clone(),
-                    updates: map_of(&[
+                    items: inputs_of(&[
                         ("comment", true),
                         ("reply", true),
                         ("mention", true),
@@ -350,7 +426,7 @@ async fn test_web_token_preferences_read_update_and_one_click_resubscribe() {
                 "/email/update_preferences_by_token",
                 &UpdateTokenEmailPreferencesReq {
                     token: links.token.clone(),
-                    updates: map_of(&[("typo_key", false)]),
+                    items: inputs_of(&[("typo_key", false)]),
                 },
             )
             .await
@@ -358,6 +434,28 @@ async fn test_web_token_preferences_read_update_and_one_click_resubscribe() {
             .await
             .unwrap_err();
         assert_eq!(bad_cat.code, "invalid_category");
+
+        // Signed token for a non-existent user returns `invalid_token`
+        let ghost_links = build_unsubscribe_links(
+            &env.app_state.config,
+            UserId(999_999_999),
+            "ghost@example.com",
+            UnsubscribeScope::ACTIVITY_DIGEST,
+            None,
+            Utc::now(),
+        )
+        .unwrap();
+        let ghost_err = env
+            .api
+            .get(&format!(
+                "/email/preferences_by_token?token={}",
+                urlencoding::encode(&ghost_links.token)
+            ))
+            .await
+            .parse_resp::<TokenEmailPreferencesResp>()
+            .await
+            .unwrap_err();
+        assert_eq!(ghost_err.code, "invalid_token");
 
         // Invalid token returns business error `invalid_token`
         let bad_err = env
@@ -437,7 +535,7 @@ async fn test_unsubscribe_token_invalidated_after_email_change() {
                 "/email/update_preferences_by_token",
                 &UpdateTokenEmailPreferencesReq {
                     token: old_links.token.clone(),
-                    updates: map_of(&[("comment", false)]),
+                    items: inputs_of(&[("comment", false)]),
                 },
             )
             .await

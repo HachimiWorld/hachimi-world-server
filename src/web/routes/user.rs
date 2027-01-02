@@ -567,9 +567,14 @@ async fn update_email_preferences(
     state: State<AppState>,
     Json(req): Json<service::email_preferences::UpdateEmailPreferencesReq>,
 ) -> WebResult<service::email_preferences::EmailPreferencesResp> {
-    let patch = match service::email_preferences::EmailPreferencesPatch::try_from_raw(&req.updates) {
+    let patch = match service::email_preferences::EmailPreferencesPatch::try_from_items(&req.items) {
         Ok(p) => p,
-        Err(unknown) => err!("invalid_category", "Unknown email preference category: {unknown}"),
+        Err(service::email_preferences::PreferenceUpdateError::UnknownCategory(unknown)) => {
+            err!("invalid_category", "Unknown email preference category: {unknown}")
+        }
+        Err(service::email_preferences::PreferenceUpdateError::InvalidValue { category, msg }) => {
+            err!("invalid_preference", "Invalid value for `{category}`: {msg}")
+        }
     };
     let prefs = service::email_preferences::update_preferences(
         &state.sql_pool,
